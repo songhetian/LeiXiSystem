@@ -6,6 +6,20 @@ import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import { errorCode } from '../common/error.util';
 import { beijingBusinessDate } from '../common/date.util';
 import { AttendanceDailyService } from './attendance-daily.service';
+import {
+  crossDayOverlapMessage,
+  dateKey,
+  isCrossDayOverlap,
+  MAX_SCHEDULE_BATCH_ITEMS,
+  MAX_SCHEDULE_BATCH_SPAN_DAYS,
+  previousDate,
+  spanDays,
+  type ShiftWindow,
+} from './engine/schedule-conflict';
+import { resolveRotationShift } from './engine/rotation';
+
+/** 排班写入三元组（单条创建 / 批量 / 编辑统一入参） */
+type ScheduleInput = { employeeId: number; shiftId: number; workDate: Date };
 
 // 排班聚合（S04）：员工×日期×班次，uk(employee, workDate)；重复 → 2002（含批量原子性）
 @Injectable()
@@ -21,16 +35,22 @@ export class SchedulesService {
   async create(dto: { employeeId: number; shiftId: number; workDate: string }, userId: number) {
     // 数据隔离：经理只能给本部门员工排班（ADR-0010）
     await this.assertInScope(dto.employeeId, userId);
+    const workDate = new Date(dto.workDate);
+    await this.assertNoCrossDayOverlap([
+      { employeeId: dto.employeeId, shiftId: dto.shiftId, workDate },
+    ]);
     try {
-      const workDate = new Date(dto.workDate);
       // upsert：同一员工同一天已有排班则覆盖为本次班次，而非抛出“排班重复”
       const saved = await this.prisma.schedule.upsert({
         where: { employeeId_workDate: { employeeId: dto.employeeId, workDate } },
         create: { employeeId: dto.employeeId, shiftId: dto.shiftId, workDate },
         update: { shiftId: dto.shiftId },
       });
-      await this.recalcAffected([{ employeeId: dto.employeeId, workDate }], userId);
-      return saved;
+      const recalcSkipped = await this.recalcAffected(
+        [{ employeeId: dto.employeeId, workDate }],
+        userId,
+      );
+      return { ...saved, recalcSkipped };
     } catch (e) {
       if (errorCode(e) === 'P2003') {
         throw new UnprocessableEntityException({
@@ -44,27 +64,42 @@ export class SchedulesService {
 
   // 批量排班：事务内逐条 upsert，冲突覆盖而非报错（幂等）
   async batch(items: { employeeId: number; shiftId: number; workDate: string }[], userId: number) {
+    // 条数 / 日期跨度上限：事务内逐条 upsert，超大批量会把连接池占满并超时
+    this.assertBatchWithinLimits(items);
     // 权限校验一次查全：逐条 assertInScope 会按人数放大成 N 次 employee 查询
     await this.assertManyInScope(items.map((item) => item.employeeId), userId);
+
+    // 同 (员工, 日期) 以最后一条为准（与 upsert 覆盖语义一致），顺带把重复条目合并
+    const deduped = new Map<string, ScheduleInput>();
+    for (const item of items) {
+      const workDate = new Date(item.workDate);
+      deduped.set(`${item.employeeId}:${dateKey(workDate)}`, {
+        employeeId: item.employeeId,
+        shiftId: item.shiftId,
+        workDate,
+      });
+    }
+    const rows = Array.from(deduped.values());
+    await this.assertNoCrossDayOverlap(rows);
+
     try {
       const count = await this.prisma.$transaction(async (tx) => {
         let n = 0;
-        for (const item of items) {
-          const workDate = new Date(item.workDate);
+        for (const item of rows) {
           await tx.schedule.upsert({
-            where: { employeeId_workDate: { employeeId: item.employeeId, workDate } },
-            create: { employeeId: item.employeeId, shiftId: item.shiftId, workDate },
+            where: { employeeId_workDate: { employeeId: item.employeeId, workDate: item.workDate } },
+            create: { employeeId: item.employeeId, shiftId: item.shiftId, workDate: item.workDate },
             update: { shiftId: item.shiftId },
           });
           n++;
         }
         return n;
       });
-      await this.recalcAffected(
-        items.map((item) => ({ employeeId: item.employeeId, workDate: new Date(item.workDate) })),
+      const recalcSkipped = await this.recalcAffected(
+        rows.map((item) => ({ employeeId: item.employeeId, workDate: item.workDate })),
         userId,
       );
-      return { count };
+      return { count, recalcSkipped };
     } catch (e) {
       if (errorCode(e) === 'P2003') {
         throw new UnprocessableEntityException({
@@ -74,6 +109,118 @@ export class SchedulesService {
       }
       throw e;
     }
+  }
+
+  /**
+   * 按考勤组批量排班（一次给整组排一个月/一周）。
+   *
+   * 为什么需要它：公司真实报表里同一部门拆成 6 个考勤组（林内销售部/雀巢/POP…），
+   * 逐人点选排班在这一量级上不可操作；钉钉同样是「选考勤组 + 选日期区间 + 选班次」。
+   *
+   * 分块：单次 batch 上限 500 条（见 MAX_SCHEDULE_BATCH_ITEMS），而 120 人 × 22 个工作日
+   * 就是 2600 条，故这里按 500 分块提交。块间不保证整体原子（跨块可能部分成功），
+   * 但每条 upsert 本身幂等，重跑同一区间不会产生重复排班。
+   */
+  async batchByGroup(
+    dto: {
+      groupId: number;
+      shiftId?: number;
+      startDate: string;
+      endDate: string;
+      /** 只排这些星期（1=周一 … 7=周日），缺省排周一至周五 */
+      weekdays?: number[];
+    },
+    userId: number,
+  ) {
+    const group = await this.prisma.attendanceGroup.findUnique({
+      where: { id: dto.groupId },
+      include: {
+        employees: { select: { id: true, status: true } },
+        shift: { select: { id: true } },
+      },
+    });
+    if (!group) {
+      throw new NotFoundException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '考勤组不存在',
+      });
+    }
+    if (group.status !== 'active') {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '考勤组已停用，不能排班',
+      });
+    }
+    // 轮转序列（钉钉「排班周期」）：考勤组配了 [早,中,晚] 就按周期轮着排。
+    // 优先级：请求显式班次 > 轮转序列 > 组默认班次。
+    const rotationShiftIds = Array.isArray(group.rotationShiftIds)
+      ? (group.rotationShiftIds as number[])
+      : [];
+    const rotationPlan = rotationShiftIds.length
+      ? { shiftIds: rotationShiftIds, cycleDays: group.rotationCycleDays }
+      : null;
+    // 班次优先级：请求显式指定 > 轮转序列 > 考勤组默认班次；都没有则不猜，直接报错
+    const shiftId = dto.shiftId ?? rotationPlan?.shiftIds[0] ?? group.shift?.id;
+    if (!dto.shiftId && !rotationPlan && !group.shift?.id) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '该考勤组未设置默认班次或轮转班次，请指定班次后再排班',
+      });
+    }
+    const employees = group.employees.filter((e) =>
+      (ACTIVE_EMPLOYEE_STATUSES as readonly string[]).includes(e.status),
+    );
+    if (employees.length === 0) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '考勤组没有在职成员，无法排班',
+      });
+    }
+
+    const weekdays = new Set(dto.weekdays?.length ? dto.weekdays : [1, 2, 3, 4, 5]);
+    const start = new Date(dto.startDate);
+    const end = new Date(dto.endDate);
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '排班日期区间不合法',
+      });
+    }
+    if (spanDays(end, start) > MAX_SCHEDULE_BATCH_SPAN_DAYS) {
+      throw new BadRequestException({
+        code: ERROR_CODES.SCHEDULE_BATCH_LIMIT_EXCEEDED,
+        message: `一次排班的日期跨度不能超过 ${MAX_SCHEDULE_BATCH_SPAN_DAYS} 天`,
+      });
+    }
+
+    const items: { employeeId: number; shiftId: number; workDate: string }[] = [];
+    // dayIndex 按「自然日距区间首日」计算（含被跳过的周末），
+    // 这样同一区间重跑得到完全相同的轮转结果，不会因为跳过周末而错位
+    let dayIndex = 0;
+    for (let cursor = new Date(start); cursor <= end; cursor = new Date(cursor.getTime() + 86_400_000)) {
+      // workDate 是 UTC 午夜，星期几必须按 UTC 取，否则会差一天
+      const isoDow = cursor.getUTCDay() === 0 ? 7 : cursor.getUTCDay();
+      const currentDayIndex = dayIndex;
+      dayIndex++;
+      if (!weekdays.has(isoDow)) continue;
+      const workDate = cursor.toISOString().slice(0, 10);
+      // 每天单独选班次：配了轮转序列就按周期轮，否则整组统一
+      const dayShiftId = dto.shiftId ?? resolveRotationShift(rotationPlan, currentDayIndex) ?? shiftId;
+      for (const emp of employees) {
+        items.push({ employeeId: emp.id, shiftId: dayShiftId!, workDate });
+      }
+    }
+    if (items.length === 0) {
+      return { count: 0, employees: employees.length, items: 0 };
+    }
+
+    let count = 0;
+    for (let i = 0; i < items.length; i += MAX_SCHEDULE_BATCH_ITEMS) {
+      const chunk = items.slice(i, i + MAX_SCHEDULE_BATCH_ITEMS);
+      const result = await this.batch(chunk, userId);
+      count += result.count;
+    }
+    return { count, employees: employees.length, items: items.length };
   }
 
   async list(
@@ -118,17 +265,30 @@ export class SchedulesService {
     const scope = await this.dataScope.visibleScope(userId);
     const selfEmployeeId = scope.selfEmployeeId;
 
-    // 非管理员仅可查看其可见部门的排班
-    if (!scope.all && !selfEmployeeId && query.departmentId && !scope.ids.includes(query.departmentId)) {
-      throw new ForbiddenException({ code: 5003, message: '无权查看该部门排班' });
+    /**
+     * 部门口径：「所选部门 + 全部子部门」∩ 可见范围（与工作台、考勤月报一致，ADR-0037）。
+     *
+     * 旧实现是 `departmentId: query.departmentId` 的精确匹配：选了「研发部」只看到
+     * 直属于研发部的几个人，而工作台同一个部门名是含子部门的 —— 两个页面人数不同，
+     * 用户没法判断哪个是真数。交集为空则整体拒绝（fail-closed），绝不退化成全公司。
+     */
+    let departmentIds: number[] | null = null;
+    if (query.departmentId && !selfEmployeeId) {
+      const withChildren = await this.dataScope.descendantsOf([query.departmentId]);
+      departmentIds = scope.all
+        ? withChildren
+        : withChildren.filter((id) => scope.ids.includes(id));
+      if (departmentIds.length === 0) {
+        throw new ForbiddenException({ code: 5003, message: '无权查看该部门排班' });
+      }
     }
 
     const employeeWhere: any = { status: { in: ACTIVE_EMPLOYEE_STATUSES } };
     if (selfEmployeeId) {
       // 本人：仅返回本人矩阵
       employeeWhere.id = selfEmployeeId;
-    } else if (query.departmentId) {
-      employeeWhere.departmentId = query.departmentId;
+    } else if (departmentIds) {
+      employeeWhere.departmentId = { in: departmentIds };
     } else if (!scope.all) {
       employeeWhere.departmentId = { in: scope.ids };
     }
@@ -201,17 +361,26 @@ export class SchedulesService {
     if (dto.shiftId !== undefined) data.shiftId = dto.shiftId;
     if (dto.workDate !== undefined) data.workDate = new Date(dto.workDate);
 
+    // 换成夜班 / 挪到别的日期都可能与前一天跨天班次撞车，编辑同样要过重叠校验
+    await this.assertNoCrossDayOverlap([
+      {
+        employeeId: targetEmployeeId,
+        shiftId: dto.shiftId ?? schedule.shiftId,
+        workDate: dto.workDate ? new Date(dto.workDate) : schedule.workDate,
+      },
+    ]);
+
     try {
       const saved = await this.prisma.schedule.update({ where: { id }, data });
       // 原日期与新日期都要重算：把排班挪走后，原日期可能变成缺勤/休息
-      await this.recalcAffected(
+      const recalcSkipped = await this.recalcAffected(
         [
           { employeeId: schedule.employeeId, workDate: schedule.workDate },
           { employeeId: targetEmployeeId, workDate: saved.workDate },
         ],
         userId,
       );
-      return saved;
+      return { ...saved, recalcSkipped };
     } catch (e) {
       if (errorCode(e) === 'P2002') {
         throw new ConflictException({ code: 2002, message: '该员工当日已排班' });
@@ -234,11 +403,11 @@ export class SchedulesService {
     await this.assertInScope(schedule.employeeId, userId);
 
     await this.prisma.schedule.delete({ where: { id } });
-    await this.recalcAffected(
+    const recalcSkipped = await this.recalcAffected(
       [{ employeeId: schedule.employeeId, workDate: schedule.workDate }],
       userId,
     );
-    return { success: true };
+    return { success: true, recalcSkipped };
   }
 
   /**
@@ -259,11 +428,11 @@ export class SchedulesService {
       userId,
     );
     const { count } = await this.prisma.schedule.deleteMany({ where: { id: { in: uniqueIds } } });
-    await this.recalcAffected(
+    const recalcSkipped = await this.recalcAffected(
       rows.map((r) => ({ employeeId: r.employeeId, workDate: r.workDate })),
       userId,
     );
-    return { count };
+    return { count, recalcSkipped };
   }
 
   /**
@@ -287,9 +456,10 @@ export class SchedulesService {
   private async recalcAffected(
     pairs: { employeeId: number; workDate: Date }[],
     userId: number,
-  ): Promise<void> {
+  ): Promise<number> {
     const today = beijingBusinessDate();
     const seen = new Set<string>();
+    let skipped = 0;
     for (const p of pairs) {
       if (p.workDate.getTime() >= today.getTime()) continue;
       const dateStr = p.workDate.toISOString().slice(0, 10);
@@ -304,6 +474,10 @@ export class SchedulesService {
           userId,
         });
       } catch (e) {
+        // 最常见的原因是「该月月报已确认，不可回写日报」。排班本身必须写成功
+        // （主操作），但**不能静默**：调用方要把这个数量回传给前端提示用户，
+        // 否则用户会以为"改了排班，日报/月报自然就跟着变了"。
+        skipped += 1;
         this.logger.warn(
           `排班变更后重算日报失败（employeeId=${p.employeeId}, date=${dateStr}）: ${
             e instanceof Error ? e.message : String(e)
@@ -311,6 +485,104 @@ export class SchedulesService {
         );
       }
     }
+    return skipped;
+  }
+
+  /**
+   * 批量排班参数护栏：条数上限 + 日期跨度上限。
+   *
+   * 旧实现直接把请求体里的 items 全量塞进事务逐条 upsert，既不限条数也不限日期跨度：
+   * 前端误传「某员工整年 × 全部门」会生成上万条 upsert（单事务数十秒，连接池被占满，
+   * 期间所有人打不了卡）。这里挡在写库之前，与 controller 的 zod 上限口径一致。
+   */
+  private assertBatchWithinLimits(items: { workDate: string }[]): void {
+    if (items.length > MAX_SCHEDULE_BATCH_ITEMS) {
+      throw new BadRequestException({
+        code: ERROR_CODES.SCHEDULE_BATCH_LIMIT_EXCEEDED,
+        message: `一次最多排班 ${MAX_SCHEDULE_BATCH_ITEMS} 条`,
+      });
+    }
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const item of items) {
+      const time = new Date(item.workDate).getTime();
+      if (!Number.isFinite(time)) {
+        throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '排班日期格式错误' });
+      }
+      if (time < min) min = time;
+      if (time > max) max = time;
+    }
+    if (min === Number.POSITIVE_INFINITY) return;
+    if (spanDays(new Date(max), new Date(min)) > MAX_SCHEDULE_BATCH_SPAN_DAYS) {
+      throw new BadRequestException({
+        code: ERROR_CODES.SCHEDULE_BATCH_LIMIT_EXCEEDED,
+        message: `一次排班的日期跨度不能超过 ${MAX_SCHEDULE_BATCH_SPAN_DAYS} 天`,
+      });
+    }
+  }
+
+  /**
+   * 跨天重叠校验（单条 / 批量 / 编辑共用）。
+   *
+   * 只需比「前一天」：当天班次即便 isNextDay 也不可能压到后一天 —— 后一天班次最早的
+   * 上班时刻（次日 00:00，时间轴 2880）永远不早于当天跨天班次最晚的下班时刻（次日 23:59，2879）。
+   * 查询恒为 2 次（班次一次 + 前一天排班一次），不随条数放大。
+   */
+  private async assertNoCrossDayOverlap(items: ScheduleInput[]): Promise<void> {
+    if (items.length === 0) return;
+    const shiftMap = await this.loadShiftWindows(items.map((item) => item.shiftId));
+
+    // 同 (员工, 日期) 以最后一条为准，与 upsert 覆盖语义一致
+    const latest = new Map<string, ScheduleInput>();
+    for (const item of items) latest.set(`${item.employeeId}:${dateKey(item.workDate)}`, item);
+
+    const employeeIds = Array.from(new Set(items.map((item) => item.employeeId)));
+    const prevDates = new Map<string, Date>();
+    for (const item of items) {
+      const prev = previousDate(item.workDate);
+      prevDates.set(dateKey(prev), prev);
+    }
+    const prevRows = await this.prisma.schedule.findMany({
+      where: {
+        employeeId: { in: employeeIds },
+        workDate: { in: Array.from(prevDates.values()) },
+      },
+      include: { shift: true },
+    });
+    const prevFromDb = new Map<string, ShiftWindow>();
+    for (const row of prevRows) {
+      if (!row.shift) continue;
+      prevFromDb.set(`${row.employeeId}:${dateKey(row.workDate)}`, row.shift as ShiftWindow);
+    }
+
+    for (const item of latest.values()) {
+      const current = shiftMap.get(item.shiftId);
+      if (!current) continue; // 班次不存在交给写库时的 P2003 统一提示
+      const prevKey = `${item.employeeId}:${dateKey(previousDate(item.workDate))}`;
+      // 批内数据优先于库中旧数据：一次批量排一整周时，冲突发生在批内两条之间
+      const batchPrev = latest.get(prevKey);
+      const prev = batchPrev
+        ? shiftMap.get(batchPrev.shiftId)
+        : prevFromDb.get(prevKey);
+      if (!prev) continue;
+      if (isCrossDayOverlap(prev, current)) {
+        throw new ConflictException({
+          code: ERROR_CODES.SCHEDULE_TIME_OVERLAP,
+          message: crossDayOverlapMessage(prev, current),
+        });
+      }
+    }
+  }
+
+  /** 载入班次时间窗口（一次查询，不按条数放大） */
+  private async loadShiftWindows(shiftIds: number[]): Promise<Map<number, ShiftWindow>> {
+    const unique = Array.from(new Set(shiftIds));
+    if (unique.length === 0) return new Map();
+    const rows = await this.prisma.shift.findMany({
+      where: { id: { in: unique } },
+      select: { id: true, name: true, startTime: true, endTime: true, isNextDay: true, isRest: true },
+    });
+    return new Map(rows.map((row) => [row.id, row as ShiftWindow]));
   }
 
   private async assertInScope(employeeId: number, userId: number) {

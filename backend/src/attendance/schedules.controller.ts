@@ -16,9 +16,19 @@ const scheduleItemSchema = z.object({
 });
 const createSchema = scheduleItemSchema;
 const updateSchema = scheduleItemSchema.partial();
-const batchSchema = z.object({ items: z.array(scheduleItemSchema).min(1, '至少一条排班') });
+const batchSchema = z.object({
+  items: z.array(scheduleItemSchema).min(1, '至少一条排班').max(500, '一次最多排班 500 条'),
+});
 const batchRemoveSchema = z.object({
   ids: z.array(z.number().int().positive()).min(1, '至少一条排班').max(500, '一次最多清除 500 条'),
+});
+// 按考勤组批量排班：一次选「组 + 区间 + 星期」即可排完整组
+const batchByGroupSchema = z.object({
+  groupId: z.number().int().positive(),
+  shiftId: z.number().int().positive().optional(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式错误'),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式错误'),
+  weekdays: z.array(z.number().int().min(1).max(7)).max(7).optional(),
 });
 
 @Controller('schedules')
@@ -47,6 +57,19 @@ export class SchedulesController {
       throw new UnprocessableEntityException({ code: ERROR_CODES.PARAM_INVALID, message: '参数校验失败' });
     }
     const result = await this.schedulesService.batch(parsed.data.items, req.user.id);
+    return { code: 0, message: 'ok', data: result };
+  }
+
+  /** 按考勤组批量排班（钉钉式「选组 + 选区间」），内部按 500 条分块提交 */
+  @Post('batch-by-group')
+  @HttpCode(200)
+  @RequirePermission('attendance:manage')
+  async batchByGroup(@Body() body: unknown, @Req() req: RequestContext) {
+    const parsed = batchByGroupSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new UnprocessableEntityException({ code: ERROR_CODES.PARAM_INVALID, message: '参数校验失败' });
+    }
+    const result = await this.schedulesService.batchByGroup(parsed.data, req.user.id);
     return { code: 0, message: 'ok', data: result };
   }
 

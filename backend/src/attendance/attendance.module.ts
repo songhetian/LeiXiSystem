@@ -24,6 +24,8 @@ import { PunchDeviceService } from './punch-device.service';
 import { PunchDeviceController } from './punch-device.controller';
 import { PunchService } from './punch.service';
 import { PunchController } from './punch.controller';
+import { PunchLocationReviewService } from './punch-location-review.service';
+import { PunchLocationReviewController } from './punch-location-review.controller';
 import { XFacePushController } from './push/xface-push.controller';
 import { XFacePushService } from './push/xface-push.service';
 import { AttendanceSettingsService } from './settings.service';
@@ -37,6 +39,8 @@ import { DeductionRulesController } from './deduction-rules.controller';
 import { DeductionRulesService } from './deduction-rules.service';
 import { AttendanceAuditController } from './attendance-audit.controller';
 import { AttendanceAuditService } from './attendance-audit.service';
+import { AttendanceGroupsController } from './attendance-groups.controller';
+import { AttendanceGroupsService } from './attendance-groups.service';
 
 @Module({
   imports: [ApprovalModule, NotificationModule],
@@ -53,12 +57,14 @@ import { AttendanceAuditService } from './attendance-audit.service';
     PunchMakeupController,
     PunchDeviceController,
     PunchController,
+    PunchLocationReviewController,
     XFacePushController,
     AttendanceSettingsController,
     ExceptionRulesController,
     ExceptionsController,
     DeductionRulesController,
     AttendanceAuditController,
+    AttendanceGroupsController,
   ],
   providers: [
     ShiftsService,
@@ -74,12 +80,14 @@ import { AttendanceAuditService } from './attendance-audit.service';
     PunchMakeupService,
     PunchDeviceService,
     PunchService,
+    PunchLocationReviewService,
     XFacePushService,
     AttendanceSettingsService,
     AttendanceApprovalListener,
     ExceptionRulesService,
     DeductionRulesService,
     AttendanceAuditService,
+    AttendanceGroupsService,
   ],
   exports: [
     ShiftsService,

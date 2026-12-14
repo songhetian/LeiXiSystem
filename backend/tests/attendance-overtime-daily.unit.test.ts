@@ -19,6 +19,14 @@ function createMockPrisma() {
     overtimeRecord: { findMany: jest.fn() },
     holiday: { findMany: jest.fn() },
     attendanceDaily: { upsert: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    // S25 起重算会读取异常规则并同步异常记录；未配置规则 → 不产生记录
+    attendanceExceptionRule: { findMany: jest.fn().mockResolvedValue([]) },
+    attendanceException: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    },
   };
 }
 
@@ -54,6 +62,8 @@ describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
       prisma as any,
       dataScope as any,
       { checkDateRangeHasConfirmedMonthly: jest.fn().mockResolvedValue(undefined) } as any,
+      // 全局口径缺省：宽限 0、提前到岗窗口 60，保持既有用例的判定结果
+      { getSettings: jest.fn().mockResolvedValue({}) } as any,
     );
     prisma.punchMakeup.findMany.mockResolvedValue([]);
     prisma.overtimeRecord.findMany.mockResolvedValue([]);

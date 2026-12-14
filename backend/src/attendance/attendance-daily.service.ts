@@ -15,6 +15,21 @@ import {
 } from './engine/workday-calendar';
 import { capOvertimeByApproval } from './overtime-cap';
 import { loadHolidayCalendar } from './holiday-calendar';
+import { resolveShiftThresholds, type GlobalThresholds } from './engine/shift-thresholds';
+import {
+  resolveLateLevel,
+  resolveMissingPunch,
+  type LateLevel,
+  type LateLevelThresholds,
+} from './engine/late-level';
+import { AttendanceSettingsService } from './settings.service';
+import {
+  AUTO_EXCEPTION_PREFIX,
+  exceptionKey,
+  matchExceptions,
+  type ExceptionRuleLike,
+  type MatchedException,
+} from './engine/exception-match';
 
 // 考勤业务日以 @db.Date（UTC 午夜）存储；补卡匹配键必须与 workDate 同用 UTC 口径，
 // 否则东八区凌晨的日期会错位一天。此处单一来源，避免建 map 与查 map 各写一份。
@@ -28,6 +43,7 @@ export class AttendanceDailyService {
     private prisma: PrismaService,
     private dataScope: DataScopeService,
     private monthlyService: AttendanceMonthlyService,
+    private settings: AttendanceSettingsService,
   ) {}
 
   async recalculate(params: {
@@ -66,7 +82,7 @@ export class AttendanceDailyService {
     const schedules = await this.prisma.schedule.findMany({
       where: scheduleWhere,
       include: {
-        employee: { select: { id: true, employeeNo: true } },
+        employee: { select: { id: true, employeeNo: true, departmentId: true } },
         shift: true,
       },
       orderBy: [{ workDate: 'asc' }, { employeeId: 'asc' }],
@@ -83,7 +99,7 @@ export class AttendanceDailyService {
     }
     const scopedEmployees = await this.prisma.employee.findMany({
       where: scopedEmployeeWhere,
-      select: { id: true, employeeNo: true },
+      select: { id: true, employeeNo: true, departmentId: true },
     });
 
     const employeeIdByNo = new Map<string, number>();
@@ -154,6 +170,27 @@ export class AttendanceDailyService {
     // 节假日/调休日历：决定「当天算工作日/休息日/法定」——加班倍率与日报状态都依赖它
     const calendar = await loadHolidayCalendar(this.prisma, rangeStart, rangeEnd);
 
+    // 全局考勤口径（迟到/早退宽限、提前到岗窗口）：与打卡链路共用同一份配置，
+    // 否则打卡时按宽限判 normal、次日重算又改成 late，同一行出现两种结论
+    const attendanceSettings = await this.settings.getSettings();
+    const globalThresholds: GlobalThresholds = {
+      lateThreshold: Number(attendanceSettings.lateThreshold ?? 0),
+      earlyThreshold: Number(attendanceSettings.earlyThreshold ?? 0),
+      earlyClockInMinutes: Number(attendanceSettings.earlyClockInMinutes ?? 60),
+    };
+    // 迟到分级阈值：只用于给日报打「严重迟到 / 旷工迟到」标签，不改变迟到次数本身
+    const lateLevelThresholds: LateLevelThresholds = {
+      seriousLateMinutes: Number(attendanceSettings.seriousLateMinutes ?? 30),
+      absentLateMinutes: Number(attendanceSettings.absentLateMinutes ?? 60),
+    };
+
+    // 异常规则：一次取出启用中的规则，重算后统一生成/清理异常记录。
+    // 此前规则表只被 CRUD 接口读写、没有任何业务消费方，配了等于没配。
+    const exceptionRules = (await this.prisma.attendanceExceptionRule.findMany({
+      where: { status: 'enabled' },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    })) as unknown as ExceptionRuleLike[];
+
     // 业务日是北京时间的日历日，而 punchTime 是真实时刻，窗口必须按 Asia/Shanghai 换算。
     // 右侧用「结束日 +2 天的 0 点」并配 lt：既覆盖 isNextDay 跨天班次，又避免漏掉 23:59 的打卡。
     const batchStart = beijingDateTime(rangeStart, '00:00');
@@ -164,6 +201,9 @@ export class AttendanceDailyService {
           where: {
             employeeNo: { in: employeeNos },
             punchTime: { gte: batchStart, lt: batchEnd },
+            // 作废的打卡（定位异常审核判为作废 / 重复记录人工忽略）不参与出勤推导，
+            // 否则当天的迟到早退会被一条已作废的打卡一直算着
+            status: { not: 'ignored' },
           },
           orderBy: { punchTime: 'asc' },
         })
@@ -176,6 +216,7 @@ export class AttendanceDailyService {
     }
 
     let count = 0;
+    const matchedExceptions: MatchedException[] = [];
     const scheduledKeys = new Set<string>();
     for (const sched of schedules) {
       const workDate = sched.workDate;
@@ -184,6 +225,7 @@ export class AttendanceDailyService {
         start: sched.shift.startTime,
         end: sched.shift.endTime,
         isNextDay: sched.shift.isNextDay,
+        restDuration: sched.shift.restDuration,
       };
 
       // 与该业务日的北京时间窗口对齐；跨天班次顺延一整天，右侧用 lt 排他
@@ -198,7 +240,20 @@ export class AttendanceDailyService {
         time: this.formatTime(p.punchTime),
       }));
 
-      const result = buildDaily(punchTimes, shiftEngine);
+      // 休息班次（Shift.isRest）：公司排的休息日，到岗不算迟到早退、不上班不算缺勤。
+      // 此前日报不认 isRest，排了休息班次的员工当天会被记成 absent（缺勤），
+      // 月报缺勤天数虚高进而多扣工资。打卡侧（punch.service）早就按「今日为休息日」放行，
+      // 两条链路口径必须一致。
+      const isRestShift = sched.shift.isRest === true;
+      const thresholds = resolveShiftThresholds(sched.shift, globalThresholds);
+      const result = isRestShift
+        ? // 休息日到岗：只计首末卡跨度作为加班基数，不做迟到早退判定
+          buildRestDayDaily(punchTimes)
+        : buildDaily(punchTimes, shiftEngine, {
+            lateGrace: thresholds.lateGrace,
+            earlyGrace: thresholds.earlyGrace,
+            earlyClockIn: thresholds.earlyClockIn,
+          });
 
       const empLeaves = leaveMap.get(`${sched.employeeId}`) || [];
       const dayLeaves = empLeaves
@@ -217,7 +272,11 @@ export class AttendanceDailyService {
 
       // 业务日以 UTC 午夜存储，日类型必须走日历 + UTC 星期几：本地 getDay() 在负时区会读成前一天
       const dayType = resolveDayType(workDate, calendar);
-      const { isWeekend, isHoliday } = dayTypeFlags(workDate, calendar);
+      const flags = dayTypeFlags(workDate, calendar);
+      // 休息班次把平日视同休息日（状态记 weekend、加班按休息日 2 倍），法定节假日优先级更高
+      const isHoliday = flags.isHoliday;
+      const isWeekend = isRestShift ? !isHoliday : flags.isWeekend;
+      const overtimeDayType = isRestShift && dayType === 'weekday' ? 'weekend' : dayType;
 
       const dayMakeups: MakeupRecordInput[] = (
         makeupMap.get(makeupMatchKey(sched.employeeId, workDate)) || []
@@ -233,12 +292,42 @@ export class AttendanceDailyService {
         { isWeekend, isHoliday },
       );
 
+      // 迟到分级（ADR-0030）：只打标签，不改迟到次数 —— 旷工/严重迟到是迟到规则的子集，
+      // 分档扣款由异常规则按类型区分（见 exception-match.ts 的互斥分组）。
+      const lateLevel: LateLevel =
+        resolveLateLevel(merged.lateMinutes, lateLevelThresholds) ?? 'normal';
+
+      // 缺卡方向：只有「恰好一次打卡」才能判断缺的是哪一头；休息班次不要求打卡，直接不判
+      const shiftStartMinute = this.toMinuteOfDay(sched.shift.startTime);
+      const rawShiftEndMinute = this.toMinuteOfDay(sched.shift.endTime);
+      const shiftEndMinute =
+        sched.shift.isNextDay && rawShiftEndMinute < shiftStartMinute
+          ? rawShiftEndMinute + 1440
+          : rawShiftEndMinute;
+      const alignToShift = (time: string | null | undefined): number | null => {
+        if (!time) return null;
+        const minute = this.toMinuteOfDay(time);
+        // 跨天班次里「凌晨的那张卡」要落到次日时间轴上才能和班次端点比较
+        return sched.shift.isNextDay && minute < shiftStartMinute ? minute + 1440 : minute;
+      };
+      const missing = isRestShift
+        ? { missingIn: false, missingOut: false }
+        : resolveMissingPunch({
+            punchCount: merged.punchCount,
+            firstMinute: alignToShift(merged.firstPunch),
+            lastMinute: alignToShift(merged.lastPunch),
+            shiftStartMinute,
+            shiftEndMinute,
+          });
+      // 休息班次到岗算加班不算上班，工作时长记 0，避免与加班时长重复计入人力成本
+      const workMinutes = isRestShift ? 0 : merged.workMinutes;
+
       // 严格 min(已批申请, 实际超时)：无已批申请 → 不计薪
       const cappedOvertimeMinutes = capOvertimeByApproval(
         merged.overtimeMinutes,
         approvedOvertimeMinutes.get(makeupMatchKey(sched.employeeId, workDate)) ?? null,
       );
-      const overtimeSplit = splitOvertimeMinutes(cappedOvertimeMinutes, dayType);
+      const overtimeSplit = splitOvertimeMinutes(cappedOvertimeMinutes, overtimeDayType);
 
       // 无薪假天数单独累计：全勤奖只被无薪假取消
       const unpaidLeaveDays = dayLeaves
@@ -272,6 +361,10 @@ export class AttendanceDailyService {
           overtimeHolidayMinutes: overtimeSplit.holiday,
           leaveDays: merged.leaveDays,
           unpaidLeaveDays,
+          lateLevel,
+          missingIn: missing.missingIn,
+          missingOut: missing.missingOut,
+          workMinutes,
           status: merged.status as $Enums.AttendanceDailyStatus,
         },
         update: {
@@ -288,9 +381,34 @@ export class AttendanceDailyService {
           overtimeHolidayMinutes: overtimeSplit.holiday,
           leaveDays: merged.leaveDays,
           unpaidLeaveDays,
+          lateLevel,
+          missingIn: missing.missingIn,
+          missingOut: missing.missingOut,
+          workMinutes,
           status: merged.status as $Enums.AttendanceDailyStatus,
         },
       });
+      // 异常规则命中（迟到/早退/缺勤/缺卡）。休息班次、请假、节假日、周末不追异常：
+      // 这些状态下「只有一次卡」是正常的（根本没要求打卡），追出来只会污染异常队列。
+      if (!isRestShift && !['leave', 'holiday', 'weekend'].includes(merged.status)) {
+        matchedExceptions.push(
+          ...matchExceptions(
+            {
+              employeeId: sched.employeeId,
+              departmentId: sched.employee.departmentId ?? null,
+              workDate: workDate.toISOString().slice(0, 10),
+              status: merged.status,
+              lateMinutes: merged.lateMinutes,
+              earlyMinutes: merged.earlyMinutes,
+              punchCount: merged.punchCount,
+              lateLevel,
+              missingIn: missing.missingIn,
+              missingOut: missing.missingOut,
+            },
+            exceptionRules,
+          ),
+        );
+      }
       count++;
     }
 
@@ -302,7 +420,107 @@ export class AttendanceDailyService {
       approvedOvertimeMinutes,
     });
 
+    await this.syncAutoExceptions({
+      matched: matchedExceptions,
+      rangeStart,
+      rangeEnd,
+      employeeIds,
+    });
+
     return { count };
+  }
+
+  /**
+   * 把规则命中的异常写入 / 清理 attendance_exceptions（幂等）。
+   *
+   * 幂等键 = 员工 + 业务日 + 类型（表上没有唯一约束，故在内存里按同样的键去重）：
+   * 每日 02:00 的全量重算会反复跑，若每次都 create，异常队列一天就能翻几十倍。
+   * 清理只针对「自动生成且仍 pending」的行：人事已处理的记录不删、人工补录的记录不碰
+   * （人工记录不以 AUTO_EXCEPTION_PREFIX 开头）。
+   */
+  private async syncAutoExceptions(params: {
+    matched: MatchedException[];
+    rangeStart: Date;
+    rangeEnd: Date;
+    employeeIds: number[];
+  }): Promise<void> {
+    const { matched, rangeStart, rangeEnd, employeeIds } = params;
+    if (!employeeIds.length) return;
+
+    const existing = await this.prisma.attendanceException.findMany({
+      where: {
+        employeeId: { in: employeeIds },
+        workDate: { gte: rangeStart, lte: rangeEnd },
+      },
+    });
+    const existingByKey = new Map(
+      existing.map((row) => [
+        exceptionKey(row.employeeId, row.workDate.toISOString().slice(0, 10), row.type),
+        row,
+      ]),
+    );
+
+    const keep = new Set<string>();
+    for (const item of matched) {
+      const key = exceptionKey(item.employeeId, item.workDate, item.type);
+      keep.add(key);
+      const current = existingByKey.get(key);
+      const workDate = new Date(`${item.workDate}T00:00:00.000Z`);
+
+      if (!current) {
+        try {
+          await this.prisma.attendanceException.create({
+            data: {
+              employeeId: item.employeeId,
+              workDate,
+              type: item.type,
+              description: item.description,
+              status: item.status,
+              resolveType: item.resolveType,
+              deductMinutes: item.deductMinutes,
+            },
+          });
+        } catch (err) {
+          // 内存快照与落库之间有时间差：另一进程（02:00 全量重算 vs 排班写入触发的重算）
+          // 可能刚刚 create 过同键异常，撞 (employeeId, workDate, type) 唯一键。
+          // 按「对方刚写入、口径相同」处理：跳过即可，绝不能让一条重复异常拖垮整批重算。
+          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+            continue;
+          }
+          throw err;
+        }
+        continue;
+      }
+
+      // 人事已处理（非 pending）的记录保留其结论，重算只更新「还没人管」的那部分
+      if (current.status !== 'pending') continue;
+      if (
+        current.description === item.description &&
+        current.deductMinutes === item.deductMinutes
+      ) {
+        continue;
+      }
+      await this.prisma.attendanceException.update({
+        where: { id: current.id },
+        data: {
+          description: item.description,
+          deductMinutes: item.deductMinutes,
+          status: item.status,
+          resolveType: item.resolveType,
+        },
+      });
+    }
+
+    // 曾经命中、现在已不成立的自动异常（例如补卡通过后不再迟到）→ 清掉，避免长期挂着
+    const stale = existing.filter(
+      (row) =>
+        row.status === 'pending' &&
+        (row.description ?? '').startsWith(AUTO_EXCEPTION_PREFIX) &&
+        !keep.has(exceptionKey(row.employeeId, row.workDate.toISOString().slice(0, 10), row.type)),
+    );
+    for (const row of stale) {
+      await this.prisma.attendanceException.delete({ where: { id: row.id } });
+    }
   }
 
   /**
@@ -483,6 +701,12 @@ export class AttendanceDailyService {
     const [h] = timeStr.split(':').map(Number);
     const addDays = isNextDay && isLast && h < 12 ? 1 : 0;
     return beijingDateTime(workDate, timeStr, addDays);
+  }
+
+  /** 'HH:MM' → 当天分钟数（0–1439），用于缺卡方向的中点比较 */
+  private toMinuteOfDay(timeStr: string): number {
+    const [h, m] = timeStr.split(':').map(Number);
+    return (Number(h) || 0) * 60 + (Number(m) || 0);
   }
 
   private calcDailyLeaveDays(leave: any, workDate: Date): number {

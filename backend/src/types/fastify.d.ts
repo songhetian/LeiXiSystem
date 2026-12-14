@@ -28,6 +28,10 @@ export interface AuthUser {
 export interface RequestContext {
   user: { id: number };
   token?: string;
+  /** 客户端 IP（Fastify 依据 trustProxy 解析，已含 X-Forwarded-For 链） */
+  ip?: string;
+  /** 原始请求头（打卡需留存 User-Agent 作为弱防作弊凭据） */
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 /** 已认证且需要完整 FastifyRequest 能力的请求（如文件上传 `req.files()`）。 */

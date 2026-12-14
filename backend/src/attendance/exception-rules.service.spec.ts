@@ -1,5 +1,6 @@
 import { ExceptionRulesService } from './exception-rules.service';
 import { messageOf } from '../common/error-messages';
+import { Prisma } from '@prisma/client';
 
 function createMockPrisma() {
   return {
@@ -84,5 +85,18 @@ describe('ExceptionRulesService - 错误码语义（不得复用班次码 2001�
 
     expect(payload.code).not.toBe(2001);
     expect(messageOf(payload.code)).toBe('异常记录不存在');
+  });
+
+  it('手工补录撞同员工同日同类型唯一键：中央文案为「该员工当日已存在同类型的异常记录」', async () => {
+    prisma.attendanceException.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'test' }),
+    );
+
+    const payload = await catchPayload(() =>
+      service.createException({ employeeId: 1, workDate: '2026-12-14', type: 'late' } as any),
+    );
+
+    expect(payload.code).not.toBe(2001);
+    expect(messageOf(payload.code)).toBe('该员工当日已存在同类型的异常记录');
   });
 });

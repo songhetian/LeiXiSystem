@@ -36,6 +36,9 @@ function createMockPrisma() {
     punchLog: {
       create: jest.fn(),
     },
+    attendanceLocation: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   } as any;
 }
 
@@ -828,6 +831,179 @@ describe('PunchService', () => {
 });
 
 // =================================================================
+// 打卡位置校验（ADR-0027）——定位为主、内网 IP 兜底、居家免检。
+// 位置结论只做取证与待审标记，不参与迟到/早退/扣款口径。
+// =================================================================
+describe('PunchService - 打卡位置校验', () => {
+  let service: PunchService;
+  let prisma: ReturnType<typeof createMockPrisma>;
+
+  const office = {
+    id: 1,
+    name: '总部',
+    latitude: 30,
+    longitude: 120,
+    radius: 100,
+    networkCidrs: '192.168.1.0/24',
+  };
+  const employee = { id: 1, employeeNo: 'E001', name: '张三', userId: 10, punchPolicy: 'office' };
+  const shift = {
+    id: 5,
+    name: '早班',
+    startTime: '09:00',
+    endTime: '18:00',
+    isNextDay: false,
+    lateThreshold: 30,
+    earlyThreshold: 30,
+    useGlobalThreshold: false,
+  };
+  const schedule = { id: 100, employeeId: 1, shiftId: 5, workDate: new Date(2026, 7, 15), shift };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date(2026, 7, 15, 9, 0, 0));
+    prisma = createMockPrisma();
+    service = new PunchService(prisma, createMockLockService() as any);
+    prisma.employee.findFirst.mockResolvedValue(employee);
+    prisma.schedule.findFirst.mockResolvedValue(schedule);
+    prisma.attendanceDaily.findUnique.mockResolvedValue(null);
+    prisma.attendanceDaily.upsert.mockResolvedValue({});
+    prisma.attendanceDaily.update.mockResolvedValue({});
+    prisma.punchLog.create.mockResolvedValue({});
+    prisma.attendanceLocation.findMany.mockResolvedValue([office]);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  it('围栏内打卡记为 normal，并把距离/精度/IP/UA 落进 PunchLog', async () => {
+    const result = await service.clockIn(10, {
+      location: { latitude: 30.0003, longitude: 120, accuracy: 15 },
+      clientIp: '8.8.8.8',
+      userAgent: 'Mozilla/5.0',
+    });
+
+    expect(result.location.status).toBe('normal');
+    expect(result.location.distanceMeters).toBe(33);
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          locationStatus: 'normal',
+          distanceMeters: 33,
+          accuracy: 15,
+          clientIp: '8.8.8.8',
+          userAgent: 'Mozilla/5.0',
+        }),
+      }),
+    );
+    // 位置正常不影响考勤状态
+    expect(result.status).toBe('normal');
+  });
+
+  it('明显超出围栏且未填原因时抛 400，且不写任何考勤数据', async () => {
+    const payload = await catchPayload(() => service.clockIn(10, { location: { latitude: 31, longitude: 120 } }));
+
+    expect(payload.code).toBe(ERROR_CODES.PUNCH_LOCATION_NOTE_REQUIRED);
+    expect(messageOf(payload.code)).toBe('打卡位置异常，请填写原因后再打卡');
+    expect(prisma.attendanceDaily.upsert).not.toHaveBeenCalled();
+    expect(prisma.punchLog.create).not.toHaveBeenCalled();
+  });
+
+  it('超出围栏但填了原因时允许打卡，标记 outside 待审并留存说明', async () => {
+    const result = await service.clockIn(10, {
+      location: { latitude: 31, longitude: 120, accuracy: 20, note: '外出拜访客户，已报备' },
+      clientIp: '8.8.8.8',
+    });
+
+    expect(result.location.status).toBe('outside');
+    expect(result.location.needsReview).toBe(true);
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          locationStatus: 'outside',
+          locationNote: '外出拜访客户，已报备',
+        }),
+      }),
+    );
+  });
+
+  it('居家办公人员免位置校验：远处打卡也照常通过', async () => {
+    prisma.employee.findFirst.mockResolvedValue({ ...employee, punchPolicy: 'home' });
+
+    const result = await service.clockIn(10, { location: { latitude: 39.9, longitude: 116.4 } });
+
+    expect(result.location.status).toBe('home');
+    expect(result.location.needsReview).toBe(false);
+    expect(prisma.attendanceDaily.upsert).toHaveBeenCalled();
+  });
+
+  it('定位缺失但内网 IP 命中公司网段 → 网络校验通过，不要求填原因', async () => {
+    const result = await service.clockIn(10, { clientIp: '192.168.1.20' });
+
+    expect(result.location.status).toBe('network');
+    expect(result.location.distanceMeters).toBeNull();
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ locationStatus: 'network' }) }),
+    );
+  });
+
+  it('定位缺失且不在公司网络 → 要求填写原因后才允许打卡', async () => {
+    const payload = await catchPayload(() => service.clockIn(10, { clientIp: '8.8.8.8' }));
+    expect(payload.code).toBe(ERROR_CODES.PUNCH_LOCATION_NOTE_REQUIRED);
+
+    const result = await service.clockIn(10, {
+      clientIp: '8.8.8.8',
+      location: { note: '手机定位服务异常' },
+    });
+    expect(result.location.status).toBe('unavailable');
+    expect(result.location.needsReview).toBe(true);
+  });
+
+  it('未配置打卡点时不做位置拦截（避免没配围栏就全员打不了卡）', async () => {
+    prisma.attendanceLocation.findMany.mockResolvedValue([]);
+
+    const result = await service.clockIn(10, { location: { latitude: 31, longitude: 120 }, clientIp: '8.8.8.8' });
+
+    expect(result.location.status).toBe('normal');
+    expect(prisma.attendanceDaily.upsert).toHaveBeenCalled();
+  });
+
+  it('签退同样做位置校验：位置异常未填原因时拒绝签退', async () => {
+    jest.setSystemTime(new Date(2026, 7, 15, 18, 30, 0));
+    prisma.attendanceDaily.findUnique.mockResolvedValue({
+      id: 99,
+      employeeId: 1,
+      firstPunch: new Date(2026, 7, 15, 9, 0, 0),
+      lastPunch: null,
+      status: 'normal',
+      lateMinutes: 0,
+      earlyMinutes: 0,
+      shiftId: 5,
+      shift,
+    });
+
+    const payload = await catchPayload(() =>
+      service.clockOut(10, { location: { latitude: 31, longitude: 120 } }),
+    );
+
+    expect(payload.code).toBe(ERROR_CODES.PUNCH_LOCATION_NOTE_REQUIRED);
+    expect(prisma.attendanceDaily.update).not.toHaveBeenCalled();
+    expect(prisma.punchLog.create).not.toHaveBeenCalled();
+  });
+
+  it('getToday 返回位置策略与打卡点，供打卡页决定是否请求 GPS', async () => {
+    const result = await service.getToday(10);
+
+    expect(result.punchPolicy).toBe('office');
+    expect(result.locations).toEqual([
+      { id: 1, name: '总部', latitude: 30, longitude: 120, radius: 100, networkCidrs: '192.168.1.0/24' },
+    ]);
+  });
+});
+
+// =================================================================
 // selfSchedule —— 「班次不存在」必须用专属码 SHIFT_NOT_FOUND(2010)。
 // 旧实现复用 SHIFT_ERROR(2001)，其中央文案为「班次时间冲突或名称重复」，
 // 会把「班次不存在」覆盖成与事实无关的提示（与 shifts.service.spec.ts
@@ -925,13 +1101,21 @@ describe('PunchService - selfSchedule 仅限今日无排班时使用', () => {
     prisma.attendanceDaily.update.mockResolvedValue({});
     prisma.punchLog.create.mockResolvedValue({});
     prisma.systemSetting.findUnique.mockResolvedValue({ value: '30' });
-    jest.setSystemTime(new Date(2026, 7, 15, 10, 30, 0)); // 北京 18:30，班次 18:00 结束 → 正常下班
 
-    const result = await service.clockOut(10);
+    // setSystemTime 只在假定时器下生效；不装假定时器时会拿真实「此刻」去比对班次下班时间，
+    // 于是这个用例只在傍晚跑才通过。这里显式装假定时器并用绝对 UTC 时刻：
+    // 10:30Z = 北京 18:30，班次 18:00 结束 → 正常下班。
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-08-15T10:30:00.000Z'));
+    try {
+      const result = await service.clockOut(10);
 
-    expect(result.status).toBe('normal');
-    expect(prisma.attendanceDaily.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'normal' }) }),
-    );
+      expect(result.status).toBe('normal');
+      expect(prisma.attendanceDaily.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'normal' }) }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

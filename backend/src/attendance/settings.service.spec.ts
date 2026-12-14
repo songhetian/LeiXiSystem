@@ -47,6 +47,11 @@ describe('AttendanceSettingsService', () => {
         lateThreshold: 30,
         earlyThreshold: 30,
         earlyClockInMinutes: 60,
+        // 迟到分级阈值（ADR-0030）：只影响严重/旷工迟到的归类，不参与迟到判定
+        seriousLateMinutes: 30,
+        absentLateMinutes: 60,
+        // 累计迟到折算旷工（ADR-0031）：0 = 关闭
+        lateToAbsentCount: 0,
         makeupMonthlyLimit: 3,
         makeupDaysLimit: 30,
       });

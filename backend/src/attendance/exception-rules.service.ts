@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ERROR_CODES } from '../common/error-codes';
 import { errorCode } from '../common/error.util';
@@ -154,7 +155,16 @@ export class ExceptionRulesService {
       resolveType: dto.resolveType,
       status: 'pending',
     };
-    return await this.prisma.attendanceException.create({ data });
+    try {
+      return await this.prisma.attendanceException.create({ data });
+    } catch (err) {
+      // (employeeId, workDate, type) 唯一键：同员工同日同类型只允许一条，
+      // 防止重复补录 / 与自动重算并发写入产生重复行
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException({ code: ERROR_CODES.EXCEPTION_RECORD_CONFLICT, detail: '该员工当日已存在同类型的异常记录' });
+      }
+      throw err;
+    }
   }
 
   // 处理（置为已解决等状态）

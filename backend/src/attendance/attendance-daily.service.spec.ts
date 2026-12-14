@@ -1,4 +1,5 @@
 import { AttendanceDailyService } from './attendance-daily.service';
+import { Prisma } from '@prisma/client';
 
 function createMockPrisma() {
   return {
@@ -32,6 +33,14 @@ function createMockPrisma() {
     shift: {
       findUnique: jest.fn(),
     },
+    // 异常规则未配置 → 不产生异常记录（S25 起重算会读取规则表）
+    attendanceExceptionRule: { findMany: jest.fn().mockResolvedValue([]) },
+    attendanceException: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    },
   };
 }
 
@@ -45,6 +54,11 @@ function createMockMonthlyService() {
   };
 }
 
+/** 全局考勤口径（迟到/早退宽限、提前到岗窗口）：空对象 → 走缺省（宽限 0、窗口 60） */
+function createMockSettings(overrides: Record<string, number> = {}) {
+  return { getSettings: jest.fn().mockResolvedValue(overrides) };
+}
+
 describe('AttendanceDailyService', () => {
   describe('recalculate - 唯一约束 upsert', () => {
     let service: AttendanceDailyService;
@@ -54,7 +68,7 @@ describe('AttendanceDailyService', () => {
       prisma = createMockPrisma();
       const dataScope = createMockDataScope();
       const monthlyService = createMockMonthlyService();
-      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any);
+      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any, createMockSettings() as any);
     });
 
     it('使用 upsert 而非 create，依赖 (employeeId, workDate) 唯一约束', async () => {
@@ -150,7 +164,7 @@ describe('AttendanceDailyService', () => {
       prisma = createMockPrisma();
       const dataScope = createMockDataScope();
       const monthlyService = createMockMonthlyService();
-      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any);
+      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any, createMockSettings() as any);
       prisma.schedule.findMany.mockResolvedValue([schedule]);
       prisma.leaveRecord.findMany.mockResolvedValue([]);
       prisma.attendanceDaily.upsert.mockResolvedValue({ id: 1 });
@@ -203,7 +217,7 @@ describe('AttendanceDailyService', () => {
       prisma = createMockPrisma();
       dataScope = { visibleScope: jest.fn() };
       const monthlyService = createMockMonthlyService();
-      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any);
+      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any, createMockSettings() as any);
       prisma.attendanceDaily.findMany.mockResolvedValue([]);
       prisma.attendanceDaily.count.mockResolvedValue(0);
     });
@@ -256,6 +270,75 @@ describe('AttendanceDailyService', () => {
       expect(include.employee.select.department).toEqual({
         select: { id: true, name: true },
       });
+    });
+  });
+
+  describe('syncAutoExceptions - 并发兜底（唯一约束）', () => {
+    let service: AttendanceDailyService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      const dataScope = createMockDataScope();
+      const monthlyService = createMockMonthlyService();
+      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any, createMockSettings() as any);
+    });
+
+    /** 迟到 20 分钟的场景：周一 09:00 班次 + 09:20 一次上班打卡 + 启用中的迟到规则 */
+    function primeLateScenario() {
+      prisma.schedule.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          shiftId: 1,
+          workDate: new Date('2025-06-02'),
+          employee: { id: 1, employeeNo: 'EMP0001', departmentId: 1 },
+          shift: { id: 1, startTime: '09:00', endTime: '18:00', isNextDay: false },
+        },
+      ]);
+      prisma.punchLog.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeNo: 'EMP0001',
+          punchTime: new Date('2025-06-02T01:20:00.000Z'), // 北京时间 09:20 → 迟到 20 分钟
+          status: 'normal',
+        },
+      ]);
+      prisma.attendanceExceptionRule.findMany.mockResolvedValue([
+        {
+          id: 1,
+          name: '迟到',
+          type: 'late',
+          departmentId: null,
+          threshold: 0,
+          thresholdMax: 120,
+          autoResolve: false,
+          autoResolveType: null,
+          deductMinutes: 0,
+          status: 'enabled',
+          sortOrder: 0,
+        },
+      ]);
+      prisma.leaveRecord.findMany.mockResolvedValue([]);
+      prisma.attendanceDaily.upsert.mockResolvedValue({ id: 1 });
+    }
+
+    it('并发重算撞 (employeeId, workDate, type) 唯一键 → 跳过该条，不拖垮整批重算', async () => {
+      primeLateScenario();
+      prisma.attendanceException.findMany.mockResolvedValue([]);
+      prisma.attendanceException.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'test' }),
+      );
+
+      // 02:00 全量重算与排班写入触发的重算并发时，另一进程刚 create 过同键异常 → 撞唯一键。
+      // 此处若把 P2002 直接抛出，整个批次重算（几十上百人）会被一条重复异常中断。
+      await expect(
+        service.recalculate({ startDate: '2025-06-02', endDate: '2025-06-02', userId: 1 }),
+      ).resolves.toMatchObject({ count: 1 });
+
+      // 撞键的那条按「另一进程刚写入」处理：不抛错、也不回写覆盖
+      expect(prisma.attendanceException.create).toHaveBeenCalledTimes(1);
+      expect(prisma.attendanceException.update).not.toHaveBeenCalled();
     });
   });
 });

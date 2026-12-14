@@ -10,12 +10,27 @@ function createMockPrisma() {
       findMany: jest.fn(),
       count: jest.fn(),
       findFirst: jest.fn(),
-      findUnique: jest.fn(),
+      findUnique: jest.fn().mockResolvedValue({ id: 100 }),
       updateMany: jest.fn(),
       upsert: jest.fn(),
-      create: jest.fn(),
+      create: jest.fn().mockResolvedValue({ id: 100 }),
+    },
+    // 月报新增口径依赖的三张表：加班补偿分桶、请假按类型分桶、节假日日历
+    overtimeRecord: { findMany: jest.fn().mockResolvedValue([]) },
+    leaveRecord: { findMany: jest.fn().mockResolvedValue([]) },
+    holiday: { findMany: jest.fn().mockResolvedValue([]) },
+    // 累计迟到折算旷工读的是 KV 配置（attendance.late_to_absent_count）
+    systemSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+    attendanceMonthlyLeaveDetail: {
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      createMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     $transaction: jest.fn(),
+    // 扣款规则表：deductions() 读取（S25 起，规则不再只存不用）
+    deductionRule: { findMany: jest.fn().mockResolvedValue([]) },
+    // 数据范围判定需要查员工归属部门（assertEmployeeVisible），逐日格事件补齐 punchMakeup
+    employee: { findUnique: jest.fn().mockResolvedValue(null) },
+    punchMakeup: { findMany: jest.fn().mockResolvedValue([]) },
   };
 }
 
@@ -386,6 +401,241 @@ describe('AttendanceMonthlyService', () => {
       await service.confirm(7, 9);
 
       expect(prisma.attendanceMonthly.updateMany).toHaveBeenCalled();
+    });
+  });
+
+  describe('deductions（扣款规则真正产出金额）', () => {
+    let prisma: ReturnType<typeof createMockPrisma>;
+    let dataScope: ReturnType<typeof createMockDataScope>;
+    let service: AttendanceMonthlyService;
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      dataScope = createMockDataScope();
+      service = new AttendanceMonthlyService(
+        prisma as any,
+        dataScope as any,
+        createMockEventEmitter() as any,
+        createMockLockService() as any,
+      );
+    });
+
+    it('按次数固定扣款：迟到 3 次 × 20 元 = 60 元', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          month: '2026-08',
+          lateCount: 3,
+          earlyCount: 0,
+          absentDays: 0,
+          unpaidLeaveMinutes: 0,
+          employee: { id: 1, employeeNo: 'EMP0001', name: '张三', salary: 21750, department: { id: 2, name: '客服部' } },
+        },
+      ]);
+      prisma.deductionRule.findMany.mockResolvedValue([
+        { id: 1, name: '迟到固定扣款', type: 'late', method: 'amount', amount: 20, percentage: null, multiplier: null, enabled: true },
+      ]);
+
+      const data = await service.deductions({ month: '2026-08', userId: 9 });
+
+      expect(data.list).toHaveLength(1);
+      expect(data.list[0].deductionAmount).toBe(60);
+      expect(data.list[0].hits[0].ruleName).toBe('迟到固定扣款');
+      expect(data.totalAmount).toBe(60);
+    });
+
+    it('无薪假分钟折算为天：480 分钟 = 1 天 × 100 元', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 2,
+          month: '2026-08',
+          lateCount: 0,
+          earlyCount: 0,
+          absentDays: 0,
+          unpaidLeaveMinutes: 960,
+          employee: { id: 2, employeeNo: 'EMP0002', name: '李四', salary: 10000, department: { id: 2, name: '客服部' } },
+        },
+      ]);
+      prisma.deductionRule.findMany.mockResolvedValue([
+        { id: 2, name: '无薪假扣款', type: 'leave', method: 'amount', amount: 100, percentage: null, multiplier: null, enabled: true },
+      ]);
+
+      const data = await service.deductions({ month: '2026-08', userId: 9 });
+
+      expect(data.list[0].deductionAmount).toBe(200);
+    });
+
+    it('无规则 / 无异常 → 金额为 0，不产生明细', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 3,
+          month: '2026-08',
+          lateCount: 0,
+          earlyCount: 0,
+          absentDays: 0,
+          unpaidLeaveMinutes: 0,
+          employee: { id: 3, employeeNo: 'EMP0003', name: '王五', salary: 10000, department: null },
+        },
+      ]);
+      prisma.deductionRule.findMany.mockResolvedValue([]);
+
+      const data = await service.deductions({ month: '2026-08', userId: 9 });
+
+      expect(data.list[0].deductionAmount).toBe(0);
+      expect(data.list[0].hits).toEqual([]);
+      expect(data.totalAmount).toBe(0);
+    });
+  });
+
+  // 调休余额 = Σ已批「转调休」加班 − Σ已批调休请假。不建余额表：
+  // 两边都已有唯一真相（OvertimeRecord / LeaveRecord），推导值不可能与明细脱节。
+  describe('compTimeBalance - 调休余额推导', () => {
+    let service: AttendanceMonthlyService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+    let dataScope: { visibleScope: jest.Mock };
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      dataScope = createMockDataScope();
+      service = new AttendanceMonthlyService(
+        prisma as any,
+        dataScope as any,
+        createMockEventEmitter() as any,
+        createMockLockService() as any,
+      );
+    });
+
+    it('结余 = 已批转调休加班小时 − 已批调休请假小时', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.overtimeRecord.findMany.mockResolvedValue([
+        { hours: new Prisma.Decimal(2), overtimeDate: new Date('2026-11-09T00:00:00.000Z') },
+        { hours: new Prisma.Decimal(6), overtimeDate: new Date('2026-11-15T00:00:00.000Z') },
+      ]);
+      prisma.leaveRecord.findMany.mockResolvedValue([
+        {
+          days: new Prisma.Decimal(1),
+          startDate: new Date('2026-11-19T00:00:00.000Z'),
+          vacationType: { name: '调休' },
+        },
+      ]);
+
+      const data = await service.compTimeBalance({ employeeId: 3, userId: 9 });
+
+      expect(data.accruedHours).toBe(8);
+      expect(data.usedHours).toBe(8);
+      expect(data.balanceHours).toBe(0);
+      expect(data.overtimeRecords).toHaveLength(2);
+    });
+
+    it('用超的调休照实返回负余额（不静默截断为 0）', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.overtimeRecord.findMany.mockResolvedValue([]);
+      prisma.leaveRecord.findMany.mockResolvedValue([
+        {
+          days: new Prisma.Decimal(2),
+          startDate: new Date('2026-11-19T00:00:00.000Z'),
+          vacationType: { name: '调休' },
+        },
+      ]);
+
+      const data = await service.compTimeBalance({ employeeId: 3, userId: 9 });
+
+      expect(data.balanceHours).toBe(-16);
+    });
+
+    it('仅统计已批「转调休」加班：转加班费的那部分不能变成调休额度', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.overtimeRecord.findMany.mockResolvedValue([]);
+
+      await service.compTimeBalance({ employeeId: 3, userId: 9 });
+
+      expect(prisma.overtimeRecord.findMany.mock.calls[0][0].where).toMatchObject({
+        employeeId: 3,
+        status: 'approved',
+        compensation: 'comp_time',
+      });
+      expect(prisma.leaveRecord.findMany.mock.calls[0][0].where).toMatchObject({
+        employeeId: 3,
+        status: 'approved',
+        vacationType: { countsAsCompTime: true },
+      });
+    });
+
+    it('自助用户查他人调休余额 → 403（不越权）', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: false, ids: [], selfEmployeeId: 7 });
+
+      await expect(service.compTimeBalance({ employeeId: 3, userId: 9 })).rejects.toMatchObject({
+        response: { code: 5003 },
+      });
+    });
+
+    it('部门范围用户查可见部门外的员工调休余额 → 403（fail-closed）', async () => {
+      // 部门经理可见 [10,11]；员工 3 挂在 99 部门 —— assertEmployeeVisible 必须查库核对归属，
+      // 只判「ids 非空」会让部门经理看到全公司任何人的调休余额
+      dataScope.visibleScope.mockResolvedValue({ all: false, ids: [10, 11] });
+      prisma.employee.findUnique.mockResolvedValue({ departmentId: 99 });
+
+      await expect(service.compTimeBalance({ employeeId: 3, userId: 9 })).rejects.toMatchObject({
+        response: { code: 5003 },
+      });
+      expect(prisma.overtimeRecord.findMany).not.toHaveBeenCalled();
+    });
+
+    it('部门范围用户查可见部门内的员工 → 正常返回余额', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: false, ids: [10, 11] });
+      prisma.employee.findUnique.mockResolvedValue({ departmentId: 10 });
+
+      const data = await service.compTimeBalance({ employeeId: 3, userId: 9 });
+
+      expect(data.balanceHours).toBe(0);
+    });
+  });
+
+  describe('dailyGrid - 逐日格视图的数据范围', () => {
+    let service: AttendanceMonthlyService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+    let dataScope: { visibleScope: jest.Mock };
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      dataScope = createMockDataScope();
+      service = new AttendanceMonthlyService(
+        prisma as any,
+        dataScope as any,
+        createMockEventEmitter() as any,
+        createMockLockService() as any,
+      );
+      prisma.attendanceDaily.findMany.mockResolvedValue([]);
+    });
+
+    it('自助用户传入他人 employeeId → 403，参数不能覆盖 selfEmployeeId', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: false, ids: [], selfEmployeeId: 7 });
+
+      await expect(
+        service.dailyGrid({ month: '2026-12', employeeId: 3, userId: 9 }),
+      ).rejects.toMatchObject({ response: { code: 5003 } });
+    });
+
+    it('自助用户不传 employeeId → 只查自己的日报', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: false, ids: [], selfEmployeeId: 7 });
+
+      await service.dailyGrid({ month: '2026-12', userId: 9 });
+
+      expect(prisma.attendanceDaily.findMany.mock.calls[0][0].where.employeeId).toBe(7);
+    });
+
+    it('部门范围用户传可见部门内的 employeeId → 按该员工过滤', async () => {
+      dataScope.visibleScope.mockResolvedValue({ all: false, ids: [10] });
+      prisma.employee.findUnique.mockResolvedValue({ departmentId: 10 });
+
+      await service.dailyGrid({ month: '2026-12', employeeId: 3, userId: 9 });
+
+      const where = prisma.attendanceDaily.findMany.mock.calls[0][0].where;
+      expect(where.employeeId).toBe(3);
+      expect(where.employee).toMatchObject({ departmentId: { in: [10] } });
     });
   });
 });

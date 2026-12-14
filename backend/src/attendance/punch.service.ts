@@ -4,6 +4,25 @@ import { AttendanceDailyStatus } from '@prisma/client';
 import { DistributedLockService } from '../common/distributed-lock.service';
 import { beijingBusinessDate, beijingDateTime } from '../common/date.util';
 import { ERROR_CODES } from '../common/error-codes';
+import {
+  evaluatePunchLocation,
+  PunchFence,
+  PunchLocationInput,
+  PunchLocationVerdict,
+} from './punch-location';
+
+/** 打卡时由接入层采集的位置上下文（坐标全部可选，缺省走内网兜底） */
+export interface PunchLocationPayload {
+  location?: PunchLocationInput | null;
+  clientIp?: string | null;
+  userAgent?: string | null;
+}
+
+/** 返回给前端的定位结论（供打卡页展示距离与判定结果） */
+type PunchLocationSummary = Pick<
+  PunchLocationVerdict,
+  'status' | 'distanceMeters' | 'accuracy' | 'needsReview' | 'message'
+>;
 
 // API 打卡服务（Q9/Q14）：上班/下班打卡，写 AttendanceDaily + PunchLog
 // 对齐旧项目 server/routes/attendance-clock.js 的迟到/早退判定逻辑
@@ -34,11 +53,13 @@ export class PunchService {
    * 上班打卡
    * - 按 userId 查员工 → 今日排班(含班次) → 校验是否已打卡 → 写 firstPunch + PunchLog
    * - 迟到判定：打卡时间 > 班次开始 + 迟到阈值（阈值来源：班次或全局设置）
+   * - 位置校验（ADR-0027）：定位为主、内网 IP 兜底；异常只记标记，不进迟到口径
    */
-  async clockIn(userId: number): Promise<{
+  async clockIn(userId: number, geo?: PunchLocationPayload): Promise<{
     status: AttendanceDailyStatus;
     clockInTime: Date;
     shiftName: string | null;
+    location: PunchLocationSummary;
   }> {
     const employee = await this.prisma.employee.findFirst({ where: { userId } });
     if (!employee) {
@@ -47,6 +68,9 @@ export class PunchService {
 
     // 归属业务日（含跨天班次回退）在加锁前解析，锁 key 需要用它
     const { workDate, schedule } = await this.resolveBusinessContext(employee.id);
+
+    // 位置判定是只读且确定性的，放在锁外，避免拉长锁持有时间
+    const verdict = await this.resolvePunchLocation(employee, geo);
 
     // 分布式锁串行化同一员工同天打卡，防并发双击产生的重复 PunchLog
     const lockKey = `punch:in:${employee.id}:${workDate.toISOString()}`;
@@ -94,6 +118,10 @@ export class PunchService {
         }
       }
 
+      // 位置异常（超出围栏/定位不可用）必须先说明原因才允许落库：
+      // 否则待审队列里会堆满「无凭据也无解释」的记录，人事无从判断
+      this.assertLocationNote(verdict);
+
       await this.prisma.attendanceDaily.upsert({
         where: { employeeId_workDate: { employeeId: employee.id, workDate } },
         create: {
@@ -114,7 +142,7 @@ export class PunchService {
         },
       });
 
-      // 每次打卡写入 PunchLog（source='api'）
+      // 每次打卡写入 PunchLog（source='api'），并留存位置取证字段
       await this.prisma.punchLog.create({
         data: {
           employeeNo: employee.employeeNo,
@@ -123,10 +151,11 @@ export class PunchService {
           punchType: 'in',
           source: 'api',
           status: 'matched',
+          ...this.buildLocationRecord(verdict, geo),
         },
       });
 
-      return { status, clockInTime, shiftName };
+      return { status, clockInTime, shiftName, location: this.summarizeLocation(verdict) };
     });
   }
 
@@ -136,10 +165,11 @@ export class PunchService {
    * - 早退判定：下班时间 < 班次结束 - 早退阈值（阈值来源：班次或全局设置）
    * - 若上班已迟到且早退 → 状态置为 late_early
    */
-  async clockOut(userId: number): Promise<{
+  async clockOut(userId: number, geo?: PunchLocationPayload): Promise<{
     status: AttendanceDailyStatus;
     clockOutTime: Date;
     workHours: number;
+    location: PunchLocationSummary;
   }> {
     const employee = await this.prisma.employee.findFirst({ where: { userId } });
     if (!employee) {
@@ -148,6 +178,9 @@ export class PunchService {
 
     // 归属业务日：夜班在次日凌晨签退时会回退到「昨日」，否则查不到上班记录
     const { workDate, schedule } = await this.resolveBusinessContext(employee.id);
+
+    // 位置判定只读且确定性，放在锁外
+    const verdict = await this.resolvePunchLocation(employee, geo);
 
     // 分布式锁串行化同一员工同天打卡，防并发双击产生的重复 PunchLog
     const lockKey = `punch:out:${employee.id}:${workDate.toISOString()}`;
@@ -204,6 +237,9 @@ export class PunchService {
         }
       }
 
+      // 位置异常必须先说明原因才允许落库（同 clockIn）
+      this.assertLocationNote(verdict);
+
       await this.prisma.attendanceDaily.update({
         where: { id: existing.id },
         data: {
@@ -221,10 +257,11 @@ export class PunchService {
           punchType: 'out',
           source: 'api',
           status: 'matched',
+          ...this.buildLocationRecord(verdict, geo),
         },
       });
 
-      return { status, clockOutTime, workHours };
+      return { status, clockOutTime, workHours, location: this.summarizeLocation(verdict) };
     });
   }
 
@@ -287,6 +324,9 @@ export class PunchService {
         shift: null,
         hasSchedule: false,
         isRestDay: false,
+        // 无档案时不请求 GPS：打卡接口本来就会被 EMPLOYEE_NOT_FOUND 拦下
+        punchPolicy: 'office',
+        locations: [],
         clockIn: { allowed: false, message: '当前账号未绑定员工档案' },
         clockOut: { allowed: false, message: '当前账号未绑定员工档案' },
       };
@@ -315,6 +355,9 @@ export class PunchService {
       shift,
       hasSchedule: !!schedule,
       isRestDay: shift ? shift.isRest === true : false,
+      // 位置策略与打卡点供打卡页判断是否请求 GPS、以及显示允许范围
+      punchPolicy: employee.punchPolicy ?? 'office',
+      locations: await this.loadFences(),
       clockIn: await this.computeClockInAdmission(shift, !!record?.firstPunch, now, workDate),
       clockOut: await this.computeClockOutAdmission(
         shift,
@@ -384,6 +427,74 @@ export class PunchService {
   /** 北京时间的「今日业务日」，以 UTC 午夜表示（与 workDate 存储口径一致） */
   private businessDate(now: Date = new Date()): Date {
     return beijingBusinessDate(now);
+  }
+
+  // -----------------------------------------------------------------
+  // 位置校验（ADR-0027）
+  // -----------------------------------------------------------------
+
+  /** 启用中的打卡点（未配置任何打卡点 = 围栏未启用，判定函数会直接放行） */
+  private async loadFences(): Promise<PunchFence[]> {
+    const fences = await this.prisma.attendanceLocation.findMany({
+      where: { enabled: true },
+      select: { id: true, name: true, latitude: true, longitude: true, radius: true, networkCidrs: true },
+    });
+    return fences.map((fence) => ({
+      id: fence.id,
+      name: fence.name,
+      // Prisma Decimal 参与算术会隐式转字符串，先显式转 number
+      latitude: Number(fence.latitude),
+      longitude: Number(fence.longitude),
+      radius: fence.radius,
+      networkCidrs: fence.networkCidrs,
+    }));
+  }
+
+  /** 本次打卡的位置结论（只读、确定性，故可在锁外计算） */
+  private async resolvePunchLocation(
+    employee: { punchPolicy?: string | null },
+    geo?: PunchLocationPayload,
+  ): Promise<PunchLocationVerdict> {
+    return evaluatePunchLocation({
+      policy: employee.punchPolicy,
+      fences: await this.loadFences(),
+      location: geo?.location ?? null,
+      clientIp: geo?.clientIp ?? null,
+      note: geo?.location?.note ?? null,
+    });
+  }
+
+  /** 位置异常但员工没填说明 → 400，前端据此弹窗收集原因后重试 */
+  private assertLocationNote(verdict: PunchLocationVerdict): void {
+    if (!verdict.needsNote) return;
+    throw new BadRequestException({
+      code: ERROR_CODES.PUNCH_LOCATION_NOTE_REQUIRED,
+      message: '打卡位置异常，请填写原因后再打卡',
+    });
+  }
+
+  /** PunchLog 的位置取证字段：只留证，不参与迟到/早退/扣款口径 */
+  private buildLocationRecord(verdict: PunchLocationVerdict, geo?: PunchLocationPayload) {
+    return {
+      locationStatus: verdict.status,
+      distanceMeters: verdict.distanceMeters,
+      accuracy: verdict.accuracy,
+      clientIp: geo?.clientIp ?? null,
+      userAgent: geo?.userAgent ? geo.userAgent.slice(0, 255) : null,
+      locationNote: geo?.location?.note?.trim() || null,
+      // 定位异常直接进待审队列（批次四）：审核与迟到/扣款口径完全解耦
+      locationReviewStatus: verdict.needsReview ? 'pending' : null,
+    };
+  }
+
+  private summarizeLocation(verdict: PunchLocationVerdict): PunchLocationSummary {
+    return {
+      status: verdict.status,
+      distanceMeters: verdict.distanceMeters,
+      accuracy: verdict.accuracy,
+      needsReview: verdict.needsReview,
+      message: verdict.message,
+    };
   }
 
   /**

@@ -23,6 +23,7 @@ interface SettingDef {
  *
  * 仅保留【真正被业务代码消费】的项：
  *   - lateThreshold / earlyThreshold / earlyClockInMinutes → punch.service 打卡/签退判定
+ *   - seriousLateMinutes / absentLateMinutes / lateToAbsentCount → attendance-daily/monthly 迟到分级与折算
  *   - makeupDaysLimit / makeupMonthlyLimit                  → punch-makeup.service 补卡限制
  *
  * 其余 13 个预留项（年假/病假/加班规则/补卡开关/通知开关等）在系统中无任何业务
@@ -32,6 +33,13 @@ const SETTING_DEFS: readonly SettingDef[] = [
   { key: 'attendance.late_threshold', camelCase: 'lateThreshold', defaultValue: 30, type: 'number', isPublic: false },
   { key: 'attendance.early_threshold', camelCase: 'earlyThreshold', defaultValue: 30, type: 'number', isPublic: false },
   { key: 'attendance.early_clock_in_minutes', camelCase: 'earlyClockInMinutes', defaultValue: 60, type: 'number', isPublic: false },
+  // 迟到分级阈值（ADR-0030）：只影响「严重迟到 / 旷工迟到」的归类与分项统计，
+  // 不参与迟到本身的判定（迟到判定只看 lateThreshold 宽限），改这两个值不会改变迟到次数。
+  { key: 'attendance.serious_late_minutes', camelCase: 'seriousLateMinutes', defaultValue: 30, type: 'number', isPublic: false },
+  { key: 'attendance.absent_late_minutes', camelCase: 'absentLateMinutes', defaultValue: 60, type: 'number', isPublic: false },
+  // 累计迟到折算旷工（钉钉「累计迟到」）：每 N 次迟到折 1 天旷工，0 = 关闭。
+  // 只写进月报 lateToAbsentDays，不改 absentDays 与迟到次数本身。
+  { key: 'attendance.late_to_absent_count', camelCase: 'lateToAbsentCount', defaultValue: 0, type: 'number', isPublic: false },
   { key: 'attendance.makeup_days_limit', camelCase: 'makeupDaysLimit', defaultValue: 30, type: 'number', isPublic: true },
   { key: 'attendance.makeup_monthly_limit', camelCase: 'makeupMonthlyLimit', defaultValue: 3, type: 'number', isPublic: true },
 ];
