@@ -40,6 +40,9 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   [ERROR_CODES.SCHEDULE_TIME_OVERLAP]: '排班与前一天跨天班次的时间重叠，请先调整前一天排班',
   [ERROR_CODES.SCHEDULE_BATCH_LIMIT_EXCEEDED]: '一次批量排班的条数或日期跨度超出上限',
   [ERROR_CODES.EXCEPTION_RECORD_CONFLICT]: '该员工当日已存在同类型的异常记录',
+  [ERROR_CODES.SOCIAL_PLAN_DUPLICATE]: '参保方案编码已存在',
+  [ERROR_CODES.SOCIAL_PLAN_NOT_FOUND]: '参保方案不存在或已停用',
+  [ERROR_CODES.SOCIAL_ENROLLMENT_CONFLICT]: '该员工该月份已存在参保记录，可直接编辑原记录',
 
   // 考勤域-补卡 2101~2199
   [ERROR_CODES.MAKEUP_NOT_FOUND]: '补卡申请不存在',

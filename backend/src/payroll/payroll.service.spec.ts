@@ -60,6 +60,10 @@ function createMockPrisma() {
     performanceReview: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    // 社保：createRun 读取计薪月生效参保记录；默认空集合 = 全员未参保
+    socialInsuranceEnrollment: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     payslip: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
@@ -350,6 +354,72 @@ describe('PayrollService', () => {
       expect(itemCents('absent')).toBe(toCents(-395.45));
     });
 
+    it('社保按参保情况计：参保员工按方案算个人承担，未参保员工不产生社保项', async () => {
+      // 员工 1 参保（基数 5000，方案同演示比例 → 个人合计 1125）；员工 2 未参保
+      prisma.socialInsuranceEnrollment.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          baseAmount: '5000',
+          month: null,
+          amounts: null,
+          plan: {
+            rates: {
+              pension: { company: 16, personal: 8 },
+              medical: { company: 8, personal: 2 },
+              unemployment: { company: 0.5, personal: 0.5 },
+              injury: { company: 0.4, personal: 0 },
+              maternity: { company: 0.8, personal: 0 },
+              housing_fund: { company: 12, personal: 12 },
+            },
+            baseMin: '4000',
+            baseMax: '20000',
+          },
+        },
+      ]);
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: '22',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 5000 },
+        },
+        {
+          employeeId: 2,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: '22',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 2, name: '李四', salary: 5000 },
+        },
+      ]);
+
+      await service.createRun('2025-01', 1);
+
+      const data = prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data as Array<{
+        employeeId: number;
+        itemCode: string;
+        amount: Prisma.Decimal;
+      }>;
+      const socialOf = (id: number) =>
+        data.filter((d) => d.employeeId === id && d.itemCode === 'social').map((d) => Number(d.amount));
+      // 员工 1：400+100+25+0+0+600 = 1125
+      expect(socialOf(1)).toEqual([-1125]);
+      // 员工 2 未参保：没有任何社保项（不再一刀切扣 500）
+      expect(socialOf(2)).toEqual([]);
+    });
+
     it('在职口径含试用期：probation 员工缺已确认月报同样阻断（不静默漏发）', async () => {
       // 模拟真实过滤：只返回 where 条件命中的员工（正式 1 + 试用期 2）
       prisma.employee.findMany.mockImplementation((args: any) => {
@@ -383,6 +453,47 @@ describe('PayrollService', () => {
       await expect(service.createRun('2025-01', 1)).rejects.toMatchObject({
         response: { code: ERROR_CODES.PAYROLL_MONTHLY_EMPLOYEE_MISSING },
       });
+    });
+
+    it('绩效奖金只取已定稿（finalized）的评级：主管打分未定稿的评估不提前发奖金', async () => {
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: '22',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 5000 },
+        },
+      ]);
+      prisma.performanceCycle.findFirst.mockResolvedValue({ id: 5 });
+      // 模拟真实过滤：员工 1 已定稿评级 A；员工 1 主管已打分（rating 已自动映射）但未定稿 → 不发
+      const reviewPool = [
+        { employeeId: 1, rating: 'A', status: 'finalized' },
+        { employeeId: 1, rating: 'S', status: 'manager_reviewed' },
+      ];
+      prisma.performanceReview.findMany.mockImplementation((args: any) =>
+        Promise.resolve(
+          reviewPool.filter(
+            (r) => r.rating != null && (!args?.where?.status || r.status === args.where.status),
+          ),
+        ),
+      );
+
+      await service.createRun('2025-01', 1);
+
+      // 查询条件必须带 status: 'finalized'
+      const where = prisma.performanceReview.findMany.mock.calls[0][0].where;
+      expect(where.status).toBe('finalized');
+      const created = prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data;
+      const perf = created.find((d: any) => d.itemCode === 'performanceBonus');
+      // finalized 的 A 评级生效：800 × 1.2 = 960（不是 manager_reviewed 的 S 1200）
+      expect(perf?.amount.toNumber()).toBe(960);
     });
   });
 

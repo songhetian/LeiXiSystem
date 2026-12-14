@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService, scopeIsEmpty } from '../common/data-scope.service';
 import { Prisma } from '@prisma/client';
 import { calculatePayroll, assertPayrollBalanced, type PayrollConfig } from './engine/payroll-engine';
+import { computeInsuranceAmounts } from './engine/social-insurance';
 import { unpaidLeaveDaysOf } from '../attendance/engine/deduction-calc';
 import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import { fromCents, toCents } from '../common/money.util';
@@ -43,11 +44,12 @@ export class PayrollService {
   private readonly payrollConfig: PayrollConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
     lateDeductionPerTime: 50,
     earlyDeductionPerTime: 50,
     // ADR-0032：绩效奖金基准（元），等级系数见 payroll-engine.RATING_BONUS_COEFFICIENT
     performanceBonusBase: 800,
+    // 社保不再固定代扣：按员工参保方案计算（见 createRun 的 socialByEmployee），
+    // 没参保的员工不扣 —— 有的人有五险、有的人没有
   };
 
   /**
@@ -111,6 +113,45 @@ export class PayrollService {
         }
       }
 
+      // 社保（五险）：批量取计薪月生效的参保记录（在保/待停保 且 起缴月 ≤ 计薪月），
+      // 同一员工多条按起缴月倒序取最新。未参保员工不在结果里 → 不产生社保项。
+      // 个人承担合计优先用参保登记的当月申报金额（与参保管理页口径一致），
+      // 未申报时按方案比例 × 缴费基数（夹上下限）现场计算（social-insurance.ts 引擎）。
+      const enrollments = employeeIds.length
+        ? await this.prisma.socialInsuranceEnrollment.findMany({
+            where: {
+              employeeId: { in: employeeIds },
+              status: { in: ['insured', 'stopping'] },
+              startMonth: { lte: month },
+            },
+            orderBy: { startMonth: 'desc' },
+            include: { plan: { select: { rates: true, baseMin: true, baseMax: true } } },
+          })
+        : [];
+      const socialByEmployee = new Map<number, number>();
+      for (const e of enrollments) {
+        if (socialByEmployee.has(e.employeeId)) continue;
+        const plan = e.plan;
+        if (!plan) continue;
+        let personalTotal = 0;
+        const declared = e.amounts as Record<string, { personal?: unknown }> | null;
+        if (e.month === month && declared && typeof declared === 'object') {
+          for (const v of Object.values(declared)) {
+            const p = Number(v?.personal ?? 0);
+            if (Number.isFinite(p)) personalTotal += toCents(p);
+          }
+          personalTotal = fromCents(personalTotal);
+        } else {
+          personalTotal = computeInsuranceAmounts(
+            plan.rates as never,
+            Number(e.baseAmount),
+            Number(plan.baseMin),
+            Number(plan.baseMax),
+          ).personalTotal;
+        }
+        socialByEmployee.set(e.employeeId, personalTotal);
+      }
+
       // ADR-0032：绩效奖金注入。取覆盖计薪月的绩效周期（active/closed），
       // 再批量读该周期这批员工的评级，构造 employeeId → rating。
       // 无周期或未评级 → 空 map，引擎不发绩效奖（默认安全）。
@@ -127,8 +168,10 @@ export class PayrollService {
       });
       const ratingMap = new Map<number, string>();
       if (ratingCycle && employeeIds.length > 0) {
+        // 只取已定稿（finalized）的评级：主管打分后 rating 已自动映射但流程未走完
+        // （可能还要校准/定稿），提前发奖金会让「撤销评级」变成追不回的钱。
         const reviews = await this.prisma.performanceReview.findMany({
-          where: { cycleId: ratingCycle.id, employeeId: { in: employeeIds }, rating: { not: null } },
+          where: { cycleId: ratingCycle.id, employeeId: { in: employeeIds }, rating: { not: null }, status: 'finalized' },
           select: { employeeId: true, rating: true },
         });
         for (const r of reviews) {
@@ -180,6 +223,8 @@ export class PayrollService {
                   weekend: Number(m.overtimePayWeekendHours),
                   holiday: Number(m.overtimePayHolidayHours),
                 },
+                // 社保个人承担（元）：未参保员工缺省 → 不产生社保项
+                socialInsurance: socialByEmployee.get(m.employeeId),
               },
               this.payrollConfig,
             );

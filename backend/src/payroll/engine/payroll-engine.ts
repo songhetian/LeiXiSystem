@@ -5,7 +5,7 @@
 // 规则：缺勤扣款 = 基本工资 ÷ 当月应出勤天数 × 缺勤天数
 // 规则：全勤奖 = 无迟到/无早退/无缺勤/无请假（有薪假除外）
 // 规则：迟到/早退按次扣款
-// 规则：餐补按出勤天数；社保固定代扣
+// 规则：餐补按出勤天数；社保按员工参保记录注入（未参保不扣，见 social-insurance.ts）
 
 import { toCents, fromCents, sumCents, round2 } from '../../common/money.util';
 
@@ -48,12 +48,17 @@ export interface AttendanceSnapshot {
   earlyCount: number;
   noLeave: boolean;
   overtimeHours: OvertimeHours;
+  /**
+   * 社保个人承担合计（元，正数，落为负项「社保代扣」）。
+   * 由社保引擎按员工的参保方案（险种比例 × 缴费基数，夹上下限）算出；
+   * 缺省 = 未参保 → 不产生社保项（此前是一刀切固定扣 500，没参保的人也被扣）。
+   */
+  socialInsurance?: number;
 }
 
 export interface PayrollConfig {
   fullAttendanceBonus: number;
   mealAllowancePerDay: number;
-  socialSecurity: number;
   lateDeductionPerTime?: number;
   earlyDeductionPerTime?: number;
   /** 绩效奖金基准（元）；缺省/为 0 时不产生绩效奖金项（默认关闭） */
@@ -143,8 +148,10 @@ export function calculatePayroll(
     });
   }
 
-  if (cfg.socialSecurity > 0) {
-    items.push({ code: 'social', name: '社保代扣', amount: round2(-cfg.socialSecurity) });
+  // 社保按员工参保情况注入：金额由社保引擎算出（个人承担合计），
+  // 未参保（缺省/0）不产生社保项 —— 有的人有五险、有的人没有
+  if (snapshot.socialInsurance != null && snapshot.socialInsurance > 0) {
+    items.push({ code: 'social', name: '社保代扣', amount: round2(-snapshot.socialInsurance) });
   }
 
   // 合计走定点累加，保证 total 恒等于明细的定点累加（写库对账的前提）

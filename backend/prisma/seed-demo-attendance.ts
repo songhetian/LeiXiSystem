@@ -864,6 +864,68 @@ async function seedReimbursements(applicants: { userId: number | null; name: str
 }
 
 /** 绩效：一个进行中的周期 + 目标（权重合计 100）+ 两条评估（自动算总分与等级） */
+/** 参保演示：方案 + 部分员工参保（其余员工不参保，验证算薪「有五险的扣、没五险的不扣」） */
+async function seedSocialInsurance(employees: { id: number; employeeNo: string; name: string }[]) {
+  const rates = {
+    pension: { company: 16, personal: 8 },
+    medical: { company: 8, personal: 2 },
+    unemployment: { company: 0.5, personal: 0.5 },
+    injury: { company: 0.4, personal: 0 },
+    maternity: { company: 0.8, personal: 0 },
+    housing_fund: { company: 12, personal: 12 },
+  };
+  const planCode = 'DEMO-BJ-2026';
+  let plan = await prisma.socialInsurancePlan.findUnique({ where: { code: planCode } });
+  if (!plan) {
+    plan = await prisma.socialInsurancePlan.create({
+      data: {
+        code: planCode,
+        name: '演示-北京社保公积金',
+        city: '北京',
+        rates,
+        baseMin: 4000,
+        baseMax: 20000,
+        status: 'active',
+        description: '演示方案：养老16/8、医疗8/2、失业0.5/0.5、工伤0.4/0、生育0.8/0、公积金12/12',
+      },
+    });
+  }
+
+  const month = monthKey(beijingBusinessDate());
+  // 前 4 名员工参保（基数 = 5000，夹在方案上下限内），其余员工不参保
+  let count = 0;
+  for (const e of employees.slice(0, 4)) {
+    const existing = await prisma.socialInsuranceEnrollment.findUnique({
+      where: { employeeId_month: { employeeId: e.id, month } },
+    });
+    if (existing) continue;
+    const amounts: Record<string, { company: number; personal: number }> = {};
+    let personalTotal = 0;
+    for (const [code, r] of Object.entries(rates)) {
+      amounts[code] = {
+        company: Math.round(5000 * r.company) / 100,
+        personal: Math.round(5000 * r.personal) / 100,
+      };
+      personalTotal += amounts[code].personal;
+    }
+    await prisma.socialInsuranceEnrollment.create({
+      data: {
+        employeeId: e.id,
+        planId: plan.id,
+        baseAmount: 5000,
+        startMonth: month,
+        month,
+        paymentMethod: 'self',
+        status: 'insured',
+        amounts,
+        remark: `演示参保（个人合计 ${personalTotal} 元/月）`,
+      },
+    });
+    count++;
+  }
+  return { planId: plan.id, enrolled: count, month };
+}
+
 async function seedPerformance(employees: { id: number; name: string }[]) {
   const cycleName = '演示-2026 Q4 绩效考核';
   let cycle = await prisma.performanceCycle.findFirst({ where: { name: cycleName } });
@@ -974,6 +1036,7 @@ async function main() {
   await seedAttendanceRules();
   const billCount = await seedReimbursements(employees);
   const performance = await seedPerformance(employees);
+  const social = await seedSocialInsurance(employees);
 
   console.log(
     `[seed-demo] 完成：班次 3 / 考勤组 ${groupCount} / 排班 ${scheduleCount} 条 / 打卡 ${punchCount} 条 / 日报 ${dailies.length} 条 / 月报 ${monthlyCount} 条`,
@@ -981,7 +1044,10 @@ async function main() {
   console.log(
     `[seed-demo] 请假 ${leaveCount} 条 / 报销 ${billCount} 条 / 绩效周期 ${performance.cycleId}（评估 ${performance.reviewCount} 条）`,
   );
-  console.log('[seed-demo] 页面入口：考勤 → 排班/打卡/日报/月报/异常/扣款，绩效 → 目标与评估，财务 → 报销');
+  console.log(
+    `[seed-demo] 参保方案 ${social.planId}：${social.enrolled} 人参保（${social.month}），其余员工不参保`,
+  );
+  console.log('[seed-demo] 页面入口：考勤 → 排班/打卡/日报/月报/异常/扣款，绩效 → 目标与评估，财务 → 报销，薪酬 → 参保管理');
 }
 
 main()

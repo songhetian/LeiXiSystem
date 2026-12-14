@@ -27,7 +27,6 @@ describe('calculatePayroll — 精度验证', () => {
   const defaultConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
   };
 
   it('全勤时薪资计算正确', () => {
@@ -41,10 +40,50 @@ describe('calculatePayroll — 精度验证', () => {
         earlyCount: 0,
         noLeave: true,
         overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
+        socialInsurance: 500,
       },
       defaultConfig,
     );
     expect(result.total).toBe(4920);
+  });
+
+  it('社保按员工参保情况注入：未参保（socialInsurance 缺省）不产生社保项，不再一刀切扣固定额', () => {
+    const result = calculatePayroll(
+      { name: '张三', basicSalary: 5000 },
+      {
+        workDays: 22,
+        scheduledDays: 22,
+        absentDays: 0,
+        lateCount: 0,
+        earlyCount: 0,
+        noLeave: true,
+        overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
+      },
+      defaultConfig,
+    );
+    expect(result.items.find((i) => i.code === 'social')).toBeUndefined();
+    // 5000 + 全勤 200 + 餐补 220 = 5420，没有社保扣款
+    expect(result.total).toBe(5420);
+  });
+
+  it('社保个人承担按参保记录注入（金额来自社保引擎，正数进负项）', () => {
+    const result = calculatePayroll(
+      { name: '张三', basicSalary: 5000 },
+      {
+        workDays: 22,
+        scheduledDays: 22,
+        absentDays: 0,
+        lateCount: 0,
+        earlyCount: 0,
+        noLeave: true,
+        overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
+        socialInsurance: 1125,
+      },
+      defaultConfig,
+    );
+    const item = result.items.find((i) => i.code === 'social');
+    expect(item?.name).toBe('社保代扣');
+    expect(item?.amount).toBe(-1125);
   });
 
   it('total 恒等于明细的定点累加（不因浮点漂移而偏离）', () => {
@@ -93,7 +132,6 @@ describe('calculatePayroll — 早退扣款逻辑', () => {
   const configWithDeduction: PayrollConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
     lateDeductionPerTime: 50,
     earlyDeductionPerTime: 50,
   };
@@ -147,7 +185,6 @@ describe('calculatePayroll — 早退扣款逻辑', () => {
     const configWithoutDeduction: PayrollConfig = {
       fullAttendanceBonus: 200,
       mealAllowancePerDay: 10,
-      socialSecurity: 500,
     };
     const result = calculatePayroll(
       { name: '周八', basicSalary: 5000 },
@@ -177,7 +214,6 @@ describe('绩效奖金：等级 × 系数（正式规则）', () => {
   const baseConfig: PayrollConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
     performanceBonusBase: 800,
   };
   const snapshot: AttendanceSnapshot = {

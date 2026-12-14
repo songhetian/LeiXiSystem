@@ -79,6 +79,12 @@ export const ERROR_CODES = {
   SCHEDULE_BATCH_LIMIT_EXCEEDED: 2024,
   // 异常记录撞同员工同日同类型唯一键（重算并发或重复补录）
   EXCEPTION_RECORD_CONFLICT: 2025,
+  // 参保方案编码已存在（社保公积金）
+  SOCIAL_PLAN_DUPLICATE: 2026,
+  // 参保方案不存在或已停用
+  SOCIAL_PLAN_NOT_FOUND: 2027,
+  // 同员工同月份重复参保登记（唯一键冲突）
+  SOCIAL_ENROLLMENT_CONFLICT: 2028,
 
   // 考勤域-补卡 2101~2199
   MAKEUP_NOT_FOUND: 2101,
