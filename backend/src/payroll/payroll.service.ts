@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService, scopeIsEmpty } from '../common/data-scope.service';
 import { Prisma } from '@prisma/client';
 import { calculatePayroll, assertPayrollBalanced, type PayrollConfig } from './engine/payroll-engine';
+import { unpaidLeaveDaysOf } from '../attendance/engine/deduction-calc';
+import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import { fromCents, toCents } from '../common/money.util';
 import { PayslipService } from './payslip.service';
 import { NotificationClientInterface } from '../notification/notification-client.interface';
@@ -154,21 +156,29 @@ export class PayrollService {
             // 取计薪月生效薪资（默认次月生效），无调整记录回退员工当前薪资
             const basicSalary =
               effectiveSalaryMap.get(m.employeeId) ?? Number(m.employee.salary);
+            // CONTEXT.md 缺勤扣款公式：分母 = 当月应出勤天数（含请假与旷工的排班工作日），
+            // 缺勤天数 = 旷工 + 无薪假（「请假天数计入缺勤扣款（统一口径）」）；
+            // 有薪假不扣款，与全勤奖口径一致。分母 0 的脏数据兜底为缺勤天数本身。
+            const absentWithLeave =
+              Number(m.absentDays) + unpaidLeaveDaysOf(Number(m.unpaidLeaveMinutes));
+            const scheduledDays = Math.max(Number(m.shouldWorkDays), absentWithLeave);
             const result = calculatePayroll(
               { name: m.employee.name, basicSalary, performanceRating: ratingMap.get(m.employeeId) ?? null },
               {
                 workDays: Number(m.workDays),
-                scheduledDays: Number(m.workDays) + Number(m.absentDays),
-                absentDays: Number(m.absentDays),
+                scheduledDays,
+                absentDays: absentWithLeave,
                 lateCount: m.lateCount,
                 earlyCount: m.earlyCount,
                 // 全勤奖只被「无薪假」取消：有薪假（年假/病假等）不影响全勤
                 noLeave: Number(m.unpaidLeaveMinutes) === 0,
-                // 加班按日类型分桶取 1.5 / 2 / 3 倍；此处不得再退化成单一桶
+                // 加班费只按「申请转加班费」分桶计薪（ADR-0030）：转调休的部分
+                // 已折成调休额度，再发加班费就是重复补偿。此前读总桶
+                // overtime*Hours（含 comp_time），转调休加班被多发钱。
                 overtimeHours: {
-                  weekday: Number(m.overtimeWeekdayHours),
-                  weekend: Number(m.overtimeWeekendHours),
-                  holiday: Number(m.overtimeHolidayHours),
+                  weekday: Number(m.overtimePayWeekdayHours),
+                  weekend: Number(m.overtimePayWeekendHours),
+                  holiday: Number(m.overtimePayHolidayHours),
                 },
               },
               this.payrollConfig,
@@ -543,12 +553,14 @@ export class PayrollService {
    * 缺月报的员工会被算薪静默漏发（名单里查无此人，工资条也不会生成），
    * 因此在创建批次前阻断并回传缺失名单（工号+姓名，最多 5 人）。
    *
-   * 「在职」口径：Employee.status = active（probation/resigned/retired 不计）；
-   * Employee 无软删列（schema 未定义 deletedAt），故不需额外的软删过滤。
+   * 「在职」口径：与全站统一（common/employee-status.ts）= active + probation；
+   * resigned/retired 不计。试用期员工同样出勤打卡，漏发即事故。
    */
   private async assertAllActiveEmployeesCovered(monthlyEmployeeIds: number[]) {
     const activeEmployees = await this.prisma.employee.findMany({
-      where: { status: 'active' },
+      // 在职口径与全站统一（common/employee-status.ts）：正式 + 试用期。
+      // 此前只查 active，试用期员工缺月报不阻断、算薪静默漏发其工资。
+      where: { status: { in: ACTIVE_EMPLOYEE_STATUSES } },
       select: { id: true, employeeNo: true, name: true },
     });
     const covered = new Set(monthlyEmployeeIds);

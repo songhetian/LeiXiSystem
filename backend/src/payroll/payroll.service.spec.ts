@@ -1,7 +1,9 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PayrollService } from './payroll.service';
 import { EVENT_PAYROLL_STATUS_CHANGED } from '../common/events';
+import { ERROR_CODES } from '../common/error-codes';
+import { toCents } from '../common/money.util';
 
 function createMockPrisma() {
   const mockTx: any = {
@@ -253,6 +255,134 @@ describe('PayrollService', () => {
 
       await expect(service.createRun('2025-01', 1)).rejects.toThrow('DB error');
       expect(prisma.payrollRun.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // ===== 钱链口径（CONTEXT.md 缺勤扣款公式 / 钉钉加班补偿分桶 / 在职口径）=====
+  describe('createRun — 钱链口径', () => {
+    let service: PayrollService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      const dataScope = createMockDataScope();
+      const payslipService = createMockPayslipService() as any;
+      const notificationService = createMockNotificationService() as any;
+      const lockService = createMockLockService() as any;
+      const eventEmitter = createMockEventEmitter();
+      _eventEmitter = eventEmitter;
+      _notificationService = notificationService;
+      service = new PayrollService(
+        prisma as any,
+        dataScope as any,
+        payslipService,
+        notificationService,
+        lockService,
+        eventEmitter as any,
+      );
+      prisma.payrollRun.findUnique.mockResolvedValue(null);
+      prisma._mockTx.payrollRun.create.mockResolvedValue({ id: 1, month: '2025-01', status: 'draft' });
+      prisma._mockTx.payrollDetail.createMany.mockResolvedValue({ count: 1 });
+      prisma._mockTx.payrollRun.update.mockResolvedValue({ id: 1 });
+    });
+
+    /** 从事务写入的明细中按 itemCode 找金额（分） */
+    const itemCents = (code: string): number => {
+      const data = prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data as Array<{
+        itemCode: string;
+        amount: Prisma.Decimal;
+      }>;
+      const hit = data.find((d) => d.itemCode === code);
+      return hit ? toCents(Number(hit.amount)) : NaN;
+    };
+
+    it('加班费只按「申请转加班费」分桶计薪：转调休的加班不发钱（ADR-0030 分桶）', async () => {
+      // 事实加班平日 10 小时，其中只有 4 小时申请了「转加班费」，其余 6 小时转调休
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: 22,
+          overtimeWeekdayHours: '10',
+          overtimeWeekendHours: '0',
+          overtimeHolidayHours: '0',
+          overtimePayWeekdayHours: '4',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 4350 },
+        },
+      ]);
+
+      await service.createRun('2025-01', 1);
+
+      // 4 × (4350/21.75/8) × 1.5 = 4 × 25 × 1.5 = 150；读总桶会算出 375
+      expect(itemCents('overtime')).toBe(toCents(150));
+    });
+
+    it('缺勤扣款：无薪假计入缺勤天数，分母用应出勤天数（CONTEXT.md 统一口径）', async () => {
+      // 应出勤 22 天：出勤 20 + 旷工 1 + 事假（无薪）1
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 20,
+          absentDays: 1,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 480, // 8 小时 = 1 天事假
+          shouldWorkDays: '22',
+          overtimeWeekdayHours: '0',
+          overtimeWeekendHours: '0',
+          overtimeHolidayHours: '0',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 4350 },
+        },
+      ]);
+
+      await service.createRun('2025-01', 1);
+
+      // (1 旷工 + 1 事假) × 4350/22 = 395.45；旧口径（分母 21、只算旷工）是 207.14
+      expect(itemCents('absent')).toBe(toCents(-395.45));
+    });
+
+    it('在职口径含试用期：probation 员工缺已确认月报同样阻断（不静默漏发）', async () => {
+      // 模拟真实过滤：只返回 where 条件命中的员工（正式 1 + 试用期 2）
+      prisma.employee.findMany.mockImplementation((args: any) => {
+        const statuses: string[] = args?.where?.status?.in ?? ['active'];
+        const pool = [
+          { id: 1, employeeNo: 'E001', name: '张三', status: 'active' },
+          { id: 2, employeeNo: 'E002', name: '李四', status: 'probation' },
+        ];
+        return Promise.resolve(pool.filter((e) => statuses.includes(e.status)));
+      });
+      // 月报只覆盖正式员工 → 试用期李四缺月报必须阻断
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: '22',
+          overtimeWeekdayHours: '0',
+          overtimeWeekendHours: '0',
+          overtimeHolidayHours: '0',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 5000 },
+        },
+      ]);
+
+      await expect(service.createRun('2025-01', 1)).rejects.toMatchObject({
+        response: { code: ERROR_CODES.PAYROLL_MONTHLY_EMPLOYEE_MISSING },
+      });
     });
   });
 
