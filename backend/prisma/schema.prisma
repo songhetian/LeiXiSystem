@@ -192,6 +192,7 @@ model Department {
   users               UserDepartment[]
   employees           Employee[]
   shifts              Shift[]
+  attendanceGroups    AttendanceGroup[]
   broadcastRecipients BroadcastRecipient[]
   recruitmentCosts    RecruitmentCost[]
   trainingCosts       TrainingCost[]
@@ -226,6 +227,14 @@ model Employee {
   phone                String?                 @map("phone") @db.VarChar(20)
   salary               Decimal                 @default(0) @map("salary") @db.Decimal(10, 2)
   status               EmployeeStatus          @default(active) @map("status")
+  /// 打卡位置策略（ADR-0027）：office=需在公司电子围栏内打卡（默认）；home=居家办公，
+  /// 照常打卡但免位置校验；any=外勤/免检，任意地点可打卡。人员级配置，不引入考勤组实体。
+  punchPolicy          String                  @default("office") @map("punch_policy") @db.VarChar(20)
+  /// 考勤组（钉钉口径：考勤组 = 一组共享默认班次/打卡要求的人）。
+  /// 与部门是两条正交维度：同一部门可拆多个考勤组（销售线/POP/自营等），
+  /// 排班批量生成与月报统计都按考勤组聚合。
+  attendanceGroupId    Int?                    @map("attendance_group_id")
+  attendanceGroup      AttendanceGroup?        @relation(fields: [attendanceGroupId], references: [id], onDelete: SetNull)
   emergencyContact     String?                 @map("emergency_contact") @db.VarChar(50)
   emergencyPhone       String?                 @map("emergency_phone") @db.VarChar(20)
   address              String?                 @map("address") @db.VarChar(200)
@@ -241,6 +250,7 @@ model Employee {
   punchMakeups         PunchMakeup[]
   attendanceDailies    AttendanceDaily[]
   attendanceMonthlies  AttendanceMonthly[]
+  attendanceMonthlyLeaveDetails AttendanceMonthlyLeaveDetail[]
   payrollDetails       PayrollDetail[]
   payrollAdjustments   PayrollAdjustment[]
   payslips             Payslip[]
@@ -257,6 +267,8 @@ model Employee {
   changeLogs           EmployeeChangeLog[]
   tagRelations         EmployeeTagRelation[]
   salaryAdjustments    SalaryAdjustment[]
+  socialInsurances     SocialInsuranceEnrollment[]
+  payslipSignatures    PayslipSignature[]
   createdAt            DateTime                @default(now()) @map("created_at")
   updatedAt            DateTime                @updatedAt @map("updated_at")
 
@@ -316,9 +328,38 @@ model Shift {
   updatedAt           DateTime           @updatedAt @map("updated_at")
   schedules           Schedule[]
   attendanceDailies   AttendanceDaily[]
+  attendanceGroups    AttendanceGroup[]
 
   @@index([departmentId])
   @@map("shifts")
+}
+
+/// 考勤组（ADR-0030）：钉钉式「一组共享默认班次的人」。
+/// 排班按组批量生成、月报按组聚合；组内成员默认用组的默认班次，个人排班仍优先。
+model AttendanceGroup {
+  id          Int        @id @default(autoincrement())
+  code        String     @unique @map("code") @db.VarChar(50)
+  name        String     @map("name") @db.VarChar(50)
+  departmentId Int?      @map("department_id")
+  department  Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  /// 组默认班次：批量排班时未显式指定班次则用它
+  shiftId     Int?       @map("shift_id")
+  shift       Shift?     @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  /// 组长（employees.id）：批量排班/考勤核对的负责人
+  leaderId    Int?       @map("leader_id")
+  /// 轮转班次序列（钉钉「排班周期」）：如 [早班id, 中班id, 晚班id]，
+  /// 按周期依次轮换生成排班；为空则整组统一用 shiftId。
+  rotationShiftIds Json?  @map("rotation_shift_ids")
+  /// 轮转周期天数；缺省等于序列长度。周期大于序列长度时，超出的天数沿用最后一个班次
+  rotationCycleDays Int  @default(1) @map("rotation_cycle_days")
+  status      String     @default("active") @map("status") @db.VarChar(20)
+  description String?    @map("description") @db.VarChar(200)
+  employees   Employee[]
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  @@index([departmentId])
+  @@map("attendance_groups")
 }
 
 model Schedule {
@@ -362,12 +403,33 @@ model PunchLog {
   source      PunchLogSource @default(import)
   rawData     String?        @map("raw_data") @db.VarChar(500)
   status      PunchLogStatus @default(pending)
+  /// 位置校验结论（ADR-0027）：normal 正常 / network 内网兜底通过 / suspicious 待审 /
+  /// outside 超出围栏 / unavailable 定位不可用 / home 居家免检。仅取证，不改迟到早退口径。
+  locationStatus String?    @map("location_status") @db.VarChar(20)
+  /// 距最近有效打卡点的球面距离（米）
+  distanceMeters Int?        @map("distance_meters")
+  /// 浏览器上报的定位精度半径（米），用于识别「有坐标但不可信」
+  accuracy       Int?        @map("accuracy")
+  clientIp       String?     @map("client_ip") @db.VarChar(64)
+  userAgent      String?     @map("user_agent") @db.VarChar(255)
+  /// 位置异常时员工填写的说明（待审记录必须可追溯原因）
+  locationNote   String?     @map("location_note") @db.VarChar(200)
+  /// 定位异常审核结论（ADR-0027 批次四）：null 无需审核 / pending 待审 /
+  /// approved 认可 / voided 已作废。审核不改迟到早退口径，作废才会回滚日报打卡。
+  locationReviewStatus String?   @map("location_review_status") @db.VarChar(20)
+  /// 审核人（users.id）
+  locationReviewedBy   Int?      @map("location_reviewed_by")
+  locationReviewedAt   DateTime? @map("location_reviewed_at")
+  /// 审核意见（作废必须写清依据）
+  locationReviewNote   String?   @map("location_review_note") @db.VarChar(200)
   createdAt   DateTime       @default(now()) @map("created_at")
   updatedAt   DateTime       @updatedAt @map("updated_at")
 
   @@unique([employeeNo, punchTime, deviceNo])
   @@index([punchTime])
   @@index([status])
+  @@index([locationStatus])
+  @@index([locationReviewStatus])
   @@map("punch_logs")
 }
 
@@ -440,6 +502,12 @@ model VacationType {
   seniorityRule    Json?             @map("seniority_rule")
   // 月假额度：按月可配置的 12 长度数组（[1~12月每天额度]，单位天），月假类型启用此字段
   monthlyDays      Json?             @map("monthly_days")
+  /// 计量单位（ADR-0030）：hour = 按小时请假（哺乳假/事假半天等），day = 按天。
+  /// 月报「请假明细」按类型分桶时据此把请假记录折算成分钟或天数。
+  unit             String            @default("day") @db.VarChar(10)
+  /// 是否抵扣调休额度：调休余额 = Σ已批「转调休」加班分钟 − Σ已批本类型请假分钟。
+  /// 用显式标记而不是硬编码假期 code，避免中英文 code 差异导致余额算错。
+  countsAsCompTime Boolean           @default(false) @map("counts_as_comp_time")
   balances        VacationBalance[]
   leaveRecords    LeaveRecord[]
   createdAt       DateTime          @default(now()) @map("created_at")
@@ -524,6 +592,9 @@ model OvertimeRecord {
   startTime         DateTime         @map("start_time") @db.DateTime
   endTime           DateTime         @map("end_time") @db.DateTime
   hours             Decimal          @db.Decimal(5, 2)
+  /// 补偿方式（ADR-0030）：comp_time = 转调休（攒调休额度），overtime_pay = 转加班费（算薪）。
+  /// 钉钉把加班按补偿方式与日类型（平日/休息日/法定）交叉分桶，月报同口径。
+  compensation      String           @default("comp_time") @map("compensation") @db.VarChar(20)
   reason            String?          @db.VarChar(500)
   status            OvertimeStatus   @default(pending)
   isCompensated     Boolean          @default(false) @map("is_compensated")
@@ -615,6 +686,15 @@ model AttendanceDaily {
   leaveDays        Decimal                @default(0) @map("leave_days") @db.Decimal(5, 2)
   // 其中属于「无薪假」的天数：全勤奖只被无薪假取消（有薪假除外，见 CONTEXT.md）
   unpaidLeaveDays  Decimal                @default(0) @map("unpaid_leave_days") @db.Decimal(5, 2)
+  /// 迟到分级（ADR-0030）：normal 普通迟到 / serious 严重迟到 / absent_late 旷工迟到。
+  /// 阈值由考勤设置 seriousLateMinutes / absentLateMinutes 决定（默认 30 / 60 分钟）。
+  lateLevel        String                 @default("normal") @map("late_level") @db.VarChar(20)
+  /// 上班缺卡：有排班但缺首次打卡（含只打了下班卡的情况）
+  missingIn        Boolean                @default(false) @map("missing_in")
+  /// 下班缺卡：有排班但缺末次打卡
+  missingOut       Boolean                @default(false) @map("missing_out")
+  /// 当天实际工作时长（分钟）= 首末打卡跨度 − 班次休息时长，不含加班时段之外的推断
+  workMinutes      Int                    @default(0) @map("work_minutes")
   status           AttendanceDailyStatus  @default(normal)
   makeupReason     String?                @map("makeup_reason") @db.VarChar(255)
   operatedBy       Int?                   @map("operated_by")
@@ -664,8 +744,28 @@ model AttendanceMonthly {
   employee       Employee               @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   month          String                 @db.Char(7)
   workDays       Decimal                @map("work_days") @db.Decimal(5, 1)
+  /// 应出勤天数（钉钉月报同字段）：当月排班工作日数，含请假与旷工，不含休息日/节假日
+  shouldWorkDays Decimal                @default(0) @map("should_work_days") @db.Decimal(5, 1)
+  /// 出勤率（百分比，两位小数）= workDays / shouldWorkDays；分母为 0 时取 0
+  attendanceRate Decimal                @default(0) @map("attendance_rate") @db.Decimal(5, 2)
+  /// 迟到累计折算的旷工天数（钉钉「累计迟到」规则）：每 N 次迟到折 1 天，N 来自考勤设置，0=关闭。
+  /// 不并入 absentDays —— 真实旷工与折算旷工的追责与扣款规则不同。
+  lateToAbsentDays Decimal              @default(0) @map("late_to_absent_days") @db.Decimal(5, 1)
+  /// 休息天数：当月「休息日」且有排班（或日历判定为休息）的天数，钉钉月报同字段
+  restDays       Decimal                @default(0) @map("rest_days") @db.Decimal(5, 1)
+  /// 当月累计工作时长（分钟），由日报 workMinutes 汇总
+  workMinutes    Int                    @default(0) @map("work_minutes")
   lateCount      Int                    @default(0) @map("late_count")
+  /// 严重迟到 / 旷工迟到是「全部迟到（lateCount）」的子集，不额外叠加：
+  /// 算薪迟到扣款仍按 lateCount 全额计，分级只用于展示与单独追责。
+  seriousLateCount   Int                @default(0) @map("serious_late_count")
+  seriousLateMinutes Int                @default(0) @map("serious_late_minutes")
+  /// 旷工迟到次数（阈值见考勤设置 absentLateMinutes）
+  absentLateCount    Int                @default(0) @map("absent_late_count")
   earlyCount     Int                    @default(0) @map("early_count")
+  /// 上班缺卡 / 下班缺卡次数（钉钉分两列统计）
+  missingInCount Int                    @default(0) @map("missing_in_count")
+  missingOutCount Int                   @default(0) @map("missing_out_count")
   totalLateMinutes Int                  @default(0) @map("total_late_minutes")
   totalEarlyMinutes Int                 @default(0) @map("total_early_minutes")
   absentDays     Decimal                @default(0) @map("absent_days") @db.Decimal(5, 1)
@@ -677,16 +777,57 @@ model AttendanceMonthly {
   overtimeWeekdayHours Decimal          @default(0) @map("overtime_weekday_hours") @db.Decimal(6, 2)
   overtimeWeekendHours Decimal          @default(0) @map("overtime_weekend_hours") @db.Decimal(6, 2)
   overtimeHolidayHours Decimal          @default(0) @map("overtime_holiday_hours") @db.Decimal(6, 2)
+  /// 加班补偿方式 × 日类型交叉分桶（ADR-0030）：转调休 / 转加班费，各自再按平日/休息日/法定拆分。
+  /// 由已批加班申请（OvertimeRecord.compensation）汇总，与上面按日报事实统计的
+  /// overtime*Hours 是「申请口径 vs 实际口径」两条线，两者差异即「有加班未申请」。
+  compTimeWeekdayHours    Decimal      @default(0) @map("comp_time_weekday_hours") @db.Decimal(6, 2)
+  compTimeWeekendHours    Decimal      @default(0) @map("comp_time_weekend_hours") @db.Decimal(6, 2)
+  compTimeHolidayHours    Decimal      @default(0) @map("comp_time_holiday_hours") @db.Decimal(6, 2)
+  overtimePayWeekdayHours Decimal      @default(0) @map("overtime_pay_weekday_hours") @db.Decimal(6, 2)
+  overtimePayWeekendHours Decimal      @default(0) @map("overtime_pay_weekend_hours") @db.Decimal(6, 2)
+  overtimePayHolidayHours Decimal      @default(0) @map("overtime_pay_holiday_hours") @db.Decimal(6, 2)
   status         AttendanceMonthlyStatus @default(draft)
   confirmedBy    Int?                   @map("confirmed_by")
   confirmedAt    DateTime?              @map("confirmed_at")
   createdAt      DateTime               @default(now()) @map("created_at")
   updatedAt      DateTime               @updatedAt @map("updated_at")
+  leaveDetails   AttendanceMonthlyLeaveDetail[]
 
   @@unique([employeeId, month])
   @@index([month])
   @@index([status])
   @@map("attendance_monthly")
+}
+
+/// 月报请假明细（ADR-0030）：请假按假期类型分桶。
+/// 钉钉月报把事假/调休/病假/年假…各列一组「小时 + 天」，原月报只有一个
+/// leaveMinutes 汇总，算薪无法区分「无薪事假」与「有薪年假」的额度消耗，
+/// 也无法在页面上回答「这个月请假都请到哪去了」。生成月报时按类型重写本表。
+model AttendanceMonthlyLeaveDetail {
+  id               Int               @id @default(autoincrement())
+  employeeId       Int               @map("employee_id")
+  employee         Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  monthlyId        Int               @map("monthly_id")
+  monthly          AttendanceMonthly @relation(fields: [monthlyId], references: [id], onDelete: Cascade)
+  month            String            @db.Char(7)
+  vacationTypeId   Int?              @map("vacation_type_id")
+  vacationTypeCode String            @map("vacation_type_code") @db.VarChar(50)
+  vacationTypeName String            @map("vacation_type_name") @db.VarChar(100)
+  /// 该类型请假折算分钟数（天 × 480 后与小时假相加）
+  minutes          Int               @default(0)
+  /// 折算天数（minutes / 480，保留一位小数口径由前端格式化）
+  days             Decimal           @default(0) @db.Decimal(6, 2)
+  /// 假期计量单位（hour/day），供页面按钉钉样式显示「8小时」或「1天」
+  unit             String            @default("day") @db.VarChar(10)
+  /// 其中无薪部分分钟数：全勤/算薪只看这一项
+  unpaidMinutes    Int               @default(0) @map("unpaid_minutes")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  @@unique([employeeId, month, vacationTypeCode], map: "amld_emp_month_type_key")
+  @@index([monthlyId])
+  @@index([month])
+  @@map("attendance_monthly_leave_details")
 }
 
 /// 节假日 / 调休工作日日历。
@@ -832,6 +973,7 @@ model Payslip {
   status      PayslipStatus @default(unviewed)
   viewedAt    DateTime?     @map("viewed_at")
   itemsJson   String        @map("items_json") @db.Text
+  signature   PayslipSignature?
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
 
@@ -1713,6 +1855,12 @@ model PerformanceCycle {
   managerReviewDeadline  DateTime?             @map("manager_review_deadline") @db.Date
   calibrationDeadline    DateTime?             @map("calibration_deadline") @db.Date
   status                 PerformanceCycleStatus @default(draft)
+  /// 是否启用等级强制分布校验（只做校验与报告，不自动改写等级 —— 见 score.ts 说明）
+  distributionEnabled    Boolean               @default(false) @map("distribution_enabled")
+  /// 等级比例配置，如 { "S": 10, "A": 20, "B": 50, "C": 15, "D": 5 }（百分比）
+  distributionRatios     Json?                 @map("distribution_ratios")
+  /// 评分模式：hybrid=人工优先无分回退目标（默认/历史）/ manual=只认人工分 / auto=只认目标进度
+  scoreMode              String                @default("hybrid") @map("score_mode") @db.VarChar(20)
   goals                  PerformanceGoal[]
   reviews                PerformanceReview[]
   createdAt              DateTime              @default(now()) @map("created_at")
@@ -1847,6 +1995,9 @@ model AttendanceException {
   @@index([workDate])
   @@index([type])
   @@index([status])
+  // 幂等键落库化：同员工同日同类型只允许一条（自动重算的内存去重 + 并发兜底，
+  // 手工补录重复 → 409 EXCEPTION_RECORD_CONFLICT）
+  @@unique([employeeId, workDate, type], map: "aexc_emp_date_type_key")
   @@map("attendance_exceptions")
 }
 
@@ -1971,9 +2122,90 @@ model AttendanceLocation {
   longitude Decimal @map("longitude") @db.Decimal(10, 6)
   radius    Int     @default(100) @map("radius")
   workType  String  @default("office") @map("work_type") @db.VarChar(20)
+  /// 公司内网网段（逗号分隔的 IPv4 CIDR，如 "192.168.1.0/24,10.0.0.0/8"）。
+  /// 定位不可用时用它兜底判定「是否在公司网络内」（ADR-0027）。
+  networkCidrs String? @map("network_cidrs") @db.VarChar(500)
   enabled   Boolean @default(true) @map("enabled")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("attendance_locations")
+}
+
+// ===== 社保公积金（钉钉式参保方案 + 参保员工） =====
+// 参考钉钉「智能薪酬 → 社保公积金」：按城市建参保方案（险种比例/基数上下限），
+// 参保员工挂方案并申报缴费基数；个人承担部分回流进工资条薪资项。
+// 工伤、生育个人不缴费（个人侧为 0），只有单位承担 —— 见 seed 与报告口径。
+model SocialInsurancePlan {
+  id           Int      @id @default(autoincrement())
+  code         String   @unique @map("code") @db.VarChar(30)
+  name         String   @map("name") @db.VarChar(100)
+  city         String   @map("city") @db.VarChar(50)
+  /// 各险种比例（百分比）：{ pension:{company,personal}, medical:{...}, unemployment:{...}, injury:{...}, maternity:{...}, housing_fund:{...} }
+  rates        Json     @map("rates")
+  baseMin      Decimal  @map("base_min") @db.Decimal(10, 2)
+  baseMax      Decimal  @map("base_max") @db.Decimal(10, 2)
+  status       String   @default("active") @map("status") @db.VarChar(20)
+  description  String?  @map("description") @db.VarChar(255)
+  enrollments  SocialInsuranceEnrollment[]
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@index([city])
+  @@index([status])
+  @@map("social_insurance_plans")
+}
+
+model SocialInsuranceEnrollment {
+  id           Int      @id @default(autoincrement())
+  employeeId   Int      @map("employee_id")
+  employee     Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  planId       Int      @map("plan_id")
+  plan         SocialInsurancePlan @relation(fields: [planId], references: [id])
+  /// 缴费基数（元，受方案 baseMin/baseMax 约束）
+  baseAmount   Decimal  @map("base_amount") @db.Decimal(10, 2)
+  /// 起缴月份 YYYY-MM
+  startMonth   String   @map("start_month") @db.Char(7)
+  /// 投保方式：self=公司自缴 / agency=智能社保代缴
+  paymentMethod String  @default("self") @map("payment_method") @db.VarChar(20)
+  /// 参保状态：pending=待投保 / insured=在保 / stopping=待停保 / stopped=已停保
+  status       String   @default("insured") @map("status") @db.VarChar(20)
+  /// 各险种金额（元）：{ pension:{company,personal}, medical:{...}, ... }，合计口径与工资条扣款一致
+  amounts      Json?    @map("amounts")
+  /// 申报月份（该条金额归属的计薪月）
+  month        String?  @map("month") @db.Char(7)
+  remark       String?  @map("remark") @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@unique([employeeId, month])
+  @@index([planId])
+  @@index([status])
+  @@index([month])
+  @@map("social_insurance_enrollments")
+}
+
+// ===== 工资条签字（钉钉：基础版点击确认 / 专业版手写签名，按档位留凭证） =====
+model PayslipSignature {
+  id           Int      @id @default(autoincrement())
+  payslipId    Int      @map("payslip_id")
+  payslip      Payslip  @relation(fields: [payslipId], references: [id], onDelete: Cascade)
+  employeeId   Int      @map("employee_id")
+  employee     Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  /// 签字方式：click=点击确认（基础版）/ handwriting=手写签名（专业版）
+  method       String   @map("method") @db.VarChar(20)
+  /// 签字状态：signed=已签 / pending=待签
+  status       String   @default("pending") @map("status") @db.VarChar(20)
+  /// 手写签名图片路径（method=handwriting 时留笔迹凭证）
+  signatureImage String? @map("signature_image") @db.VarChar(255)
+  signedAt     DateTime? @map("signed_at")
+  clientIp     String?   @map("client_ip") @db.VarChar(64)
+  remark       String?   @map("remark") @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@unique([payslipId])
+  @@index([employeeId])
+  @@index([status])
+  @@map("payslip_signatures")
 }
