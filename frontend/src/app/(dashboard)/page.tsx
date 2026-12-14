@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Grid, Typography, Button } from '@arco-design/web-react';
+import { Grid, Typography, Button, Select } from '@arco-design/web-react';
 import {
   IconUserGroup,
   IconCheckCircle,
@@ -10,8 +10,6 @@ import {
   IconRight,
   IconRefresh,
   IconCalendar,
-  IconBook,
-  IconUser,
   IconEdit,
   IconArchive,
   IconLink,
@@ -20,6 +18,7 @@ import PageContainer from '@/components/PageContainer';
 import DataState from '@/components/DataState';
 import QuickActionsManager from '@/components/QuickActionsManager';
 import StatCard from '@/components/StatCard';
+import TrendChart from '@/components/TrendChart';
 import { useQuickActions, QuickActionDef } from '@/hooks/use-quick-actions';
 import { dashboardApi, DashboardStats, DashboardNotificationItem, AttendanceTrendPoint, DepartmentStat } from '@/services/dashboard';
 import { attendanceApi, PunchTodayResult, VacationBalance } from '@/services/attendance';
@@ -27,6 +26,8 @@ import { usePermission } from '@/hooks/use-permission';
 import { paletteCommandsFor, toneOfPath } from '@/config/navigation';
 import { useAuthStore } from '@/store/auth';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useDepartments } from '@/hooks/use-departments';
+import { shortDate, summarizeTrend } from '@/lib/dashboard-trend';
 import { getTzParts } from '@/lib/format';
 import {
   APPROVAL_INSTANCE_STATUS,
@@ -49,9 +50,7 @@ const QUICK_ACTIONS: QuickAction[] = [
   { label: '请假申请', path: '/attendance/vacation/leave', icon: IconCalendar },
   { label: '加班申请', path: '/attendance/vacation/overtime', icon: IconEdit },
   { label: '报销申请', path: '/expense/my', icon: IconArchive },
-  { label: '知识库', path: '/knowledge', icon: IconBook },
   { label: '绩效管理', path: '/performance/cycles', icon: IconCalendar },
-  { label: '工单客服', path: '/helpdesk', icon: IconUser },
 ];
 
 /** 入口池（key 取 path，天然唯一）与图标映射：自定义入口无图标，统一用 IconLink 兜底 */
@@ -165,18 +164,45 @@ export default function HomePage() {
     return () => clearInterval(id);
   }, []);
 
+  // 部门筛选：整页跟随（KPI / 趋势图 / 部门分布同口径），null = 全部部门
+  const [departmentId, setDepartmentId] = useState<number | null>(null);
+  const deptKey = departmentId ?? 'all';
+
   // 统计指标走 SWR 共享缓存；失败提示由请求拦截器统一弹出，避免重复 Toast
   const fetchStats = useCallback(async () => {
-    const res = await dashboardApi.getStats();
+    const res = await dashboardApi.getStats(departmentId ?? undefined);
     // code 非 0 才算失败；data 为 null 是「暂无统计数据」的合法空态（新部署/空库）
     if (res.code !== 0) throw new Error(res.message || '获取统计数据失败');
     setUpdatedAt(Date.now());
     return res.data ?? null;
-  }, []);
+  }, [departmentId]);
   const { data: stats, loading, error, revalidate: refreshStats } = useCachedData<DashboardStats | null>(
-    'dashboard:stats',
+    `dashboard:stats:${deptKey}`,
     fetchStats,
   );
+
+  // 部门下拉：只列「可见范围内」的部门。受限用户（部门经理）不该看到公司全部部门，
+  // 后端也会把不可见部门的数字算成 0 —— 与其让人选了才发现是空的，不如不给选。
+  const { departments } = useDepartments();
+  const deptScope = stats?.departmentScope;
+  const deptOptions = useMemo(() => {
+    const visible = deptScope && !deptScope.all ? new Set(deptScope.visibleIds) : null;
+    const list = departments.filter((d) => !visible || visible.has(d.id));
+    return [
+      { label: '全部部门', value: ALL_DEPARTMENTS },
+      ...list.map((d) => ({ label: d.name, value: d.id })),
+    ];
+  }, [departments, deptScope]);
+
+  // 权限/组织变化后，已选部门可能已不在可选范围内：回落「全部部门」，不留悬空筛选
+  useEffect(() => {
+    if (!departmentId || deptOptions.length <= 1) return;
+    if (!deptOptions.some((o) => o.value === departmentId)) setDepartmentId(null);
+  }, [departmentId, deptOptions]);
+
+  const departmentName = departmentId
+    ? deptOptions.find((o) => o.value === departmentId)?.label ?? '所选部门'
+    : null;
 
   // hero 描述数据化：有待办时直说数字，不再用寒暄句填充
   const pendingApprovals = stats?.pendingApprovals ?? null;
@@ -237,7 +263,7 @@ export default function HomePage() {
       value: stats ? String(stats.monthOvertimeHours ?? 0) : '0',
       suffix: '小时',
       accent: 'var(--lx-coral-text)',
-      hint: '全员累计',
+      hint: departmentName ? `${departmentName}累计` : '全员累计',
       onClick: () => router.push('/attendance/vacation/overtime'),
     },
   ];
@@ -289,15 +315,33 @@ export default function HomePage() {
 
   return (
     <PageContainer
+      subTitle={departmentName ? `统计口径：${departmentName}（含子部门）` : '统计口径：全部部门'}
       action={
-        <Button
-          type="text"
-          size="small"
-          icon={<IconRefresh />}
-          loading={loading}
-          onClick={refreshStats}
-          aria-label="刷新数据"
-        />
+        <div className="dsh-toolbar">
+          {/* 部门筛选是整页口径开关：KPI、趋势图、部门分布同源，避免同屏两种数字 */}
+          <Select
+            value={departmentId ?? ALL_DEPARTMENTS}
+            onChange={(value) => setDepartmentId(Number(value) || null)}
+            options={deptOptions}
+            showSearch
+            filterOption={(input, option) =>
+              String((option as { props?: { children?: unknown } })?.props?.children ?? '')
+                .toLowerCase()
+                .includes(input.toLowerCase())
+            }
+            style={{ width: 168 }}
+            aria-label="选择统计部门"
+            disabled={deptOptions.length <= 1}
+          />
+          <Button
+            type="text"
+            size="small"
+            icon={<IconRefresh />}
+            loading={loading}
+            onClick={refreshStats}
+            aria-label="刷新数据"
+          />
+        </div>
       }
     >
       {/* 欢迎横幅 */}
@@ -320,28 +364,28 @@ export default function HomePage() {
       {/* KPI 指标卡：加载中不摆出 0，失败展示错误态 + 重试，不再把 0 当真实数据 */}
       <div style={{ marginBottom: 24 }}>
         <DataState loading={loading} skeleton skeletonRows={1} error={error} onRetry={refreshStats}>
-          <Row gutter={[16, 16]}>
-            {metrics.map((m, i) => (
-              <Col xs={12} md={6} key={m.label}>
-                <StatCard
-                  label={m.label}
-                  value={m.value}
-                  suffix={m.suffix}
-                  hint={m.hint}
-                  tone={m.tone}
-                  accent={m.accent}
-                  onClick={m.onClick}
-                  stagger={i}
-                />
-              </Col>
+          <div className="dsh-kpi-grid">
+            {metrics.map((m) => (
+              <StatCard
+                key={m.label}
+                label={m.label}
+                value={m.value}
+                suffix={m.suffix}
+                hint={m.hint}
+                tone={m.tone}
+                accent={m.accent}
+                onClick={m.onClick}
+              />
             ))}
-          </Row>
+          </div>
         </DataState>
       </div>
 
       {/* 近 30 日出勤趋势：工作台的主图表 —— 全页最大最精的一块，
           出勤节奏一眼可读；有考勤查看权才请求（接口按 attendance:view 收口） */}
-      {can('attendance:view') && <AttendanceTrendPanel />}
+      {can('attendance:view') && (
+        <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
+      )}
 
       {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
       <TodayStatus />
@@ -577,7 +621,7 @@ export default function HomePage() {
       {isAdmin && (
         <Row gutter={[16, 16]}>
           <Col xs={24} lg={12}>
-            <DeptPanel />
+            <DeptPanel departmentId={departmentId} />
           </Col>
         </Row>
       )}
@@ -752,40 +796,56 @@ function TodayStatus() {
 
 // ====== 出勤趋势（主图表）：近 N 日出勤/迟到/请假/缺勤堆叠柱 ======
 
-/** 趋势柱可用的最大高度（px），date 行预留 18px */
-const TREND_STACK_H = 152;
-
-/** 30 根柱全部标注会挤成竖排，只留关键刻度；首尾必标 */
-function trendLabel(date: string, index: number, total: number): string {
-  if (index === 0 || index === total - 1) return date.slice(5);
-  return index % 5 === 4 ? date.slice(5) : '';
-}
+/** 「全部部门」在下拉里的取值（Arco Select 受控值不能是 undefined，否则回显空白） */
+const ALL_DEPARTMENTS = 0;
 
 /**
  * 近 30 日出勤趋势 —— 工作台的主图表。
- * 一张图讲完最近的出勤节奏：出勤（主段）+ 迟到/请假/缺勤（异常段），
- * 零依赖堆叠柱，异常日一眼可辨。
+ *
+ * 口径（全部来自纯函数 `lib/dashboard-trend.ts`）：
+ * - 日期轴是**完整的每一天**（后端补齐 0 值日），柱子的横向位置就等于日期，
+ *   不会再出现「相邻两根柱差了好几天、看起来日期是错的」；
+ * - 悬停走 ECharts 的 axis tooltip：整列可命中、即时出数，不再依赖原生 title；
+ * - 部门维度由页面级筛选决定（`departmentId`），面板头只负责说明当前口径。
  */
-function AttendanceTrendPanel({ days = 30 }: { days?: number }) {
+function AttendanceTrendPanel({
+  departmentId,
+  departmentName,
+  days = 30,
+}: {
+  departmentId: number | null;
+  departmentName: string | null;
+  days?: number;
+}) {
+  const deptKey = departmentId ?? 'all';
   const fetchTrend = useCallback(async () => {
-    const res = await dashboardApi.getAttendanceTrend(days);
+    const res = await dashboardApi.getAttendanceTrend(days, departmentId ?? undefined);
     if (res.code === 0 && res.data) return res.data;
     throw new Error(res.message || '获取考勤趋势失败');
-  }, [days]);
+  }, [days, departmentId]);
   const { data: trend, loading: trendLoading, error: trendError, revalidate: revalidateTrend } = useCachedData<AttendanceTrendPoint[]>(
-    `dashboard:attendance-trend:${days}`,
+    `dashboard:attendance-trend:${days}:${deptKey}`,
     fetchTrend,
   );
 
   const trendList = trend ?? [];
-  // 堆叠柱总高按「最大日出勤人数」归一（present 是绝对主项，单独归一会把异常日放得巨大）
-  const maxTotal = Math.max(1, ...trendList.map((p) => p.present + p.late + p.leave + p.absent));
+  const summary = summarizeTrend(trendList);
+  const range =
+    trendList.length > 0
+      ? `${shortDate(trendList[0].date)} – ${shortDate(trendList[trendList.length - 1].date)}`
+      : '';
 
   return (
     <div className="dsh-panel" style={{ marginBottom: 24 }}>
       <div className="dsh-panel-head">
         <h3 className="dsh-panel-title" style={panelTone('/attendance/daily')}>近 30 日出勤趋势</h3>
-        <span className="dsh-panel-note">全员 · 按日</span>
+        <div className="dsh-panel-meta">
+          <span className="dsh-panel-note">{departmentName ?? '全部部门'}</span>
+          {range && <span className="dsh-panel-note">{range}</span>}
+          {summary.rate != null && (
+            <span className="dsh-panel-note">出勤占比 {summary.rate}%</span>
+          )}
+        </div>
       </div>
       <DataState
         loading={trendLoading}
@@ -797,47 +857,11 @@ function AttendanceTrendPanel({ days = 30 }: { days?: number }) {
         emptyText="暂无考勤数据"
         onRetry={revalidateTrend}
       >
-        <div className="trend-legend">
-          <span><i style={{ background: 'var(--lx-primary)' }} />出勤</span>
-          <span><i style={{ background: 'var(--lx-warning)' }} />迟到</span>
-          <span><i style={{ background: 'var(--lx-teal)' }} />请假</span>
-          <span><i style={{ background: 'var(--lx-danger)' }} />缺勤</span>
-        </div>
-        <div className="trend-chart">
-          {/* 网格线（纯装饰）：水平 3 线均匀分布 */}
-          <div className="trend-grid" aria-hidden="true">
-            <span /><span /><span />
-          </div>
-          <div className="trend-bars" role="img" aria-label={`近 ${trendList.length} 日出勤趋势，出勤、迟到、请假、缺勤堆叠对比`}>
-            {trendList.map((p, i) => {
-              const total = p.present + p.late + p.leave + p.absent;
-              const stackH = Math.max(2, Math.round((total / maxTotal) * TREND_STACK_H));
-              // 段内按占比分高；零值段不渲染
-              const segPct = (v: number) => (total === 0 ? 0 : (v / total) * 100);
-              const segments = [
-                { v: p.present, color: 'var(--lx-primary)' },
-                { v: p.late, color: 'var(--lx-warning)' },
-                { v: p.leave, color: 'var(--lx-teal)' },
-                { v: p.absent, color: 'var(--lx-danger)' },
-              ].filter((s) => s.v > 0);
-              const label = trendLabel(p.date, i, trendList.length);
-              return (
-                <div key={p.date} className="trend-col">
-                  <div
-                    className="trend-stack"
-                    style={{ height: stackH }}
-                    title={`${p.date}：出勤 ${p.present}，迟到 ${p.late}，请假 ${p.leave}，缺勤 ${p.absent}`}
-                  >
-                    {segments.map((s) => (
-                      <i key={s.color} style={{ height: `${segPct(s.v)}%`, background: s.color }} />
-                    ))}
-                  </div>
-                  <span className="trend-date">{label}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <TrendChart
+          points={trendList}
+          height={232}
+          label={`近 ${days} 日出勤趋势（${departmentName ?? '全部部门'}）`}
+        />
       </DataState>
     </div>
   );
@@ -845,14 +869,15 @@ function AttendanceTrendPanel({ days = 30 }: { days?: number }) {
 
 // ====== 组织管理看板（仅有系统管理权限展示）：部门人力分布 ======
 
-function DeptPanel() {
+function DeptPanel({ departmentId }: { departmentId: number | null }) {
+  const deptKey = departmentId ?? 'all';
   const fetchDepts = useCallback(async () => {
-    const res = await dashboardApi.getDepartmentStats();
+    const res = await dashboardApi.getDepartmentStats(departmentId ?? undefined);
     if (res.code === 0 && res.data) return res.data;
     throw new Error(res.message || '获取组织数据失败');
-  }, []);
+  }, [departmentId]);
   const { data: depts, loading: deptsLoading, error: deptsError, revalidate: revalidateDepts } = useCachedData<DepartmentStat[]>(
-    'dashboard:dept-stats',
+    `dashboard:dept-stats:${deptKey}`,
     fetchDepts,
   );
 

@@ -128,6 +128,8 @@ describe('LoginPage', () => {
     expect(screen.getByLabelText(/密码/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /登录/i })).toBeInTheDocument();
     expect(screen.getByText('雷犀管理系统')).toBeInTheDocument();
+    // 单栏居中：不再渲染左侧深色品牌侧栏
+    expect(screen.queryByText(/让考勤与薪酬/)).not.toBeInTheDocument();
   });
 
   it('logs in successfully with correct credentials and redirects to home', async () => {
@@ -143,7 +145,7 @@ describe('LoginPage', () => {
     await user.type(screen.getByLabelText(/密码/i), '123456');
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
-    expect(authApi.login).toHaveBeenCalledWith({ username: 'admin', password: '123456' });
+    expect(authApi.login).toHaveBeenCalledWith({ username: 'admin', password: '123456', remember: false });
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/');
     });
@@ -198,8 +200,8 @@ describe('LoginPage', () => {
     expect(screen.getByRole('button', { name: /登录中/i })).toBeDisabled();
   });
 
-  // ---- 记住账号（只在本地存用户名，不存密码） ----
-  it('勾选「记住账号」后登录成功会把用户名写入 localStorage', async () => {
+  // ---- 记住我（服务端 30 天续期 token；本地只存用户名，绝不存密码） ----
+  it('勾选「记住我」后登录成功：带上 remember=true，并只在 local 存用户名', async () => {
     localStorage.clear();
     (authApi.login as jest.Mock).mockResolvedValue({
       code: 0,
@@ -211,15 +213,20 @@ describe('LoginPage', () => {
 
     await user.type(screen.getByLabelText(/用户名/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
-    await user.click(screen.getByLabelText(/记住账号/i));
+    await user.click(screen.getByLabelText(/记住我/i));
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
     await waitFor(() => expect(localStorage.getItem('lx-remember-username')).toBe('admin'));
+    expect(authApi.login).toHaveBeenCalledWith({
+      username: 'admin',
+      password: '123456',
+      remember: true,
+    });
     // 密码绝不落本地
     expect(JSON.stringify(localStorage)).not.toContain('123456');
   });
 
-  it('未勾选「记住账号」时登录成功不会写入用户名', async () => {
+  it('未勾选「记住我」时：remember=false，且不写入用户名', async () => {
     localStorage.clear();
     (authApi.login as jest.Mock).mockResolvedValue({
       code: 0,
@@ -234,6 +241,11 @@ describe('LoginPage', () => {
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/'));
+    expect(authApi.login).toHaveBeenCalledWith({
+      username: 'admin',
+      password: '123456',
+      remember: false,
+    });
     expect(localStorage.getItem('lx-remember-username')).toBeNull();
   });
 
@@ -243,7 +255,35 @@ describe('LoginPage', () => {
     await waitFor(() => {
       expect(screen.getByLabelText(/用户名/i)).toHaveValue('zhangsan');
     });
-    expect(screen.getByLabelText(/记住账号/i)).toBeChecked();
+    expect(screen.getByLabelText(/记住我/i)).toBeChecked();
     localStorage.clear();
+  });
+
+  // ---- 会话中断原因横幅：被顶下线 / 过期都不能默默把人扔回登录页 ----
+  it('带 ?reason=kicked 进入登录页时横幅说明「账号已在其他设备登录」', () => {
+    window.history.replaceState({}, '', '/login?reason=kicked');
+    try {
+      render(<LoginPage />);
+      expect(screen.getByRole('alert')).toHaveTextContent(/其他设备登录/);
+      expect(screen.getByRole('alert')).toHaveTextContent(/强制退出/);
+    } finally {
+      window.history.replaceState({}, '', '/login');
+    }
+  });
+
+  it('带 ?reason=expired 时横幅提示登录状态已过期', () => {
+    window.history.replaceState({}, '', '/login?reason=expired');
+    try {
+      render(<LoginPage />);
+      expect(screen.getByRole('alert')).toHaveTextContent('登录状态已过期，请重新登录。');
+    } finally {
+      window.history.replaceState({}, '', '/login');
+    }
+  });
+
+  it('没有 reason 参数时不渲染横幅', () => {
+    window.history.replaceState({}, '', '/login');
+    render(<LoginPage />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

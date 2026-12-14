@@ -119,4 +119,17 @@ describe('NotificationDropdown（通知下拉面板）', () => {
     fireEvent.click(screen.getByText('查看全部'));
     expect(mockPush).toHaveBeenCalledWith('/notifications');
   });
+
+  it('点击通知条目既标已读，也跳到对应业务页面', async () => {
+    render(<NotificationDropdown />);
+    await waitFor(() => screen.getByTestId('notification-trigger'));
+    fireEvent.click(screen.getByTestId('notification-trigger'));
+    await waitFor(() => expect(screen.getByText('审批通过')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('审批通过'));
+
+    await waitFor(() => expect(mockedNotificationApi.markRead).toHaveBeenCalledWith(1));
+    // 审批类通知落到待办审批列表，不再是「点了没反应」
+    expect(mockPush).toHaveBeenCalledWith('/approval/todo');
+  });
 });

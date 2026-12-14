@@ -7,7 +7,7 @@ import { IconNotification } from '@arco-design/web-react/icon';
 import { useRouter } from 'next/navigation';
 import { useThrottle } from '@/hooks/use-throttle';
 import { notificationApi, Notification } from '@/services/notification';
-import { notificationTypeMeta } from '@/lib/notification-meta';
+import { notificationTypeMeta, notificationTargetPath } from '@/lib/notification-meta';
 import LoaderDots from '@/components/LoaderDots';
 import { useCachedData } from '@/hooks/use-cached-data';
 
@@ -144,6 +144,8 @@ export function NotificationDropdown() {
   };
 
   const handleItemClick = async (item: Notification) => {
+    // 与通知中心列表页同一套跳转规则（lib/notification-meta.ts）：点通知直接到办事页面
+    const target = notificationTargetPath(item);
     if (!item.read) {
       try {
         await notificationApi.markRead(item.id);
@@ -153,6 +155,10 @@ export function NotificationDropdown() {
       } catch {
         // 忽略
       }
+    }
+    if (target) {
+      setOpen(false);
+      router.push(target);
     }
   };
 

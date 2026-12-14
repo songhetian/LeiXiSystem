@@ -18,6 +18,28 @@ jest.mock('@/hooks/use-permission', () => ({
   }),
 }));
 
+// 部门下拉的可选项来自共享缓存 hook，测试里直接给固定部门，避免真实请求
+jest.mock('@/hooks/use-departments', () => ({
+  useDepartments: () => ({
+    departments: [
+      { id: 2, name: '研发部' },
+      { id: 3, name: '客服部' },
+    ],
+    loading: false,
+  }),
+}));
+
+// ECharts 在 jsdom 里无法测量画布：图表只 stub 成数据摘要，
+// option 口径由 lib/__tests__/dashboard-trend.test.ts 单独覆盖
+jest.mock('@/components/TrendChart', () => ({
+  __esModule: true,
+  default: ({ points, label }: any) => (
+    <div data-testid="trend-chart" data-label={label}>
+      {points.map((p: any) => `${p.date}:${p.present}`).join(',')}
+    </div>
+  ),
+}));
+
 jest.mock('@/services/attendance', () => ({
   attendanceApi: {
     getTodayPunch: jest.fn().mockResolvedValue({ code: 0, data: null }),
@@ -27,9 +49,11 @@ jest.mock('@/services/attendance', () => ({
 
 jest.mock('@/components/PageContainer', () => ({
   __esModule: true,
-  default: ({ title, action, children }: any) => (
+  default: ({ title, subTitle, action, children }: any) => (
     <div data-testid="page-container">
       {title && <div data-testid="page-title">{title}</div>}
+      {/* subTitle 是工作台的"统计口径"说明：mock 必须照实现渲染，否则口径断言测不到 */}
+      {subTitle && <div data-testid="page-subtitle">{subTitle}</div>}
       <div data-testid="page-action">{action}</div>
       {children}
     </div>
@@ -153,11 +177,22 @@ jest.mock('@arco-design/web-react', () => {
     Checkbox: ({ checked, onChange, 'aria-label': ariaLabel }: any) => (
       <input type="checkbox" checked={!!checked} aria-label={ariaLabel} onChange={onChange} />
     ),
+    // 部门筛选下拉：把可选项渲染成按钮，测试就能像用户一样"选一个部门"
+    Select: ({ value, options = [], onChange, 'aria-label': ariaLabel }: any) => (
+      <div data-testid="dept-select" data-value={String(value)} aria-label={ariaLabel}>
+        {options.map((o: any) => (
+          <button key={String(o.value)} type="button" onClick={() => onChange?.(o.value)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+    ),
   };
 });
 
 describe('HomePage', () => {
   beforeEach(() => {
+    clearDataCache();
     mockPush.mockClear();
     mockIsAdmin = true;
   });
@@ -201,8 +236,11 @@ describe('HomePage', () => {
       expect(screen.getByText('员工管理')).toBeInTheDocument();
       expect(screen.getByText('打卡')).toBeInTheDocument();
       expect(screen.getByText('考勤日报')).toBeInTheDocument();
-      expect(screen.getByText('知识库')).toBeInTheDocument();
+      expect(screen.getByText('报销申请')).toBeInTheDocument();
     });
+    // 下线模块（知识库/工单客服）不应再出现在首页快捷入口
+    expect(screen.queryByText('知识库')).not.toBeInTheDocument();
+    expect(screen.queryByText('工单客服')).not.toBeInTheDocument();
   });
 
   it('快捷入口是语义 button（键盘可达，WCAG SC 2.1.1）', async () => {
@@ -240,8 +278,8 @@ describe('HomePage', () => {
     await waitFor(() => expect(screen.getByText('员工管理')).toBeInTheDocument());
     await user.click(screen.getByText('员工管理'));
     expect(mockPush).toHaveBeenCalledWith('/employees');
-    await user.click(screen.getByText('工单客服'));
-    expect(mockPush).toHaveBeenCalledWith('/helpdesk');
+    await user.click(screen.getByText('报销申请'));
+    expect(mockPush).toHaveBeenCalledWith('/expense/my');
   });
 });
 
@@ -511,5 +549,99 @@ describe('HomePage — 角色差异化与今日状态', () => {
   it('hero 展示数据更新时间，让「0 人」这类数值可自证新鲜度', async () => {
     render(<HomePage />);
     await waitFor(() => expect(screen.getByText(/更新于/)).toBeInTheDocument());
+  });
+});
+// ============================================================
+// 整页跟随部门（ADR-0036）：KPI / 趋势图 / 部门分布同一口径
+// ============================================================
+
+const TREND_30 = Array.from({ length: 30 }, (_, i) => ({
+  date: `2026-11-${String(15 + i).padStart(2, '0')}`,
+  present: i % 7 === 0 ? 0 : 8,
+  late: i % 5 === 0 ? 1 : 0,
+  leave: 0,
+  absent: 0,
+}));
+
+const SCOPED_STATS = {
+  ...FULL_STATS,
+  departmentScope: { all: true, visibleIds: [], appliedIds: null },
+};
+
+describe('HomePage — 整页跟随部门筛选', () => {
+  const mockedGetTrend = dashboardApi.getAttendanceTrend as jest.Mock;
+  const mockedGetDeptStats = dashboardApi.getDepartmentStats as jest.Mock;
+
+  beforeEach(() => {
+    clearDataCache();
+    mockIsAdmin = true;
+    mockedGetStats.mockResolvedValue({ code: 0, data: { ...SCOPED_STATS } });
+    mockedGetTrend.mockResolvedValue({ code: 0, data: TREND_30 });
+    mockedGetDeptStats.mockResolvedValue({ code: 0, data: [] });
+  });
+
+  afterEach(() => {
+    mockedGetStats.mockResolvedValue({ code: 0, data: null });
+    mockedGetTrend.mockResolvedValue({ code: 0, data: [] });
+  });
+
+  it('默认不传部门（全公司口径），口径文案说清楚', async () => {
+    render(<HomePage />);
+
+    await waitFor(() => expect(mockedGetStats).toHaveBeenCalledWith(undefined));
+    expect(screen.getByText('统计口径：全部部门')).toBeInTheDocument();
+  });
+
+  it('选部门后 KPI、趋势图、部门分布一起按该部门重取（不再是"只有一张图跟着变"）', async () => {
+    const user = userEvent.setup();
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByTestId('dept-select')).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: '研发部' }));
+
+    await waitFor(() => expect(mockedGetStats).toHaveBeenCalledWith(2));
+    await waitFor(() => expect(mockedGetTrend).toHaveBeenCalledWith(30, 2));
+    await waitFor(() => expect(mockedGetDeptStats).toHaveBeenCalledWith(2));
+    expect(screen.getByText('统计口径：研发部（含子部门）')).toBeInTheDocument();
+  });
+
+  it('趋势图标题带上口径，图例交给 ECharts 自己的图例', async () => {
+    const user = userEvent.setup();
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByTestId('trend-chart')).toBeInTheDocument());
+    expect(screen.getByTestId('trend-chart')).toHaveAttribute(
+      'data-label',
+      '近 30 日出勤趋势（全部部门）',
+    );
+
+    await user.click(screen.getByRole('button', { name: '客服部' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('trend-chart')).toHaveAttribute(
+        'data-label',
+        '近 30 日出勤趋势（客服部）',
+      ),
+    );
+  });
+
+  it('部门的「本月加班」说明改成「某部累计」，不再说全员', async () => {
+    const user = userEvent.setup();
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByText('全员累计')).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: '研发部' }));
+    await waitFor(() => expect(screen.getByText('研发部累计')).toBeInTheDocument());
+    expect(screen.queryByText('全员累计')).toBeNull();
+  });
+
+  it('受限用户的部门下拉只列可见部门（选了也查不到的部门不给选）', async () => {
+    mockedGetStats.mockResolvedValue({
+      code: 0,
+      data: { ...SCOPED_STATS, departmentScope: { all: false, visibleIds: [3], appliedIds: [3] } },
+    });
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByTestId('dept-select')).toBeInTheDocument());
+
+    expect(screen.getByRole('button', { name: '客服部' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '研发部' })).toBeNull();
   });
 });

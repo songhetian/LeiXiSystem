@@ -31,7 +31,9 @@ function extractBlock(re: RegExp): TokenMap {
     const idx = line.indexOf(':');
     if (idx === -1) continue;
     const name = line.slice(0, idx).trim();
-    const value = line.slice(idx + 1).replace(/;.*$/, '').trim();
+    // 不用 `;.*$`：CRLF 检出时 `$` 匹配不到 `\r` 之前，分号会留在值里，
+    // parseColor 拿到 `#15803d;` 直接判为非法（Windows 上整套闸门会误报）
+    const value = line.slice(idx + 1).replace(/;.*/, '').trim();
     if (name.startsWith('--') && value) map[name.slice(2)] = value;
   }
   return map;

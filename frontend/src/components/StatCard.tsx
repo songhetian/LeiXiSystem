@@ -80,8 +80,7 @@ function StatCard({
   tone,
   accent,
   onClick,
-  stagger = 0,
-}: StatCardProps & { stagger?: number }) {
+}: StatCardProps) {
   const body = (
     <>
       {/* 固定高度的一行：有无 hint 都占位，四张卡才等高 */}
@@ -104,16 +103,13 @@ function StatCard({
         className="dsh-stat is-clickable"
         onClick={onClick}
         aria-label={`${label}，点击前往处理`}
-        style={{ '--i': stagger } as React.CSSProperties}
       >
         {body}
       </button>
     );
   }
   return (
-    <div className="dsh-stat" style={{ '--i': stagger } as React.CSSProperties}>
-      {body}
-    </div>
+    <div className="dsh-stat">{body}</div>
   );
 }
 

@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import AppLayout from '@/components/AppLayout';
 import AppSider from '@/components/AppSider';
 import AppHeader from '@/components/AppHeader';
+import { useAccentStore } from '@/store/accent';
 
 jest.mock('@arco-design/web-react', () => {
   const Menu = ({ children, selectedKeys, onClickMenuItem, style, className }: any) => (
@@ -34,6 +35,17 @@ jest.mock('@arco-design/web-react', () => {
     <div data-testid="dropdown">{children}</div>
   );
 
+  // 顶栏主题色入口用的是 Popover（点击展开面板），mock 必须同时渲染
+  // 触发元素与面板内容，否则入口存在但点开是空的，测试会假绿
+  const Popover = ({ children, content }: any) => (
+    <div data-testid="popover">
+      {children}
+      <div data-testid="popover-content">
+        {typeof content === 'function' ? content() : content}
+      </div>
+    </div>
+  );
+
   const Typography = {
     Title: ({ heading, children, style }: any) => <h6 data-testid="logo-title" style={style}>{children}</h6>,
   };
@@ -42,7 +54,7 @@ jest.mock('@arco-design/web-react', () => {
     <span data-testid="badge" data-count={count}>{children}</span>
   );
 
-  return { Layout, Menu, Avatar, Dropdown, Typography, Badge };
+  return { Layout, Menu, Avatar, Dropdown, Popover, Typography, Badge };
 });
 
 // 侧边栏/命令面板使用大量图标。为避免固定 mock 遗漏新图标导致渲染崩溃，
@@ -130,107 +142,136 @@ jest.mock('@/components/ProtectedRoute', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-describe('AppSider', () => {
-  it('renders logo and top-level menu labels', () => {
-    render(<AppSider />);
-    expect(screen.getByText(/雷犀管理系统/i)).toBeInTheDocument();
+describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => {
+  // 域开合是 localStorage 里的本机偏好：用例之间必须清掉，
+  // 否则上一个用例展开的域会漏到下一个（曾把「点人员反而收起」测成假绿）
+  beforeEach(() => {
+    localStorage.removeItem('lx_side_domains');
+  });
+
+  /**
+   * 层级口径（2026-12-14 二级重构，ADR-0035）：
+   * 一级 = 业务域（可折叠、带图标、右侧显页面数）；二级 = 域内分组小标题（不可点击）；
+   * 三级 = 页面（只有它能跳转）。旧结构里「员工管理」这类节点既是分组又是入口，
+   * 点击行为无法预判，已整层去掉。
+   */
+  it('渲染六个业务域，且只有「常用 + 当前页所在域」默认展开', () => {
+    render(<AppSider activeKey="dashboard" />);
+
+    for (const domain of ['常用', '人员', '考勤', '排班', '报销', '系统']) {
+      expect(screen.getByRole('button', { name: domain })).toBeInTheDocument();
+    }
+    expect(screen.queryByText('考核')).not.toBeInTheDocument();
+
+    // 常用展开：工作台可见；考勤收起：域内页面不在 DOM
     expect(screen.getByText('工作台')).toBeInTheDocument();
-    expect(screen.getByText('考勤管理')).toBeInTheDocument();
-    expect(screen.getByText('薪资管理')).toBeInTheDocument();
-    expect(screen.getByText('员工管理')).toBeInTheDocument();
-    expect(screen.getByText('系统设置')).toBeInTheDocument();
+    expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('renders submenu children (班次/排班/日报/休假额度/请假/加班/打卡设备)', () => {
-    render(<AppSider />);
-    expect(screen.getByText(/班次管理/i)).toBeInTheDocument();
-    expect(screen.getByText(/排班管理/i)).toBeInTheDocument();
-    expect(screen.getByText(/考勤日报/i)).toBeInTheDocument();
-    expect(screen.getByText(/休假额度/i)).toBeInTheDocument();
-    expect(screen.getByText(/请假记录/i)).toBeInTheDocument();
-    expect(screen.getByText(/加班记录/i)).toBeInTheDocument();
-    expect(screen.getByText(/打卡设备/i)).toBeInTheDocument();
+  it('点域头展开该域，再次点击收起（aria-expanded 同步）', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '考勤' }));
+    expect(screen.getByText('考勤日报')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(screen.getByRole('button', { name: '考勤' }));
+    expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
   });
 
-  it('renders 考勤统计 under 考勤报表 and clicking emits attendance-statistics', async () => {
+  it('用户开合的域记在本机（localStorage），刷新后仍是这个状态', async () => {
+    localStorage.removeItem('lx_side_domains');
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '考勤' }));
+    expect(JSON.parse(localStorage.getItem('lx_side_domains') as string)).toContain('attendance');
+    localStorage.removeItem('lx_side_domains');
+  });
+
+  it('域内分组是小字标题，不是可点击节点（分组与入口不再混为一谈）', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '人员' }));
+    expect(screen.getByText('员工档案')).toHaveClass('side-section-title');
+    expect(screen.getByText('薪酬与绩效')).toHaveClass('side-section-title');
+    // 分组标题不是按钮：点不到、也不出现在可访问名里
+    expect(screen.queryByRole('button', { name: '员工档案' })).not.toBeInTheDocument();
+  });
+
+  it('绩效管理挂在人员域的「薪酬与绩效」分组，而不是自成一组或塞进薪资', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '人员' }));
+    const section = screen.getByText('薪酬与绩效').closest('.side-section')!;
+    const labels = Array.from(section.querySelectorAll('.side-item')).map((el) => el.textContent);
+    expect(labels).toEqual(['算薪批次', '工资条管理', '我的工资条', '绩效管理']);
+  });
+
+  it('点击页面触发 onMenuClick（叶子 key 不变，页签/KeepAlive 上游逻辑不受影响）', async () => {
     const user = userEvent.setup();
     const onMenuClick = jest.fn();
-    render(<AppSider onMenuClick={onMenuClick} />);
-    await user.click(screen.getByText('考勤统计'));
-    expect(onMenuClick).toHaveBeenCalledWith('attendance-statistics');
-  });
+    render(<AppSider activeKey="dashboard" onMenuClick={onMenuClick} />);
 
-  it('hides 考勤统计 when attendance:view is absent', () => {
-    render(<AppSider permissions={['employee:view']} />);
-    expect(screen.queryByText('考勤统计')).not.toBeInTheDocument();
-  });
-
-  it('marks the active menu item (activeKey)', () => {
-    render(<AppSider activeKey="attendance-daily" />);
-    const item = screen.getByText(/考勤日报/i).closest('.side-item');
-    expect(item).toHaveClass('active');
-  });
-
-  it('calls onMenuClick when a leaf menu item is clicked', async () => {
-    const user = userEvent.setup();
-    const onMenuClick = jest.fn();
-    render(<AppSider onMenuClick={onMenuClick} />);
-    await user.click(screen.getByText(/考勤日报/i));
+    await user.click(screen.getByRole('button', { name: '考勤' }));
+    await user.click(screen.getByText('考勤日报'));
     expect(onMenuClick).toHaveBeenCalledWith('attendance-daily');
   });
 
-  it('uses default activeKey when not provided (工作台 active)', () => {
-    render(<AppSider />);
-    const item = screen.getByText('工作台').closest('.side-item');
-    expect(item).toHaveClass('active');
-  });
-
-  it('filters menu by permissions (staff: 仅员工/考勤/知识库)', () => {
-    render(
-      <AppSider permissions={['employee:view', 'attendance:view', 'knowledge:view']} />,
-    );
-    expect(screen.getByText('员工管理')).toBeInTheDocument();
-    expect(screen.getByText('考勤管理')).toBeInTheDocument();
-    expect(screen.getByText('知识库')).toBeInTheDocument();
-    expect(screen.queryByText('薪资管理')).not.toBeInTheDocument();
-    expect(screen.queryByText('审批中心')).not.toBeInTheDocument();
-    expect(screen.queryByText('报销管理')).not.toBeInTheDocument();
-    expect(screen.queryByText('系统管理')).not.toBeInTheDocument();
-    expect(screen.queryByText('系统设置')).not.toBeInTheDocument();
-    expect(screen.queryByText('财务预算')).not.toBeInTheDocument();
-    expect(screen.queryByText('绩效 OKR')).not.toBeInTheDocument();
-  });
-
-  it('without permissions only shows unrestricted items (工作台/我的通知)', () => {
-    render(<AppSider permissions={[]} />);
-    expect(screen.getByText('工作台')).toBeInTheDocument();
-    expect(screen.getByText('我的通知')).toBeInTheDocument();
-    expect(screen.queryByText('员工管理')).not.toBeInTheDocument();
-    expect(screen.queryByText('考勤管理')).not.toBeInTheDocument();
-  });
-
-  it('shows all menus when permissions prop is not provided (兼容默认)', () => {
-    render(<AppSider />);
-    expect(screen.getByText('薪资管理')).toBeInTheDocument();
-    expect(screen.getByText('系统设置')).toBeInTheDocument();
-  });
-
-  it('activeKey 变化后自动展开其祖先菜单（高亮项不被折叠父级藏住）', () => {
+  it('高亮当前页；activeKey 变化后其所在域自动展开（不被折叠藏住）', async () => {
     const { rerender } = render(<AppSider activeKey="dashboard" />);
-    // 初始 activeKey 为工作台，考勤子菜单处于折叠态
-    expect(
-      screen.getByText('考勤管理').closest('.side-parent')!.nextElementSibling,
-    ).toHaveClass('collapsed');
+    expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
 
-    // 切换 activeKey（页签/快捷键跳转）到考勤子项
     rerender(<AppSider activeKey="attendance-daily" />);
+    expect(screen.getByText('考勤日报').closest('.side-item')).toHaveClass('active');
+    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'true');
+  });
 
-    // 祖先菜单应被自动展开，避免高亮项被折叠父级藏住
-    expect(
-      screen.getByText('考勤管理').closest('.side-parent')!.nextElementSibling,
-    ).not.toHaveClass('collapsed');
-    expect(screen.getByText(/考勤日报/i).closest('.side-children')).not.toHaveClass('collapsed');
-    expect(screen.getByText(/考勤日报/i).closest('.side-item')).toHaveClass('active');
+  it('按权限裁剪：无权限的页面不渲染，整域为空时连域头也不出现', () => {
+    render(<AppSider permissions={['employee:view', 'attendance:view']} activeKey="dashboard" />);
+
+    expect(screen.getByRole('button', { name: '人员' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
+    // staff 只有 payroll:my:view，薪资页面需要 payroll:view → 该分组内相关页面全部消失
+    expect(screen.queryByRole('button', { name: '系统' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '报销' })).not.toBeInTheDocument();
+  });
+
+  it('没有权限时只剩不受限的域（常用里的工作台）', () => {
+    render(<AppSider permissions={[]} activeKey="dashboard" />);
+    expect(screen.getByText('工作台')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '人员' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '考勤' })).not.toBeInTheDocument();
+  });
+
+  it('侧栏提供搜索入口（与顶栏 Ctrl K 同一命令面板）', () => {
+    render(<AppSider />);
+    expect(screen.getByLabelText('搜索菜单')).toBeInTheDocument();
+  });
+
+  it('已下线模块（知识库/工单客服/财务预算/OKR/公告/我的通知）不再出现', async () => {
+    const user = userEvent.setup();
+    render(<AppSider />);
+    // 全展开后再断言，避免"因为折叠才看不到"的假绿
+    for (const domain of ['人员', '考勤', '排班', '报销', '系统']) {
+      await user.click(screen.getByRole('button', { name: domain }));
+    }
+    for (const gone of ['知识库', '工单客服', '财务预算', '绩效 OKR', 'OKR 目标', '公告', '我的通知', '通知设置', '考勤报表', '假期与出勤']) {
+      expect(screen.queryByText(gone)).not.toBeInTheDocument();
+    }
+  });
+
+  it('折叠成图标栏时只留域图标（点图标进该域第一个页面）', async () => {
+    const user = userEvent.setup();
+    render(<AppSider collapsed />);
+    expect(screen.queryByText('工作台')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '考勤' }));
+    expect(mockPush).toHaveBeenCalledWith('/attendance/punch');
   });
 });
 
@@ -258,11 +299,38 @@ describe('AppHeader', () => {
     expect(screen.getAllByTestId('dropdown').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('renders 考勤管理 / 考勤统计 breadcrumb on /attendance/statistics', () => {
+  it('面包屑按「业务域 / 域内分组 / 页面」三级展开（/attendance/statistics）', () => {
     mockPathname.current = '/attendance/statistics';
     render(<AppHeader title="考勤统计" />);
-    expect(screen.getByText('考勤管理')).toBeInTheDocument();
+    expect(screen.getByText('考勤')).toBeInTheDocument();
+    expect(screen.getByText('日常考勤')).toBeInTheDocument();
     expect(screen.getAllByText('考勤统计').length).toBeGreaterThan(0);
+  });
+
+  /**
+   * 主题色入口：顶栏右侧必须能直接换色（不用进系统设置）。
+   * 颜色不写在内联 style 里 —— 只切 `<html data-accent>`，色值由 globals.css 决定，
+   * 这样色板可被对比度闸门静态取证，也不会出现「JS 一套、CSS 一套」的双源。
+   */
+  it('顶栏提供主题色入口，点选后切换 data-accent（不是写内联色值）', () => {
+    localStorage.removeItem('lx_accent');
+    document.documentElement.removeAttribute('data-accent');
+
+    render(<AppHeader title="工作台" />);
+
+    expect(screen.getByLabelText('主题色')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '靛蓝' }));
+
+    expect(document.documentElement.getAttribute('data-accent')).toBe('indigo');
+    // 只切换标记，不往根节点写死颜色
+    expect(document.documentElement.style.getPropertyValue('--lx-primary')).toBe('');
+  });
+
+  it('重开页面读回本机偏好色（localStorage 持久化）', () => {
+    localStorage.setItem('lx_accent', 'rose');
+    useAccentStore.getState().init();
+    expect(document.documentElement.getAttribute('data-accent')).toBe('rose');
+    localStorage.removeItem('lx_accent');
   });
 });
 
@@ -286,10 +354,8 @@ describe('AppLayout', () => {
       </AppLayout>,
     );
     expect(screen.getByText(/雷犀管理系统/i)).toBeInTheDocument();
-    expect(screen.getByText('考勤管理')).toBeInTheDocument();
-  });
-
-  it('内容区是 role=tabpanel 且 id 与页签的 aria-controls 对应（SC 4.1.2）', () => {
+    expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
+  });  it('内容区是 role=tabpanel 且 id 与页签的 aria-controls 对应（SC 4.1.2）', () => {
     render(
       <AppLayout>
         <div>Content</div>
@@ -373,13 +439,14 @@ describe('AppLayout', () => {
     expect(item).toHaveClass('active');
   });
 
-  it('navigates to /attendance/statistics when 考勤统计 is clicked', async () => {
+  it('navigates to /attendance/statistics when 考勤统计 is clicked（先展开考勤域）', async () => {
     const user = userEvent.setup();
     render(
       <AppLayout>
         <div>Content</div>
       </AppLayout>,
     );
+    await user.click(screen.getByRole('button', { name: '考勤' }));
     await user.click(screen.getByText('考勤统计'));
     expect(mockPush).toHaveBeenCalledWith('/attendance/statistics');
   });

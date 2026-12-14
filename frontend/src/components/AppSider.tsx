@@ -1,38 +1,37 @@
 'use client';
 
-import { useState, useMemo, useEffect, memo } from 'react';
+import { useState, useMemo, useEffect, useCallback, memo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Avatar } from '@arco-design/web-react';
-import {
-  IconDown,
-  IconPoweroff,
-} from '@arco-design/web-react/icon';
+import { IconDown, IconPoweroff, IconSearch } from '@arco-design/web-react/icon';
 import { useAuthStore } from '@/store/auth';
+import { usePaletteStore } from '@/store/palette';
 import { useSystemInfo } from '@/hooks/use-system-info';
 import { useApprovalTodoCount } from '@/hooks/use-menu-badges';
-import { NAV_TREE, toneOfGroup, type NavNode } from '@/config/navigation';
+import {
+  NAV_DOMAINS,
+  SIDER_DOMAINS_STORAGE_KEY,
+  domainKeyOf,
+  toneOfGroup,
+  type NavDomain,
+  type NavSection,
+} from '@/config/navigation';
 
-export interface MenuItemConfig extends NavNode {}
-
-function filterMenuItems(items: MenuItemConfig[], permissions?: string[]): MenuItemConfig[] {
-  if (!permissions) return items;
-  const result: MenuItemConfig[] = [];
-  for (const item of items) {
-    if (item.permission && !permissions.includes(item.permission)) continue;
-    const children = item.children ? filterMenuItems(item.children, permissions) : undefined;
-    if (item.children) {
-      if (children && children.length > 0) result.push({ ...item, children });
-      continue;
-    }
-    result.push(item);
-  }
-  return result;
-}
+/**
+ * 侧栏（一级业务域可折叠 + 二级分组 + 页面平铺）。
+ *
+ * 与旧实现的区别：
+ * - 一级（常用/人员/考勤/排班/报销/系统）是**可折叠的域**，不再是不可点击的标题；
+ *   折叠态只显示域图标，点一下跳到该域第一个页面。
+ * - 域内不再有「既是分组又是入口」的枝干：分组只是小字标题，只有页面能点击。
+ * - 默认只展开「常用 + 当前页面所在域」，其余收起；用户手动开合后记住（localStorage，
+ *   本机偏好）。这样一屏内约 15 行，20+ 入口不再需要滚动查找。
+ * - 当前页面所在域**永远强制展开**：从命令面板/通知跳转过来时，高亮项不能被折叠藏住。
+ */
 
 export interface AppSiderProps {
   activeKey?: string;
   onMenuClick?: (key: string) => void;
-  menuItems?: MenuItemConfig[];
   permissions?: string[];
   isMobile?: boolean;
   visible?: boolean;
@@ -41,37 +40,31 @@ export interface AppSiderProps {
   collapsed?: boolean;
 }
 
-/**
- * 找出 activeKey 的所有祖先菜单 key；未命中返回 null。
- *
- * 注意返回类型必须含 null：两个调用方都按 `?? []` 处理「未命中」，
- * 此前签名写成 `string[]` 再 `return null as any`，等于把「未命中」这条路藏起来。
- */
-function findAncestorKeys(items: MenuItemConfig[], activeKey: string): string[] | null {
-  for (const item of items) {
-    if (item.key === activeKey) return [];
-    if (item.children) {
-      const childResult = findAncestorKeys(item.children, activeKey);
-      if (childResult !== null) return [item.key, ...childResult];
-    }
+/** 权限过滤：叶子按 permission 裁剪，空分组/空域整块不渲染 */
+function visibleSections(domain: NavDomain, permissions?: string[]): NavSection[] {
+  const result: NavSection[] = [];
+  for (const section of domain.sections) {
+    const items = section.items.filter((item) => !item.permission || !permissions || permissions.includes(item.permission));
+    if (items.length > 0) result.push({ title: section.title, items });
   }
-  return null;
+  return result;
 }
 
-function groupByGroup(items: MenuItemConfig[]): { group: string; items: MenuItemConfig[] }[] {
-  const groups = new Map<string, MenuItemConfig[]>();
-  for (const item of items) {
-    const group = item.group || '其他';
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group)!.push(item);
+function readStoredDomains(): string[] | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SIDER_DOMAINS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : null;
+  } catch {
+    return null;
   }
-  return Array.from(groups.entries()).map(([group, items]) => ({ group, items }));
 }
 
 function AppSider({
   activeKey = 'dashboard',
   onMenuClick,
-  menuItems = NAV_TREE,
   permissions,
   isMobile = false,
   visible = false,
@@ -82,26 +75,49 @@ function AppSider({
   const { info: systemInfo } = useSystemInfo();
   const router = useRouter();
   const todoCount = useApprovalTodoCount();
+  const togglePalette = usePaletteStore((s) => s.toggle);
 
-  const visibleItems = useMemo(() => filterMenuItems(menuItems, permissions), [menuItems, permissions]);
-  const groupedItems = useMemo(() => groupByGroup(visibleItems), [visibleItems]);
-  const derivedOpenKeys = useMemo(() => {
-    const result = findAncestorKeys(visibleItems, activeKey);
-    return result ?? [];
-  }, [activeKey, visibleItems]);
+  const domains = useMemo(
+    () =>
+      NAV_DOMAINS.map((domain) => ({ domain, sections: visibleSections(domain, permissions) })).filter(
+        (entry) => entry.sections.length > 0,
+      ),
+    [permissions],
+  );
 
-  const [openKeys, setOpenKeys] = useState<string[]>(derivedOpenKeys);
+  const activeDomain = domainKeyOf(activeKey);
 
-  // activeKey 变化（页签切换 / 快捷键跳转）时，自动展开其祖先菜单，
-  // 否则高亮项会被折叠的父级藏住；只增不减，不干扰用户手动折叠操作。
+  // 默认展开「常用 + 当前域」；用户开合过就以本机记录为准（active 所在域仍强制补上）
+  const [openDomains, setOpenDomains] = useState<string[]>(() => {
+    const stored = readStoredDomains();
+    const base = stored ?? ['common'];
+    const withActive = activeDomain && !base.includes(activeDomain) ? [...base, activeDomain] : base;
+    return withActive;
+  });
+
   useEffect(() => {
-    const ancestors = findAncestorKeys(visibleItems, activeKey) ?? [];
-    if (ancestors.length === 0) return;
-    setOpenKeys((prev) => {
-      const missing = ancestors.filter((key) => !prev.includes(key));
-      return missing.length === 0 ? prev : [...prev, ...missing];
-    });
-  }, [activeKey, visibleItems]);
+    if (!activeDomain) return;
+    setOpenDomains((prev) => (prev.includes(activeDomain) ? prev : [...prev, activeDomain]));
+  }, [activeDomain]);
+
+  const persist = useCallback((next: string[]) => {
+    setOpenDomains(next);
+    try {
+      localStorage.setItem(SIDER_DOMAINS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // 隐私模式：本次会话仍生效，只是不记住
+    }
+  }, []);
+
+  const toggleDomain = (key: string) => {
+    persist(openDomains.includes(key) ? openDomains.filter((k) => k !== key) : [...openDomains, key]);
+  };
+
+  const go = (path: string, key: string) => {
+    router.push(path);
+    onMenuClick?.(key);
+    if (isMobile) onClose?.();
+  };
 
   const handleLogout = () => {
     logout();
@@ -111,95 +127,6 @@ function AppSider({
   const displayName = user?.name || user?.username || '用户';
   const initials = displayName.charAt(0).toUpperCase();
   const isAdmin = user?.permissions?.some((p: string) => p.startsWith('system:')) ?? false;
-
-  const toggleSubmenu = (key: string) => {
-    setOpenKeys((prev) => {
-      if (prev.includes(key)) {
-        return prev.filter((k) => k !== key);
-      }
-      return [...prev, key];
-    });
-  };
-
-  const handleItemClick = (item: MenuItemConfig) => {
-    if (item.children && item.children.length > 0) {
-      // 折叠状态下，点击父菜单直接跳转到第一个子项
-      if (collapsed) {
-        const firstChild = item.children[0];
-        if (firstChild) {
-          onMenuClick?.(firstChild.key);
-        }
-      } else {
-        toggleSubmenu(item.key);
-      }
-    } else {
-      // 兜底直跳：叶子菜单优先用自身 path 导航，避免 AppLayout 的 MENU_ROUTES
-      // 漏登记 key 时点击无响应（曾发生：attendance-my-schedule 漏映射）。
-      // onMenuClick 仍保留，供页签/KeepAlive 等上层逻辑使用。
-      if (item.path) {
-        router.push(item.path);
-      }
-      onMenuClick?.(item.key);
-    }
-    if (isMobile) {
-      onClose?.();
-    }
-  };
-
-  const renderMenuItem = (item: MenuItemConfig, level = 0) => {
-    const isActive = item.key === activeKey;
-    const isOpen = openKeys.includes(item.key);
-    const hasChildren = item.children && item.children.length > 0;
-    const paddingLeft = 20 + level * 16;
-    // 待办审批角标：待办数 > 0 时展示（无权限时 hook 恒为 0）
-    const badge = item.key === 'approval-todo' && todoCount > 0 ? todoCount : null;
-
-    if (hasChildren) {
-      return (
-        <div key={item.key}>
-          <button
-            type="button"
-            className="side-parent"
-            style={{ paddingLeft }}
-            title={collapsed ? item.label : undefined}
-            aria-label={item.label}
-            aria-expanded={!collapsed ? isOpen : undefined}
-            onClick={() => (collapsed ? handleItemClick(item) : toggleSubmenu(item.key))}
-          >
-            {item.icon && <span className="sp-icon">{item.icon}</span>}
-            <span className="sp-label">{item.label}</span>
-            <span className={`sp-arrow ${!isOpen ? 'collapsed' : ''}`}>
-              <IconDown />
-            </span>
-          </button>
-          {!collapsed && (
-            <div className={`side-children ${!isOpen ? 'collapsed' : ''}`}>
-              {item.children!.map((child) => renderMenuItem(child, level + 1))}
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    return (
-      <button
-        type="button"
-        key={item.key}
-        className={`side-item ${isActive ? 'active' : ''}`}
-        style={{ paddingLeft }}
-        title={collapsed ? item.label : undefined}
-        aria-label={badge ? `${item.label}（${badge} 条待办）` : item.label}
-        aria-current={isActive ? 'page' : undefined}
-        onClick={() => handleItemClick(item)}
-      >
-        {item.icon && level === 0 && (
-          <span className="si-icon">{item.icon}</span>
-        )}
-        <span className="si-label">{item.label}</span>
-        {badge !== null && <span className="side-badge">{badge > 99 ? '99+' : badge}</span>}
-      </button>
-    );
-  };
 
   return (
     <aside
@@ -218,21 +145,76 @@ function AppSider({
         </div>
       </div>
 
-      {/* 菜单区域 */}
+      {/* 菜单搜索：入口有 40+ 个，靠肉眼逐组找比直接搜慢得多；
+          与顶栏 Ctrl K 打开同一个命令面板（不伪造键盘事件，直接改 store 开关） */}
+      {!collapsed && (
+        <button type="button" className="side-search" onClick={togglePalette} aria-label="搜索菜单">
+          <IconSearch className="side-search-icon" />
+          <span className="side-search-text">搜索菜单</span>
+          <kbd className="side-search-kbd">Ctrl K</kbd>
+        </button>
+      )}
+
       <div className="side-menu">
-        {groupedItems.map((group) => (
-          <div key={group.group} className="side-group">
-            {/* 分组点用业务域色（一色一义，见 navigation.tsx GROUP_TONE）：
-                把"颜色"放在这一处小面积上，菜单项本身保持中性，不整片染色 */}
-            <div
-              className="side-group-title"
-              style={{ '--group-tone': toneOfGroup(group.group).fg } as React.CSSProperties}
-            >
-              {group.group}
+        {domains.map(({ domain, sections }) => {
+          const open = openDomains.includes(domain.key);
+          const count = sections.reduce((sum, s) => sum + s.items.length, 0);
+          const firstPath = sections[0]?.items[0]?.path;
+
+          return (
+            <div key={domain.key} className="side-domain">
+              <button
+                type="button"
+                className={`side-domain-head ${open ? 'open' : ''}`}
+                // 折叠态只剩图标：点击等于"进这个域"，直接去第一个页面
+                onClick={() => (collapsed ? firstPath && go(firstPath, sections[0].items[0].key) : toggleDomain(domain.key))}
+                aria-expanded={collapsed ? undefined : open}
+                aria-label={domain.label}
+                title={collapsed ? domain.label : undefined}
+                style={{ '--domain-tone': toneOfGroup(domain.label).fg } as React.CSSProperties}
+              >
+                <span className="sd-icon">{domain.icon}</span>
+                {!collapsed && (
+                  <>
+                    <span className="sd-label">{domain.label}</span>
+                    <span className="sd-count">{count}</span>
+                    <span className={`sd-arrow ${open ? 'open' : ''}`}>
+                      <IconDown />
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {!collapsed && open && (
+                <div className="side-domain-body">
+                  {sections.map((section, index) => (
+                    <div className="side-section" key={section.title ?? `${domain.key}-${index}`}>
+                      {section.title && <div className="side-section-title">{section.title}</div>}
+                      {section.items.map((item) => {
+                        const isActive = item.key === activeKey;
+                        // 待办审批角标：待办数 > 0 时展示（无权限时 hook 恒为 0）
+                        const badge = item.key === 'approval-todo' && todoCount > 0 ? todoCount : null;
+                        return (
+                          <button
+                            type="button"
+                            key={item.key}
+                            className={`side-item ${isActive ? 'active' : ''}`}
+                            aria-current={isActive ? 'page' : undefined}
+                            aria-label={badge ? `${item.label}（${badge} 条待办）` : item.label}
+                            onClick={() => go(item.path, item.key)}
+                          >
+                            <span className="si-label">{item.label}</span>
+                            {badge !== null && <span className="side-badge">{badge > 99 ? '99+' : badge}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-            {group.items.map((item) => renderMenuItem(item))}
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* 底部用户区域 */}
@@ -242,16 +224,9 @@ function AppSider({
         </Avatar>
         <div className="side-user-info">
           <div className="side-user-name">{displayName}</div>
-          <span className="side-user-role">
-            {isAdmin ? '管理员' : '员工'}
-          </span>
+          <span className="side-user-role">{isAdmin ? '管理员' : '员工'}</span>
         </div>
-        <button
-          type="button"
-          aria-label="退出登录"
-          className="side-logout-btn"
-          onClick={handleLogout}
-        >
+        <button type="button" aria-label="退出登录" className="side-logout-btn" onClick={handleLogout}>
           <IconPoweroff />
         </button>
       </div>

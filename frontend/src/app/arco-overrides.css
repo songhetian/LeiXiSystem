@@ -332,7 +332,7 @@
 }
 
 /* 注：此处的 `.arco-menu*` 覆写已整体删除 —— 本项目的侧栏是自研
-   `.side-item/.side-parent`（AppSider.tsx），从未渲染 Arco `<Menu>`；
+   `.side-item`（AppSider.tsx），从未渲染 Arco `<Menu>`；
    唯一用到 `<Menu>` 的地方是 AppHeader 的 Dropdown droplist，而 Dropdown
    会把 prefixCls 改成 `arco-dropdown-menu`（Dropdown/index.js:127），
    所以这批 `.arco-menu-*` 规则一条都命中不了，属纯死代码。
@@ -1150,6 +1150,123 @@
 }
 
 /* ========================================
+   通知中心列表（features/notification/pages/list.tsx）
+   ----------------------------------------
+   分隔线只画一条：行元素自己给 border-bottom，容器不再描边。
+   此前是「Arco List.Item 自带一条线 + 行内 button 再画一条」，
+   两层线中间夹着 4px 内边距，观感就是「两层边框、文字贴着线」。
+   ======================================== */
+
+.lx-notice-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.lx-notice-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  /* 上下 14 保证行高舒展，左右 8 让文字与卡片边框之间留气口 */
+  padding: 14px 8px;
+  border: none;
+  border-bottom: 1px solid var(--lx-border-2);
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  border-radius: var(--lx-radius-sm);
+  transition: background-color var(--lx-transition-fast);
+}
+
+.lx-notice-row:last-child {
+  border-bottom: none;
+}
+
+.lx-notice-row.is-linked {
+  cursor: pointer;
+}
+
+.lx-notice-row.is-linked:hover {
+  background: var(--lx-bg-hover);
+}
+
+/* 未读圆点：读过的保留占位（透明），保证所有行文字左侧对齐 */
+.lx-notice-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--lx-radius-full);
+  background: transparent;
+}
+
+.lx-notice-row.is-unread .lx-notice-dot {
+  background: var(--lx-primary);
+}
+
+.lx-notice-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lx-notice-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lx-notice-title {
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-2);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lx-notice-row.is-unread .lx-notice-title {
+  color: var(--lx-text-1);
+  font-weight: 500;
+}
+
+.lx-notice-tag {
+  flex-shrink: 0;
+}
+
+.lx-notice-desc {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  line-height: 1.6;
+  /* 摘要最多两行，避免一条长通知把整页撑开 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.lx-notice-time {
+  flex-shrink: 0;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.lx-notice-arrow {
+  flex-shrink: 0;
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-4);
+  transition: color var(--lx-transition-fast), transform var(--lx-transition-fast);
+}
+
+.lx-notice-row.is-linked:hover .lx-notice-arrow {
+  color: var(--lx-primary);
+  transform: translateX(2px);
+}
+
+/* ========================================
    浅色侧边栏样式（白底 + 彩色点缀）
    ======================================== */
 
@@ -1180,34 +1297,17 @@
   padding: 0 12px;
 }
 
-.app-sider.collapsed .side-logo-text,
-.app-sider.collapsed .si-label,
-.app-sider.collapsed .sp-label,
-.app-sider.collapsed .sp-arrow {
-  display: none;
-}
 
-.app-sider.collapsed .side-group-title {
-  display: block;
-  font-size: 0;
-  line-height: 0;
-  height: 9px;
-  padding: 0 16px;
-  margin: 8px 0;
-  border-top: 1px solid var(--lx-sider-border);
-}
-
-.app-sider.collapsed .side-item,
-.app-sider.collapsed .side-parent {
-  justify-content: center;
-  padding: 9px 0;
-}
-
-.app-sider.collapsed .side-children .side-item {
-  margin: 2px 14px;
-  padding: 8px 0;
-  border-radius: var(--lx-radius-md);
-  background: var(--lx-bg-hover);
+/* 折叠态角标脱离文档流贴在右上角：留在行内会把居中的图标挤偏 */
+.app-sider.collapsed .side-badge {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  min-width: 16px;
+  height: 16px;
+  line-height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
 }
 
 .app-sider.collapsed .side-footer {
@@ -1310,37 +1410,6 @@
   background: var(--lx-scrollbar-hover);
 }
 
-.side-group {
-  margin-bottom: 2px;
-}
-
-.side-group-title {
-  padding: 8px 12px 6px;
-  font-size: var(--lx-font-xs);
-  color: var(--lx-sider-group-text);
-  font-weight: 500;
-  /* 中文没有大小写，text-transform:uppercase 永远不生效；原先的 0.8px 字距
-     又把 12px 中文字拉散，读起来像英文 tracked label。字距归零。 */
-  letter-spacing: 0;
-  padding-left: 14px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* 分组记号点：按业务域取色（内联 --group-tone，来源 navigation.tsx GROUP_TONE）。
-   与早先那个「六色循环」的区别：循环是按序号轮转，颜色不与任何东西对应，纯装饰；
-   这里是固定映射 —— 青=人事、紫=流程、橙=薪酬，同一个色还会出现在快捷入口与
-   命令面板里，颜色本身携带"这块是干什么的"这条信息。 */
-.side-group-title::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--group-tone, var(--lx-primary));
-}
-
 .side-item {
   display: flex;
   width: 100%;
@@ -1385,28 +1454,6 @@
   background: var(--lx-sider-text-active);
 }
 
-.si-icon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--lx-font-lg);
-  color: var(--lx-sider-text);
-  opacity: 0.9;
-  transition: opacity var(--lx-transition-fast), color var(--lx-transition-fast);
-}
-
-.side-item:hover .si-icon {
-  opacity: 0.9;
-}
-
-.side-item.active .si-icon {
-  opacity: 1;
-  color: var(--lx-sider-text-active);
-}
-
 .si-label {
   flex: 1;
   min-width: 0;
@@ -1430,48 +1477,70 @@
   text-align: center;
 }
 
-.side-parent {
+/* ---- 侧栏（2026-12-14 二级重构）：域可折叠 + 域内小标题 + 页面 ----
+   一屏内的信息密度靠「层级」而不是靠留白：一级域 8px 行高、
+   二级页面 6px 行高，域与域之间用 6px 间距分开。 */
+.side-menu {
+  padding: 6px 8px 12px;
+}
+
+.side-domain + .side-domain {
+  margin-top: 6px;
+}
+
+/* 一级：业务域（可折叠） */
+.side-domain-head {
   display: flex;
   width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
   border: none;
   background: transparent;
   font-family: inherit;
-  text-align: left;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
   color: var(--lx-sider-text);
+  text-align: left;
+  border-radius: var(--lx-radius-sm);
   cursor: pointer;
-  font-size: var(--lx-font-sm); /* 13.5→sm(13)，归 token */
-  font-weight: 400;
-  transition: color var(--lx-transition-fast), background-color var(--lx-transition-fast), border-color var(--lx-transition-fast);
-  border-radius: var(--lx-radius-md);
-  margin: 1px 0;
+  transition: background-color var(--lx-transition-fast), color var(--lx-transition-fast);
 }
 
-.side-parent:hover {
+.side-domain-head:hover {
   background: var(--lx-sider-bg-hover);
   color: var(--lx-sider-text-hover);
 }
 
-.sp-icon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
+.side-domain-head.open {
+  color: var(--lx-sider-text-hover);
+}
+
+.sd-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--lx-font-lg);
-  color: var(--lx-sider-text);
-  opacity: 0.9;
-  transition: opacity var(--lx-transition-fast), color var(--lx-transition-fast);
+  font-size: var(--lx-font-md);
 }
 
-.side-parent:hover .sp-icon {
-  opacity: 0.9;
+/* 域内页面数：小号灰底数字，比箭头更能提示「这里面有多少东西」 */
+.sd-count {
+  flex: none;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--lx-radius-full);
+  background: var(--lx-sider-bg-hover);
+  color: var(--lx-sider-group-text);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
-.sp-label {
+.sd-label {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
@@ -1479,34 +1548,114 @@
   text-overflow: ellipsis;
 }
 
-.sp-arrow {
-  flex-shrink: 0;
-  color: var(--lx-text-4);
-  font-size: var(--lx-font-xs);
-  transition: transform 0.2s;
+.sd-arrow {
+  flex: none;
+  width: 12px;
+  height: 12px;
   display: flex;
   align-items: center;
-}
-
-.sp-arrow.collapsed {
+  justify-content: center;
+  font-size: 10px;
+  color: var(--lx-sider-group-text);
   transform: rotate(-90deg);
+  transition: transform var(--lx-transition-fast);
 }
 
-.side-children {
-  display: flex;
-  flex-direction: column;
-  padding-left: 4px;
-  animation: lx-slideDown 0.2s ease-out;
+.sd-arrow.open {
+  transform: rotate(0deg);
 }
 
-.side-children.collapsed {
+.side-domain-body {
+  padding: 2px 0 4px;
+}
+
+/* 二级：域内分组标题（不可点击，只承担扫读） */
+.side-section + .side-section {
+  margin-top: 4px;
+}
+
+.side-section-title {
+  padding: 4px 10px 2px 35px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--lx-sider-group-text);
+  letter-spacing: 0;
+}
+
+/* 三级：页面。文字与域标签左对齐（10 + 16 + 9 = 35px） */
+.side-item {
+  padding: 6px 10px 6px 35px;
+  border-radius: var(--lx-radius-sm);
+  font-size: var(--lx-font-sm);
+}
+
+/* 折叠态：只剩域图标，居中一行一个。
+   注意 Logo 文字也必须隐藏——否则在 64px 宽的窄栏里逐字换行，
+   会出现"系统名竖排溢出、压住导航"的观感（2026-12-14 截图取证过）。 */
+.app-sider.collapsed .side-logo-text {
   display: none;
 }
 
-.side-children .side-item {
-  font-size: var(--lx-font-sm);
-  padding-left: 16px;
+.app-sider.collapsed .side-domain-head {
+  justify-content: center;
+  padding: 10px 0;
+  gap: 0;
 }
+
+/* 侧栏搜索入口：与顶栏 Ctrl K 同一个命令面板 */
+.side-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--lx-sider-border);
+  border-radius: var(--lx-radius-sm);
+  background: transparent;
+  color: var(--lx-sider-text);
+  font: inherit;
+  font-size: var(--lx-font-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--lx-transition-fast), background-color var(--lx-transition-fast);
+}
+
+.side-search:hover {
+  border-color: var(--lx-primary);
+  background: var(--lx-sider-bg-hover);
+}
+
+.side-search-icon {
+  font-size: var(--lx-font-md);
+  flex: none;
+  opacity: 0.85;
+}
+
+.side-search-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-search-kbd {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--lx-sider-border);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--lx-sider-group-text);
+}
+
+/* 折叠态只剩图标，搜索入口无处安放（图标行会与菜单图标混淆），整块隐藏 */
+.app-sider.collapsed .side-search {
+  display: none;
+}
+
+/* 旧的 .side-parent / .side-children / .sp-* 已整块删除（2026-12-14 二级重构）：
+   侧栏不再有「既是分组又是入口」的可展开枝干，一级是域、二级是分组标题、三级是页面。 */
 
 .side-footer {
   padding: 12px 14px;
@@ -1688,6 +1837,57 @@
   font-size: var(--lx-font-sm);
   color: var(--lx-text-3);
   white-space: nowrap;
+}
+
+/* 主题色面板（顶栏调色板入口）：色块只做识别记号，选中态用主色描边 */
+.header-accent-panel {
+  width: 208px;
+}
+.header-accent-panel-title {
+  margin-bottom: 8px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+.header-accent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.header-accent-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-sm);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-2);
+  font: inherit;
+  font-size: var(--lx-font-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--lx-transition-fast), background-color var(--lx-transition-fast);
+}
+.header-accent-item:hover {
+  border-color: var(--lx-primary);
+}
+.header-accent-item.active {
+  border-color: var(--lx-primary);
+  background: var(--lx-primary-bg);
+  color: var(--lx-text-1);
+  font-weight: 500;
+}
+.header-accent-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--lx-border-3);
+  flex: none;
+}
+.header-accent-tip {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--lx-text-4);
 }
 
 .header-search-kbd {

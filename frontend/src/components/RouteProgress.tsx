@@ -71,7 +71,7 @@ function RouteProgressInner() {
         style={{
           height: '100%',
           width: `${progress}%`,
-          background: 'var(--lx-primary, #2455D9)',
+          background: 'var(--lx-primary, #2e6f8e)',
           transition: 'width 0.2s ease, opacity 0.2s ease',
           opacity: visible ? 1 : 0,
           boxShadow: '0 0 6px var(--lx-primary-weak)',

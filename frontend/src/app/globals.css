@@ -9,25 +9,27 @@
    ======================================== */
 
 :root {
-  /* ---- 主色调（深蓝，沉稳商务） ---- */
-  --lx-primary: #2455D9;
-  --lx-primary-hover: #3a6ee8;
-  --lx-primary-active: #1b46b6;
-  --lx-primary-bg: rgba(36, 85, 217, 0.08);
-  --lx-primary-bg-hover: rgba(36, 85, 217, 0.12);
-  --lx-primary-light: #eef2fc;
-  --lx-primary-weak: rgba(36, 85, 217, 0.18);
+  /* ---- 主色调（深青蓝 #2E6F8E，沉稳但不刺眼） ----
+     色阶由 base 向白/黑两端插值派生，只此一份；组件一律引用 token，
+     不得再写主色 hex（除 Arco 无法读 CSS 变量的少数回退值）。 */
+  --lx-primary: #2e6f8e;
+  --lx-primary-hover: #3a7f9e;
+  --lx-primary-active: #265d77;
+  --lx-primary-bg: rgba(46, 111, 142, 0.08);
+  --lx-primary-bg-hover: rgba(46, 111, 142, 0.12);
+  --lx-primary-light: #eff5f8;
+  --lx-primary-weak: rgba(46, 111, 142, 0.18);
 
-  --lx-primary-50: #eef2fc;
-  --lx-primary-100: #dbe5fa;
-  --lx-primary-200: #b7c9f4;
-  --lx-primary-300: #93abe8;
-  --lx-primary-400: #5d84e0;
-  --lx-primary-500: #3a6ee8;
-  --lx-primary-600: #2455D9;
-  --lx-primary-700: #1c46b8;
-  --lx-primary-800: #163695;
-  --lx-primary-900: #0f2a72;
+  --lx-primary-50: #eff5f8;
+  --lx-primary-100: #dbe9ef;
+  --lx-primary-200: #b8d2de;
+  --lx-primary-300: #92b7c8;
+  --lx-primary-400: #6297ae;
+  --lx-primary-500: #447f99;
+  --lx-primary-600: #2e6f8e;
+  --lx-primary-700: #265d77;
+  --lx-primary-800: #1f4b60;
+  --lx-primary-900: #183a4a;
 
   /* ---- 语义色 ---- */
   --lx-success: #22c55e;
@@ -39,10 +41,10 @@
   --lx-warning: #f59e0b;
   --lx-warning-bg: rgba(245, 158, 11, 0.08);
   --lx-warning-light: #fffbeb;
-  /* 信息态在 Arco 体系里即品牌蓝，这里显式做成别名（而非各写一份 #2455D9），
+  /* 信息态在 Arco 体系里即品牌色，这里显式做成别名（而非各写一份 hex），
      避免两处取值日后各自漂移 —— 若要真正区分"信息"与"品牌"，改这一行即可 */
   --lx-info: var(--lx-primary);
-  --lx-info-bg: rgba(36, 85, 217, 0.08);
+  --lx-info-bg: rgba(46, 111, 142, 0.08);
 
   /* ---- 语义色「文字态」（StatusTag / 文字型状态提示专用） ----
      亮色语义色作为「图形色」用在图标/圆点上没问题，但作为 12px 文字叠在 8% 同色底上
@@ -52,16 +54,15 @@
   --lx-warning-text: #b45309;
   --lx-danger-text: #b91c1c;
   --lx-purple-text: #6d28d9;
-  --lx-info-text: #1c46b8;
+  --lx-info-text: #265d77;
   --lx-neutral-text: #475569;
   --lx-neutral-tag-bg: #f1f5f9;
 
   /* ---- 业务域色「图标/文字态」 ----
-     全站一色一义（映射见 config/navigation.tsx 的 GROUP_TONE）：
-     常用=蓝、人事=青、流程=紫、薪酬=橙、工具=靛、设置=中性。
-     与 --lx-teal / --lx-coral 这些「图形色」分开：图形色（圆点、图表段）取亮档，
-     这里取深一档，保证 18px 图标与 12px 小字叠在 8% 同色底上 ≥4.5:1。
-     侧栏分组点、快捷入口图标、命令面板图标都只用这一套，不再各自取色。 */
+     范围收敛后业务域**不再一域一色**（六域映射见 config/navigation.tsx 的 GROUP_TONE）：
+     业务域（常用/人员/考勤/排班/考核/报销）统一取品牌色，系统域取中性色，
+     警示色只留给异常/失败/待处理，不当装饰用。
+     下面三个「文字态」保留给分类标签等既有用法，新代码不要再用它表达业务域。 */
   --lx-teal-text: #0f766e;
   --lx-coral-text: #c2410c;
   --lx-indigo-text: #4338ca;
@@ -96,11 +97,11 @@
 
   /* ---- 侧边栏专属色（浅色主题） ---- */
   --lx-sider-bg: #ffffff;
-  --lx-sider-bg-hover: rgba(36, 85, 217, 0.06);
-  --lx-sider-bg-active: rgba(36, 85, 217, 0.1);
+  --lx-sider-bg-hover: rgba(46, 111, 142, 0.06);
+  --lx-sider-bg-active: rgba(46, 111, 142, 0.1);
   --lx-sider-text: #475569;
   --lx-sider-text-hover: #1e293b;
-  --lx-sider-text-active: #2455D9;
+  --lx-sider-text-active: #2e6f8e;
   --lx-sider-border: #e2e8f0;
   --lx-sider-logo-bg: var(--lx-primary);
   --lx-sider-group-text: #94a3b8;
@@ -110,7 +111,7 @@
   --lx-bg-page: #f1f3f8;
   --lx-bg-card: #ffffff;
   --lx-bg-hover: #f1f5f9;
-  --lx-bg-active: rgba(36, 85, 217, 0.06);
+  --lx-bg-active: rgba(46, 111, 142, 0.06);
   --lx-bg-secondary: #f8fafc;
   --lx-bg-tertiary: #f1f5f9;
   --lx-bg-soft: #fafbfc;
@@ -120,6 +121,13 @@
   --lx-border-1: #e2e8f0;
   --lx-border-2: #f1f5f9;
   --lx-border-3: #cbd5e1;
+
+  /* ---- 签字笔迹（工资条签收凭证）----
+     笔迹图要打印、要归档，因此**跨主题固定为白纸 + 深墨**，不随明暗反转：
+     暗色主题的 --lx-text-1 是近白色，透明底 PNG 打印到白纸上等于白笔白纸，
+     签名连同「已签」的事实一起消失。两套主题同值是刻意的，不是漏改。 */
+  --lx-signature-paper: #ffffff;
+  --lx-signature-ink: #1e293b;
 
   /* ---- 模态遮罩 ----
      命令面板曾是"毛玻璃"面板（--lx-glass-bg/border + backdrop-filter），
@@ -147,8 +155,6 @@
   --lx-login-bg: #f6f7f9;
   --lx-login-card-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
   --lx-login-card-bg: #ffffff;
-  /* 品牌侧栏：单色近黑（不偏紫），只靠留白、字号与一条主色分隔线立起来 */
-  --lx-login-aside-bg: #1a1d26;
 
   /* ---- 阴影（更精致的分层阴影） ---- */
   --lx-shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
@@ -222,8 +228,8 @@
   --lx-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
 
   /* ---- 焦点环（WCAG 2.2 SC 2.4.13 Focus Appearance：≥3:1 可见度）----
-     品牌蓝 #2455D9 的 35% 环在浅底上实测 ≥3.5:1；原实现用的是 Arco 默认蓝 #165DFF 的 10%（仅 1.15:1） */
-  --lx-focus-ring: 0 0 0 3px rgba(36, 85, 217, 0.35);
+     品牌色 #2E6F8E 的 35% 环在浅底上实测 ≥3.5:1；原实现用的是 Arco 默认蓝 #165DFF 的 10%（仅 1.15:1） */
+  --lx-focus-ring: 0 0 0 3px rgba(46, 111, 142, 0.35);
   /* 键盘焦点轮廓色。必须与 --lx-focus-ring 同处定义：`outline: 2px solid var(--lx-focus-outline)`
      在变量缺失时会「整条声明非法」→ outline-style 回落 none → 焦点轮廓彻底消失，
      而 var() 不写兜底值时不会有任何编译期报错。 */
@@ -271,17 +277,18 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 主色保持品牌蓝，微调浅阶为深色观感 */
-  --lx-primary-50: #1a2340;
-  --lx-primary-100: #24304f;
-  --lx-primary-200: #2f3f66;
-  --lx-primary-300: #3a4f7f;
-  --lx-primary-400: #4c67a8;
-  --lx-primary-500: #5d7fc4;
-  --lx-primary-600: #7d9ae0;
-  --lx-primary-700: #a3baf2;
-  --lx-primary-800: #c9d8fa;
-  --lx-primary-900: #e8eefc;
+  /* 主色保持品牌青蓝，深色下把整条色阶压暗（50 最深 → 900 最亮），
+     保证「浅档做底、亮档做字」的用法在深底上依然成立 */
+  --lx-primary-50: #14262f;
+  --lx-primary-100: #1b3441;
+  --lx-primary-200: #234453;
+  --lx-primary-300: #2d5768;
+  --lx-primary-400: #3a6d80;
+  --lx-primary-500: #4b8399;
+  --lx-primary-600: #6ba0b5;
+  --lx-primary-700: #8fb8c8;
+  --lx-primary-800: #b5d0db;
+  --lx-primary-900: #dbe8ee;
 
   /* 文字色（深底用浅字） */
   --lx-text-1: #f1f5f9;
@@ -294,7 +301,7 @@
   --lx-bg-page: #0b0f1a;
   --lx-bg-card: #151a28;
   --lx-bg-hover: #1e2436;
-  --lx-bg-active: rgba(36, 85, 217, 0.18);
+  --lx-bg-active: rgba(46, 111, 142, 0.18);
   --lx-bg-secondary: #1a2030;
   --lx-bg-tertiary: #222a3d;
   --lx-bg-soft: #111727;
@@ -304,6 +311,10 @@
   --lx-border-1: #262f45;
   --lx-border-2: #1e2640;
   --lx-border-3: #333f5c;
+
+  /* 签字笔迹：与亮色主题**同值**（白纸 + 深墨），理由见上方定义处 */
+  --lx-signature-paper: #ffffff;
+  --lx-signature-ink: #1e293b;
 
   /* 模态遮罩（命令面板已改实色面板，毛玻璃 token 一并移除） */
   --lx-mask: rgba(0, 0, 0, 0.6);
@@ -326,28 +337,26 @@
   --lx-login-card-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   /* 暗色卡片底色为实色面（原为 86% 半透明，靠背景光斑透出层次） */
   --lx-login-card-bg: #191b20;
-  /* 暗色下侧栏比页面再深一档，形成面与面的台阶 */
-  --lx-login-aside-bg: #131519;
 
   /* 语义底色统一压暗 */
-  --lx-primary-light: #18203a;
+  --lx-primary-light: #16262e;
   --lx-success-light: #10261a;
   --lx-danger-light: #2a1517;
   --lx-warning-light: #2a2110;
-  --lx-primary-bg: rgba(36, 85, 217, 0.16);
-  --lx-primary-bg-hover: rgba(36, 85, 217, 0.24);
-  --lx-primary-weak: rgba(36, 85, 217, 0.3);
+  --lx-primary-bg: rgba(46, 111, 142, 0.16);
+  --lx-primary-bg-hover: rgba(46, 111, 142, 0.24);
+  --lx-primary-weak: rgba(46, 111, 142, 0.3);
   --lx-success-bg: rgba(34, 197, 94, 0.16);
   --lx-danger-bg: rgba(239, 68, 68, 0.16);
   --lx-warning-bg: rgba(245, 158, 11, 0.16);
-  --lx-info-bg: rgba(36, 85, 217, 0.16);
+  --lx-info-bg: rgba(46, 111, 142, 0.16);
 
   /* 语义色「文字态」：深色底需反向提亮，才能在压暗的 16% 同色底上达标 */
   --lx-success-text: #4ade80;
   --lx-warning-text: #fbbf24;
   --lx-danger-text: #f87171;
   --lx-purple-text: #a78bfa;
-  --lx-info-text: #9db7f5;
+  --lx-info-text: #9cc0cf;
   --lx-neutral-text: #cbd5e1;
   --lx-neutral-tag-bg: #222a3d;
   /* 业务域色：深底反向提亮，与 --lx-*-bg 的 16% 底配合达标 */
@@ -369,7 +378,7 @@
   /* 侧边栏：暗色下切换为深色调（用户偏好浅色侧边栏；此为可调项，如需保持浅色可删除本段） */
   --lx-sider-bg: #101527;
   --lx-sider-bg-hover: rgba(255, 255, 255, 0.04);
-  --lx-sider-bg-active: rgba(36, 85, 217, 0.22);
+  --lx-sider-bg-active: rgba(46, 111, 142, 0.22);
   --lx-sider-text: #a8b3c7;
   --lx-sider-text-hover: #e2e8f0;
   --lx-sider-text-active: #7d9ae0;
@@ -390,6 +399,231 @@
   --lx-focus-ring: 0 0 0 3px rgba(125, 154, 224, 0.5);
   --lx-focus-outline: var(--lx-primary-600);
 }
+
+/* ========================================
+   主题色板（data-accent）
+   ----
+   切换主色要连带 10 档色阶与 hover/active/light 语义档，运行时算色阶在某些
+   色相上必然跑出低对比度，所以色值全部在这里静态定义、可被 a11y 闸门取证。
+   JS 只负责切 <html data-accent>，不持有任何色值（lib/theme-accent.ts 只存
+   展示用的名称与色块）。
+
+   teal（默认品牌青蓝）不在此处重复定义：它由 :root 与 [data-theme="dark"]
+   提供，切回 teal 时移除 data-accent 即可回到基线。
+   ======================================== */
+
+[data-accent="indigo"] {
+  --lx-primary: #4f46e5;
+  --lx-primary-hover: #6961e9;
+  --lx-primary-active: #352be1;
+  --lx-primary-light: #f0effb;
+  --lx-primary-bg: rgba(79, 70, 229, 0.08);
+  --lx-primary-bg-hover: rgba(79, 70, 229, 0.12);
+  --lx-primary-weak: rgba(79, 70, 229, 0.18);
+  --lx-primary-50: #f0effb;
+  --lx-primary-100: #e4e3f7;
+  --lx-primary-200: #c6c3ee;
+  --lx-primary-300: #a7a3e5;
+  --lx-primary-400: #7c76e5;
+  --lx-primary-500: #6961e9;
+  --lx-primary-600: #4f46e5;
+  --lx-primary-700: #352be1;
+  --lx-primary-800: #271dd0;
+  --lx-primary-900: #221ab6;
+  --lx-info: var(--lx-primary);
+}
+
+[data-theme="dark"][data-accent="indigo"] {
+  --lx-primary: #818cf8;
+  --lx-primary-hover: #a8affa;
+  --lx-primary-active: #5664f6;
+  --lx-primary-light: #0c1255;
+  --lx-primary-bg: rgba(129, 140, 248, 0.16);
+  --lx-primary-bg-hover: rgba(129, 140, 248, 0.24);
+  --lx-primary-weak: rgba(129, 140, 248, 0.3);
+  --lx-primary-50: #0c1255;
+  --lx-primary-100: #101974;
+  --lx-primary-200: #1623a1;
+  --lx-primary-300: #1c2dce;
+  --lx-primary-400: #2a3df3;
+  --lx-primary-500: #5664f6;
+  --lx-primary-600: #818cf8;
+  --lx-primary-700: #a8affa;
+  --lx-primary-800: #ced3fc;
+  --lx-primary-900: #ebedfe;
+  --lx-info: var(--lx-primary);
+}
+
+[data-accent="green"] {
+  --lx-primary: #15803d;
+  --lx-primary-hover: #199a4a;
+  --lx-primary-active: #116630;
+  --lx-primary-light: #cdf0da;
+  --lx-primary-bg: rgba(21, 128, 61, 0.08);
+  --lx-primary-bg-hover: rgba(21, 128, 61, 0.12);
+  --lx-primary-weak: rgba(21, 128, 61, 0.18);
+  --lx-primary-50: #cdf0da;
+  --lx-primary-100: #b5e9c9;
+  --lx-primary-200: #8adca9;
+  --lx-primary-300: #5fcf89;
+  --lx-primary-400: #2ac263;
+  --lx-primary-500: #199a4a;
+  --lx-primary-600: #15803d;
+  --lx-primary-700: #116630;
+  --lx-primary-800: #0c4b24;
+  --lx-primary-900: #083117;
+  --lx-info: var(--lx-primary);
+}
+
+[data-theme="dark"][data-accent="green"] {
+  --lx-primary: #4ade80;
+  --lx-primary-hover: #6de498;
+  --lx-primary-active: #27d466;
+  --lx-primary-light: #0c2d18;
+  --lx-primary-bg: rgba(74, 222, 128, 0.16);
+  --lx-primary-bg-hover: rgba(74, 222, 128, 0.24);
+  --lx-primary-weak: rgba(74, 222, 128, 0.3);
+  --lx-primary-50: #0c2d18;
+  --lx-primary-100: #0f391e;
+  --lx-primary-200: #15512b;
+  --lx-primary-300: #207a40;
+  --lx-primary-400: #1fad53;
+  --lx-primary-500: #27d466;
+  --lx-primary-600: #4ade80;
+  --lx-primary-700: #6de498;
+  --lx-primary-800: #8febb0;
+  --lx-primary-900: #a9efc3;
+  --lx-info: var(--lx-primary);
+}
+
+[data-accent="amber"] {
+  --lx-primary: #b45309;
+  --lx-primary-hover: #d1600a;
+  --lx-primary-active: #974608;
+  --lx-primary-light: #fbf1ea;
+  --lx-primary-bg: rgba(180, 83, 9, 0.08);
+  --lx-primary-bg-hover: rgba(180, 83, 9, 0.12);
+  --lx-primary-weak: rgba(180, 83, 9, 0.18);
+  --lx-primary-50: #fbf1ea;
+  --lx-primary-100: #f6e1d0;
+  --lx-primary-200: #edc2a1;
+  --lx-primary-300: #e4a372;
+  --lx-primary-400: #e97d2a;
+  --lx-primary-500: #d1600a;
+  --lx-primary-600: #b45309;
+  --lx-primary-700: #974608;
+  --lx-primary-800: #7a3806;
+  --lx-primary-900: #5d2b05;
+  --lx-info: var(--lx-primary);
+}
+
+[data-theme="dark"][data-accent="amber"] {
+  --lx-primary: #fbbf24;
+  --lx-primary-hover: #fccb4c;
+  --lx-primary-active: #edac04;
+  --lx-primary-light: #332605;
+  --lx-primary-bg: rgba(251, 191, 36, 0.16);
+  --lx-primary-bg-hover: rgba(251, 191, 36, 0.24);
+  --lx-primary-weak: rgba(251, 191, 36, 0.3);
+  --lx-primary-50: #332605;
+  --lx-primary-100: #413106;
+  --lx-primary-200: #553f08;
+  --lx-primary-300: #83620d;
+  --lx-primary-400: #c08b04;
+  --lx-primary-500: #edac04;
+  --lx-primary-600: #fbbf24;
+  --lx-primary-700: #fccb4c;
+  --lx-primary-800: #fcd674;
+  --lx-primary-900: #fddf92;
+  --lx-info: var(--lx-primary);
+}
+
+[data-accent="rose"] {
+  --lx-primary: #be123c;
+  --lx-primary-hover: #da1545;
+  --lx-primary-active: #a20f33;
+  --lx-primary-light: #fbeef2;
+  --lx-primary-bg: rgba(190, 18, 60, 0.08);
+  --lx-primary-bg-hover: rgba(190, 18, 60, 0.12);
+  --lx-primary-weak: rgba(190, 18, 60, 0.18);
+  --lx-primary-50: #fbeef2;
+  --lx-primary-100: #f8e1e7;
+  --lx-primary-200: #edb4c2;
+  --lx-primary-300: #e3869d;
+  --lx-primary-400: #e3436a;
+  --lx-primary-500: #da1545;
+  --lx-primary-600: #be123c;
+  --lx-primary-700: #a20f33;
+  --lx-primary-800: #860d2a;
+  --lx-primary-900: #6a0a22;
+  --lx-info: var(--lx-primary);
+}
+
+[data-theme="dark"][data-accent="rose"] {
+  --lx-primary: #fb7185;
+  --lx-primary-hover: #fc99a7;
+  --lx-primary-active: #fa445f;
+  --lx-primary-light: #4b0812;
+  --lx-primary-bg: rgba(251, 113, 133, 0.16);
+  --lx-primary-bg-hover: rgba(251, 113, 133, 0.24);
+  --lx-primary-weak: rgba(251, 113, 133, 0.3);
+  --lx-primary-50: #4b0812;
+  --lx-primary-100: #6b0c1a;
+  --lx-primary-200: #991125;
+  --lx-primary-300: #c7162f;
+  --lx-primary-400: #f81838;
+  --lx-primary-500: #fa445f;
+  --lx-primary-600: #fb7185;
+  --lx-primary-700: #fc99a7;
+  --lx-primary-800: #fdc0c9;
+  --lx-primary-900: #fedee3;
+  --lx-info: var(--lx-primary);
+}
+
+[data-accent="violet"] {
+  --lx-primary: #7c3aed;
+  --lx-primary-hover: #8f56f0;
+  --lx-primary-active: #691eea;
+  --lx-primary-light: #f3eefb;
+  --lx-primary-bg: rgba(124, 58, 237, 0.08);
+  --lx-primary-bg-hover: rgba(124, 58, 237, 0.12);
+  --lx-primary-weak: rgba(124, 58, 237, 0.18);
+  --lx-primary-50: #f3eefb;
+  --lx-primary-100: #eae2f8;
+  --lx-primary-200: #d2c1f1;
+  --lx-primary-300: #bba0e9;
+  --lx-primary-400: #9d70eb;
+  --lx-primary-500: #8f56f0;
+  --lx-primary-600: #7c3aed;
+  --lx-primary-700: #691eea;
+  --lx-primary-800: #5b14d6;
+  --lx-primary-900: #4f11ba;
+  --lx-info: var(--lx-primary);
+}
+
+[data-theme="dark"][data-accent="violet"] {
+  --lx-primary: #a78bfa;
+  --lx-primary-hover: #c5b2fc;
+  --lx-primary-active: #865ff8;
+  --lx-primary-light: #210c61;
+  --lx-primary-bg: rgba(167, 139, 250, 0.16);
+  --lx-primary-bg-hover: rgba(167, 139, 250, 0.24);
+  --lx-primary-weak: rgba(167, 139, 250, 0.3);
+  --lx-primary-50: #210c61;
+  --lx-primary-100: #2c1080;
+  --lx-primary-200: #3c15ae;
+  --lx-primary-300: #4c1bdb;
+  --lx-primary-400: #6433f6;
+  --lx-primary-500: #865ff8;
+  --lx-primary-600: #a78bfa;
+  --lx-primary-700: #c5b2fc;
+  --lx-primary-800: #e2d9fd;
+  --lx-primary-900: #f0ebfe;
+  --lx-info: var(--lx-primary);
+}
+
+
+
 
 /* ========================================
    全局重置 & 基础排版
@@ -1451,6 +1685,11 @@ html, body {
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
 }
+/* 无排班提示：放在日历下方，不替换日历本身（见 my-schedule.tsx 注释） */
+.my-schedule-empty {
+  margin-top: 12px;
+  text-align: center;
+}
 .my-schedule-weekday {
   text-align: center;
   font-size: var(--lx-font-xs);
@@ -1756,9 +1995,8 @@ html, body {
  * 登录卡片内的焦点可见性（WCAG 2.2 SC 2.4.7 Focus Visible）
  *
  * 旧实现用 `.lx-login-card *:focus/:focus-visible/:focus-within { outline:none;
- * box-shadow:none !important }` 把卡片内所有焦点样式一并抹掉，连 `.lx-form-glow`
- * 的组级光晕也被 `*:focus-within` 命中清空 —— 键盘用户 Tab 进登录表单时看不到
- * 任何焦点位置提示，属于可访问性缺陷，已废弃。
+ * box-shadow:none !important }` 把卡片内所有焦点样式一并抹掉 —— 键盘用户 Tab 进
+ * 登录表单时看不到任何焦点位置提示，属于可访问性缺陷，已废弃。
  *
  * 现约定：
  *  1. 输入控件沿用全站统一焦点环（`--lx-focus-ring`，与 InputTag / Mentions /
@@ -1784,110 +2022,7 @@ html, body {
   box-shadow: var(--lx-shadow-md);
 }
 
-/* ---- 品牌侧栏（lg 以上）：单色深面，靠留白与字号立起来 ---- */
-.lx-login-aside {
-  position: relative;
-  flex: 0 0 44%;
-  max-width: 560px;
-  align-self: stretch;
-  overflow: hidden;
-  background: var(--lx-login-aside-bg);
-  color: #fff;
-  border-radius: 0 28px 28px 0;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.lx-login-aside-inner {
-  position: relative;
-  z-index: 1;
-  padding: 0 56px;
-  max-width: 520px;
-}
-.lx-login-slogan {
-  margin: 0;
-  font-size: var(--lx-font-4xl); /* 40→4xl(32)：登录页减装饰（m-008），标题收敛到字号体系最大档 */
-  line-height: 1.22;
-  font-weight: 500;
-  /* 中文不加负字距：32px 下 -0.02em 会让「薪酬」这类相邻字轻微粘连 */
-  letter-spacing: 0;
-  color: #ffffff;
-}
-.lx-login-slogan-sub {
-  margin: 16px 0 0;
-  max-width: 360px;
-  font-size: var(--lx-font-sm); /* 13.5→sm(13)，归 token */
-  line-height: 1.7;
-  color: rgba(255, 255, 255, 0.62);
-}
-
-/* 能力点：三色图标方块依次入场（--i 由行内注入，控制延迟） */
-.lx-login-highlights {
-  list-style: none;
-  margin: 36px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.lx-login-highlight {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  animation: lx-login-rise 0.5s var(--lx-ease-standard) both;
-  animation-delay: calc(var(--i, 0) * 90ms + 120ms);
-}
-@keyframes lx-login-rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.lx-login-highlight-ic {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  border-radius: var(--lx-radius-md);
-  font-size: var(--lx-font-xl); /* 17→xl(20)，归 token */
-  /* 图标不带自己的色相：深面上统一白 8% 底 + 白 78% 线，三条能力点靠文字区分 */
-  color: rgba(255, 255, 255, 0.78);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-.lx-login-highlight-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.lx-login-highlight-text strong {
-  font-size: var(--lx-font-sm); /* 13.5→sm(13)，归 token */
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.95);
-}
-.lx-login-highlight-text em {
-  font-size: 12px;
-  font-style: normal;
-  color: rgba(255, 255, 255, 0.55);
-}
-.lx-login-aside-foot {
-  position: absolute;
-  left: 56px;
-  bottom: 32px;
-  z-index: 1;
-  font-size: var(--lx-font-xs); /* 11.5→xs(12)，归 token */
-  letter-spacing: 0;
-  color: rgba(255, 255, 255, 0.38);
-}
-
-/* ---- 右侧登录区 ---- */
+/* ---- 登录区（单栏居中） ---- */
 .lx-login-main {
   position: relative;
   flex: 1 1 auto;
@@ -1930,30 +2065,6 @@ html, body {
   }
   80% {
     transform: translateX(2px);
-  }
-}
-
-/* 窄屏：隐藏品牌侧栏，登录卡片居中（退化为单栏） */
-@media (max-width: 1023px) {
-  .lx-login-aside {
-    display: none;
-  }
-}
-/* 极高屏（横屏平板等）：侧栏留白收敛，避免内容被拉得太散 */
-@media (min-width: 1024px) and (max-height: 720px) {
-  .lx-login-aside-inner {
-    padding: 0 44px;
-  }
-  .lx-login-slogan {
-    font-size: 32px;
-  }
-  .lx-login-highlights {
-    margin-top: 24px;
-    gap: 10px;
-  }
-  .lx-login-aside-foot {
-    left: 44px;
-    bottom: 20px;
   }
 }
 
@@ -2002,6 +2113,104 @@ html, body {
   text-align: center;
   padding: 48px 0;
   color: var(--lx-text-3);
+}
+/* 控件行：数字带单位、时长拆两段、开关带状态文案 */
+.lx-settings-number,
+.lx-settings-duration {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+}
+.lx-settings-number .arco-input-number {
+  width: 100%;
+}
+.lx-settings-unit {
+  flex: none;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  white-space: nowrap;
+}
+.lx-settings-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lx-settings-switch-text {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+/* 主题色下拉：色块 + 名称，色块只做识别记号，不铺满整行 */
+.lx-accent-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lx-accent-option-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--lx-border-3);
+  flex: none;
+}
+.lx-settings-legacy-tip {
+  margin: 0 0 8px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  line-height: var(--lx-leading-relaxed);
+}
+/* 遗留项：只读四列（名称 / 键 / 值 / 被谁取代），不占控件位 */
+.lx-settings-legacy-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.lx-settings-legacy-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--lx-border-2);
+  font-size: var(--lx-font-xs);
+}
+.lx-settings-legacy-row:last-child {
+  border-bottom: none;
+}
+.lx-settings-legacy-label {
+  color: var(--lx-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lx-settings-legacy-key {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--lx-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lx-settings-legacy-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--lx-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lx-settings-legacy-replaced {
+  color: var(--lx-text-4);
+  text-align: right;
+}
+@media (max-width: 680px) {
+  .lx-settings-legacy-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .lx-settings-legacy-replaced {
+    text-align: left;
+  }
 }
 @media (max-width: 680px) {
   .lx-settings-grid-item {
@@ -2236,30 +2445,8 @@ html, body {
    现代企业后台 · 统一品牌蓝 · 克制层级
    ======================================== */
 
-/* 入场动效：轻幅上浮淡入。错帧由 StatCard 的 --i 序号驱动（原注释声称
-   用内联 animation-delay，实际从未实现——四卡同帧齐动，正是 AI 生成观感之一） */
-@keyframes dsh-rise {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.dsh-hero,
-.dsh-stat,
-.dsh-panel {
-  animation: dsh-rise 0.4s var(--lx-ease-standard) both;
-}
-/* KPI 卡按序错帧入场（--i 由 StatCard.stagger 注入），打破同帧齐动 */
-.dsh-stat {
-  animation-delay: calc(var(--i, 0) * 60ms);
-}
-.dsh-quick-item {
-  animation: dsh-rise 0.34s var(--lx-ease-standard) both;
-}
+/* 工作台不做入场动画：opacity:0 + translateY 的首帧会被截到"卡片半透明/错位"，
+   看起来就像样式没加载完；而淡入对"读数字"这件事没有任何帮助。 */
 
 /* 欢迎横幅 */
 .dsh-hero {
@@ -2507,7 +2694,126 @@ html, body {
   gap: 8px;
 }
 
-/* KPI 指标卡（无边框，纯柔光悬浮，撑满 Grid Col） */
+/* 签字确认（点击确认 / 手写签名）：凭证区，与明细用分隔线断开 */
+.lx-signature-block {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--lx-border-2);
+}
+.lx-signature-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.lx-signature-title {
+  font-size: var(--lx-font-md);
+  font-weight: 500;
+  color: var(--lx-text-1);
+}
+.lx-signature-status {
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-2);
+}
+.lx-signature-time {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.lx-signature-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+/* 笔迹取卡片底色：签名图是浅底 PNG，暗色主题下不垫白块会看不清边缘 */
+.lx-signature-image {
+  display: block;
+  margin-top: 10px;
+  max-width: 280px;
+  max-height: 84px;
+  object-fit: contain;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-sm);
+}
+.lx-signature-note {
+  margin: 10px 0 0;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  line-height: var(--lx-leading-relaxed);
+}
+.lx-signature-tip {
+  margin: 0 0 10px;
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-2);
+}
+/* 画布容器：外层定高 + 内层画布满分宽，保证高分屏按 clientWidth 算 DPR */
+.lx-signature-pad {
+  position: relative;
+  border: 1px dashed var(--lx-border-3);
+  border-radius: var(--lx-radius-md);
+  background: var(--lx-bg-card);
+  overflow: hidden;
+}
+.lx-signature-canvas {
+  display: block;
+  width: 100%;
+  /* 手指在画布上拖动是画线，不能滚动页面；否则触屏用户一笔都画不出来 */
+  touch-action: none;
+  cursor: crosshair;
+}
+.lx-signature-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--lx-text-4);
+  font-size: var(--lx-font-sm);
+  pointer-events: none;
+}
+.lx-signature-unsupported {
+  margin: 10px 0 0;
+  font-size: var(--lx-font-sm);
+  color: var(--lx-warning-text);
+}
+.lx-signature-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* KPI 卡片行：auto-fit 栅格按可用宽度自动折行（4 列 → 2 列 → 1 列），
+   不用 Arco Grid 的断点列宽——断点之间（如 1080 宽窗口）四列会被挤到 200px 以内，
+   卡片顶部的说明小字先溢出、再压到数字上，看起来就是"样式乱了"。 */
+.dsh-kpi-grid {
+  display: grid;
+  /* 172px 是「四张卡 + 三处间隙」在 1080 宽窗口（侧栏 224 展开）下刚好放得下的门槛：
+     门槛设 196 会在该宽度掉成 3+1 两行，最后一张卡独占一行、右侧一大片空白。 */
+  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
+  gap: 16px;
+}
+/* 页面头部右侧的筛选区（部门下拉 + 刷新） */
+.dsh-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 面板头的口径元信息（部门 / 区间 / 占比），安静的一行小字 */
+.dsh-panel-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+/* 图表容器：ECharts 需要明确的像素高度才能测量布局 */
+.trend-canvas {
+  width: 100%;
+  min-width: 0;
+}
+
+/* KPI 指标卡（无边框，纯柔光悬浮，撑满栅格单元） */
 .dsh-stat {
   display: block;
   width: 100%;
@@ -2539,6 +2845,12 @@ html, body {
 .dsh-stat-hint {
   font-size: 12px;
   color: var(--lx-text-3);
+  /* 说明文字是可变长（"今日暂无打卡记录""研发部累计"）：必须单行截断，
+     否则窄卡片下会换行撑高、把数字往下顶 */
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dsh-stat-value {
   font-size: var(--lx-font-2xl);
@@ -3000,80 +3312,9 @@ html, body {
   background: var(--lx-border-2);
 }
 
-/* ---- 出勤趋势：零依赖堆叠柱（出勤/迟到/请假/缺勤） ---- */
-.trend-legend {
-  display: flex;
-  gap: 14px;
-  margin-bottom: 10px;
-  font-size: var(--lx-font-xs);
-  color: var(--lx-text-3);
-}
-.trend-legend i {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  margin-right: 5px;
-}
-.trend-chart {
-  position: relative;
-  padding-bottom: 2px;
-}
-/* 水平网格线：3 条均匀分布，只做视觉参照不承载语义 */
-.trend-grid {
-  position: absolute;
-  inset: 0 0 20px 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  pointer-events: none;
-}
-.trend-grid span {
-  border-top: 1px dashed var(--lx-border-2);
-}
-/* 主图表位（工作台首屏）：柱距随天数自适应，容器高度比旧「7 日小图」高一档 */
-.trend-bars {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  height: 176px;
-}
-.trend-col {
-  flex: 1;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-width: 0;
-}
-.trend-stack {
-  width: 62%;
-  max-width: 24px;
-  min-width: 8px;
-  margin-top: auto;
-  display: flex;
-  flex-direction: column-reverse; /* 出勤段贴底，向上堆叠 */
-  border-radius: 3px 3px 0 0;
-  overflow: hidden;
-  transition: filter var(--lx-transition-base);
-}
-.trend-col:hover .trend-stack {
-  filter: brightness(1.12);
-}
-.trend-stack i {
-  display: block;
-  width: 100%;
-}
-/* 30 根柱只标关键刻度，其余留白；标签 mono + tabular 读起来像报表 */
-.trend-date {
-  margin-top: 4px;
-  font-size: var(--lx-font-xs);
-  color: var(--lx-text-4);
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+/* 出勤趋势已改为 ECharts（ADR-0036）：图例/坐标轴/提示框都由 ECharts 渲染，
+   旧的 .trend-legend / .trend-grid / .trend-bars / .trend-stack 等零依赖堆叠柱样式
+   已整段移除——留着它们只会让下一个人以为还有第二套图表实现。 */
 
 /* ========================================
    打卡页（attendance/punch）
@@ -3214,6 +3455,9 @@ html, body {
 .cal-sched {
   transition: box-shadow var(--lx-transition-fast);
 }
+/* 相邻格子的班次块必须留缝：块是 w-full/h-full，格子又是 padding:0，
+   连排时「标准班|标准班|标准班」会融成一条长色条，看不出是一天一格。
+   1px 内边距由 .cal-cell 提供，块本身不再改宽度（改宽度会溢出格子）。 */
 .cal-sched:hover {
   box-shadow: 0 0 0 2px var(--lx-primary-weak);
 }
@@ -3225,7 +3469,8 @@ html, body {
   width: 100%;
   min-height: 34px;
   height: 100%;
-  padding: 0;
+  /* 1px 让连续班次块之间留出缝（见 .cal-sched 注释） */
+  padding: 1px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -3244,6 +3489,156 @@ html, body {
 .arco-table-th.cal-weekend-head,
 .arco-table-th.cal-weekend-head:hover {
   background: var(--lx-warning-light);
+}
+
+/* ---- 排班工具栏：期间 / 数据工具 / 筛选 / 主操作 四组 ----
+   与下方日历同为白卡外壳（pro-toolbar 的灰底会让这排控件看起来像挂在
+   别的容器上）；主操作 margin-left:auto 推到最右形成视觉锚点。 */
+.cal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+}
+.cal-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 分隔线：让四组控件在视觉上各归各位，不再是一排等权重按钮 */
+.cal-toolbar-sep {
+  width: 1px;
+  height: 20px;
+  flex-shrink: 0;
+  background: var(--lx-border-2);
+}
+.cal-toolbar-end {
+  margin-left: auto;
+}
+.cal-toolbar-label {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  white-space: nowrap;
+}
+/* 模式提示 + 图例条：弱化为辅助信息层 */
+.cal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 7px 14px;
+  background: var(--lx-bg-page);
+  border-radius: var(--lx-radius-md);
+}
+
+/* ---- 排班弹窗 ---- */
+/* 影响范围横幅：批量写操作的语义色提示，替代原来的灰色说明墙 */
+.cal-modal-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--lx-radius-md);
+  background: var(--lx-warning-light);
+  font-size: var(--lx-font-sm);
+  line-height: 1.6;
+  color: var(--lx-text-1);
+}
+.cal-modal-banner svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--lx-warning);
+}
+/* 单人排班上下文：姓名 + 日期，替代原来的两个禁用输入框 */
+.cal-modal-context {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 2px 1px;
+}
+.cal-modal-context-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--lx-text-1);
+}
+.cal-modal-context-date {
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+/* 班次字段标签 */
+.cal-shift-label {
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-2);
+}
+/* 班次卡片网格：颜色 / 名称 / 时段直接可见，替代「看不见语义的下拉」。
+   超过若干班次时纵向滚动，不把弹窗撑高。 */
+.cal-shift-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 216px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.cal-shift-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--lx-border-2);
+  border-radius: var(--lx-radius-md);
+  background: var(--lx-bg-card);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color var(--lx-transition-fast),
+    box-shadow var(--lx-transition-fast),
+    background var(--lx-transition-fast);
+}
+.cal-shift-chip:hover {
+  border-color: var(--lx-primary);
+}
+/* 选中态：主色描边 + 淡染底（box-shadow 内描边不加 1px 宽度抖动） */
+.cal-shift-chip--active {
+  border-color: var(--lx-primary);
+  background: var(--lx-primary-weak);
+  box-shadow: inset 0 0 0 1px var(--lx-primary);
+}
+.cal-shift-dot {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  border-radius: var(--lx-radius-2xs);
+  border: 1px solid var(--lx-border-2);
+}
+.cal-shift-name {
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
+  color: var(--lx-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cal-shift-time {
+  margin-left: auto;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 危险操作行：分隔线 + 左下角，右下角留给 取消/保存 主流程 */
+.cal-modal-danger {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 12px;
+  border-top: 1px solid var(--lx-border-2);
 }
 
 /* ========================================
@@ -3281,47 +3676,12 @@ html, body {
 .lx-loader-dots > span:nth-child(3) { animation-delay: 0.32s; opacity: 0.6; }
 .lx-loader-dots > span:nth-child(4) { animation-delay: 0.48s; opacity: 0.4; }
 
-/* 表单组 :focus-within 光晕（来源：uiverse Galahad/proud-fox-45，强度按反馈调升）
-   用法：包一层 <div class="lx-form-glow">…inputs…</div>，容器内任一控件聚焦时整组亮起。
-   外圈 4px 浅蓝光晕（--lx-primary-bg）+ 柔和品牌投影（--lx-primary-weak）+ 边框转品牌弱蓝。
-   兼容：:focus-within 为 CSS Selectors L4，Chrome 60+/Safari 10.1+/FF 52+ 均支持，
-   更老浏览器仅退化为"无组级高亮"，控件级描边由下方 scoped 规则兜底，不破版。 */
-.lx-form-glow {
-  transition:
-    box-shadow var(--lx-transition-base) var(--lx-ease-standard),
-    border-color var(--lx-transition-base) var(--lx-ease-standard);
-}
-.lx-form-glow:focus-within {
-  border-color: var(--lx-primary-weak);
-  box-shadow:
-    0 0 0 4px var(--lx-primary-bg),
-    0 8px 24px var(--lx-primary-weak);
-}
-
-/* 注：此前这里还有一个 `.lx-input-glow:focus { outline:none; … }` 供原生
-   <input> 使用。全仓 0 处挂载（表单已统一走 Arco Input + 下方 scoped 规则），
-   且它自身带 `outline:none`，与「焦点必须可见」的规约相悖，已删除。 */
-
 /* ========================================
-   表单聚焦组反馈（scoped 于 .lx-form-glow，无全局副作用）
-   挂载点：登录页 Form（见 login/page.tsx 的 className="lx-form-glow"）。
-   ModalForm 已去除该类——应用内部表单不应在聚焦时整组亮起。
-   选择器纪律：一律以 .lx-form-glow 为前缀，禁止写全局 .arco-input:focus 这类无范围规则。
-   Arco Input 实际 DOM：外层 <div class="arco-input-inner-wrapper">（含 focus 态边框），
-   内层 <input class="arco-input"> 无边框 —— 故描边/ring 落在 wrapper 上（Input.Password 同构）。
-   与容器 .lx-form-glow:focus-within 的外圈光晕形成「组亮起 + 控件描边」两层反馈。
+   表单聚焦反馈
+   只保留「控件自身描边」这一层：登录卡片内由 `.lx-login-card` 的 scoped 规则
+   提供焦点环（见上方登录卡片节），不再对整组表单做 :focus-within 光晕——
+   那会在聚焦时给整张卡片盖一层浅蓝色块，属于装饰性噪音。
    ======================================== */
-.lx-form-glow .arco-input-inner-wrapper:focus-within,
-.lx-form-glow .arco-select-view:focus-within,
-.lx-form-glow .arco-picker:focus-within {
-  border-color: var(--lx-primary);
-  box-shadow: 0 0 0 3px var(--lx-primary-bg);
-}
-/* TextArea 边框在自身元素上（无 wrapper），同样 scoped 处理 */
-.lx-form-glow .arco-textarea:focus {
-  border-color: var(--lx-primary);
-  box-shadow: 0 0 0 3px var(--lx-primary-bg);
-}
 
 /* 素材态（本轮不接入，覆盖 Arco Switch 样式风险大于收益），按需挂类：
    文字反馈开关（.lx-switch-glow）、填充上升卡（.lx-rise-card）——
@@ -3839,7 +4199,7 @@ html, body {
   line-height: 1.2;
 }
 
-/* 暗色下品牌色仍是浅色主题的深蓝 #2455D9，在深底上做小字（徽标、合计金额）
+/* 暗色下品牌色仍是浅色主题的深青蓝 #2E6F8E，在深底上做小字（徽标、合计金额）
    对比度不足（<3:1）。这里只用暗色品牌梯度里的浅档提亮，不动全局 --lx-primary，
    避免波及其他组件的按钮/描边。 */
 [data-theme='dark'] .lx-salary-total-value,
@@ -3848,7 +4208,7 @@ body.arco-theme-dark .lx-salary-total-value {
 }
 [data-theme='dark'] .lx-salary-badge--income,
 body.arco-theme-dark .lx-salary-badge--income {
-  background: rgba(93, 127, 196, 0.18);
+  background: rgba(107, 160, 181, 0.18);
   color: var(--lx-primary-600);
 }
 

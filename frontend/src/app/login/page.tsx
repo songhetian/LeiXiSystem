@@ -4,19 +4,16 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { Form, Input, Button, Typography, Message, Alert, Checkbox } from '@arco-design/web-react';
-import { IconCheckCircle, IconClockCircle, IconSafe } from '@arco-design/web-react/icon';
 import { authApi } from '@/services/auth';
 import { useAuthStore } from '@/store/auth';
 import { useSystemInfo } from '@/hooks/use-system-info';
 
-/** 「记住账号」只在本地存用户名，绝不落密码 */
+/**
+ * 「记住我」：勾选后由服务端签发 30 天续期 token（HttpOnly Cookie），
+ * access token 过期时静默续期。**密码绝不落本地**，localStorage 只存用户名，
+ * 用于下次登录时回填。
+ */
 const REMEMBER_KEY = 'lx-remember-username';
-
-const HIGHLIGHTS = [
-  { icon: <IconClockCircle />, title: '考勤自动核算', desc: '打卡 · 排班 · 加班调休一体化' },
-  { icon: <IconSafe />, title: '薪酬精准发放', desc: '金额按分定点运算，明细可追溯' },
-  { icon: <IconCheckCircle />, title: '流程在线审批', desc: '请假 · 报销 · 用印全程留痕' },
-];
 
 export default function LoginPage() {
   const router = useRouter();
@@ -29,6 +26,18 @@ export default function LoginPage() {
   const [errorMsg, setErrorMsg] = useState('');
   // 每次失败自增，用于重放抖动动画（同一错误连续出现时也能再抖一次）
   const [errorSeq, setErrorSeq] = useState(0);
+  // 会话被中断的原因（被其他设备顶下线 / 登录过期），由请求层与 socket 通过
+  // `?reason=` 带过来：整页跳转会连 Toast 一起冲掉，不给横幅用户就什么都看不到
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get('reason');
+    if (reason === 'kicked') {
+      setNotice('您的账号已在其他设备登录，当前设备已被强制退出，请重新登录。');
+    } else if (reason === 'expired') {
+      setNotice('登录状态已过期，请重新登录。');
+    }
+  }, []);
 
   // 回填上次记住的账号（仅用户名）
   useEffect(() => {
@@ -50,7 +59,7 @@ export default function LoginPage() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await authApi.login({ username: username.trim(), password });
+      const res = await authApi.login({ username: username.trim(), password, remember });
       if (res.code === 0 && res.data?.user) {
         // 勾选才记住账号；取消勾选要清掉旧值，否则会一直回填
         try {
@@ -76,35 +85,7 @@ export default function LoginPage() {
 
   return (
     <div className="lx-login-page flex items-center justify-center relative">
-      {/* 深色品牌侧栏（lg 以上显示）：单色深面 + 三条能力点，不做光斑/网格装饰 */}
-      <aside className="lx-login-aside hidden lg:flex" aria-hidden="true">
-        <div className="lx-login-aside-inner">
-          <h2 className="lx-login-slogan">
-            让考勤与薪酬
-            <br />
-            一次算清
-          </h2>
-          <p className="lx-login-slogan-sub">
-            从打卡到发薪，全流程在线协同，数据一处录入、处处一致。
-          </p>
-
-          <ul className="lx-login-highlights">
-            {HIGHLIGHTS.map((h, i) => (
-              <li key={h.title} className="lx-login-highlight" style={{ ['--i' as any]: i }}>
-                <span className="lx-login-highlight-ic">{h.icon}</span>
-                <span className="lx-login-highlight-text">
-                  <strong>{h.title}</strong>
-                  <em>{h.desc}</em>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="lx-login-aside-foot">数据本地部署 · 权限按角色隔离</div>
-      </aside>
-
-      {/* 右侧登录区 */}
+      {/* 单栏居中登录：只保留中间的登录卡片 */}
       <div className="lx-login-main flex flex-col items-center justify-center">
         <div className="lx-login-card relative z-10 w-full max-w-[400px] mx-4 px-6 sm:px-8 py-9 rounded-xl bg-surface">
           <div className="flex flex-col items-center mb-7">
@@ -136,8 +117,21 @@ export default function LoginPage() {
             <div className="text-sm text-text-3 text-center mt-1.5">考勤 · 算薪 · 员工管理</div>
           </div>
 
-          {/* lx-form-glow（Galaxy Round 3）：表单内任一输入聚焦时容器亮起，控件级描边见 globals.css scoped 规则 */}
-          <Form layout="vertical" className="lx-form-glow" onSubmit={handleSubmit}>
+          {/* 会话中断原因横幅：被顶下线/过期都必须在登录页说清楚，不能只把人扔回来 */}
+          {notice && (
+            <Alert
+              type="warning"
+              content={notice}
+              showIcon
+              closable
+              onClose={() => setNotice('')}
+              style={{ margin: '0 0 16px' }}
+            />
+          )}
+
+          {/* 焦点反馈只保留控件自身描边（见 globals.css 的 .lx-login-card scoped 规则）：
+              整组光晕会让聚焦时多出一层覆盖整张卡片的浅蓝色块 */}
+          <Form layout="vertical" onSubmit={handleSubmit}>
             <Form.Item label="用户名">
               <Input
                 size="large"
@@ -161,7 +155,7 @@ export default function LoginPage() {
 
             <div className="lx-login-options">
               <Checkbox checked={remember} onChange={setRemember}>
-                记住账号
+                记住我（30 天内免登录）
               </Checkbox>
             </div>
 
