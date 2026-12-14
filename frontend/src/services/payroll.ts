@@ -176,4 +176,109 @@ export const payrollApi = {
   adjustPayrollRun(id: number, params: AdjustPayrollRunParams): Promise<DetailResult<any>> {
     return request.post(`/payroll/runs/${id}/adjust`, params);
   },
+
+  // ===== 参保管理（社保公积金） =====
+
+  getInsurancePlans(): Promise<ListResult<SocialInsurancePlan>> {
+    return request.get('/payroll/social-insurance/plans');
+  },
+
+  createInsurancePlan(params: CreateInsurancePlanParams): Promise<DetailResult<SocialInsurancePlan>> {
+    return request.post('/payroll/social-insurance/plans', params);
+  },
+
+  updateInsurancePlan(id: number, params: Partial<CreateInsurancePlanParams> & { status?: string }): Promise<DetailResult<SocialInsurancePlan>> {
+    return request.put(`/payroll/social-insurance/plans/${id}`, params);
+  },
+
+  previewInsuranceAmounts(planId: number, baseAmount: number): Promise<DetailResult<InsurancePreview>> {
+    return request.post('/payroll/social-insurance/preview', { planId, baseAmount });
+  },
+
+  getInsuranceEnrollments(params: { month?: string; status?: string } = {}): Promise<ListResult<SocialInsuranceEnrollment>> {
+    return request.get('/payroll/social-insurance/enrollments', { params });
+  },
+
+  createInsuranceEnrollment(params: SaveEnrollmentParams): Promise<DetailResult<SocialInsuranceEnrollment>> {
+    return request.post('/payroll/social-insurance/enrollments', params);
+  },
+
+  updateInsuranceEnrollment(id: number, params: UpdateEnrollmentParams): Promise<DetailResult<SocialInsuranceEnrollment>> {
+    return request.put(`/payroll/social-insurance/enrollments/${id}`, params);
+  },
+};
+
+// ===== 参保管理（社保公积金）：方案 + 员工参保登记 =====
+
+/** 各险种比例/金额（百分比或元，按上下文）：{ pension:{company,personal}, ... } */
+export type InsuranceAmounts = Record<string, { company?: number; personal?: number }>;
+
+export interface SocialInsurancePlan {
+  id: number;
+  code: string;
+  name: string;
+  city: string;
+  rates: InsuranceAmounts;
+  baseMin: string | number;
+  baseMax: string | number;
+  status: 'active' | 'disabled';
+  description?: string | null;
+}
+
+export interface SocialInsuranceEnrollment {
+  id: number;
+  employeeId: number;
+  planId: number;
+  baseAmount: string | number;
+  startMonth: string;
+  month: string | null;
+  paymentMethod: 'self' | 'agency';
+  status: 'pending' | 'insured' | 'stopping' | 'stopped';
+  amounts?: (InsuranceAmounts & { personalTotal?: number }) | null;
+  remark?: string | null;
+  employee?: { id: number; employeeNo: string; name: string; department?: { id: number; name: string } | null };
+  plan?: { id: number; code: string; name: string; city: string };
+}
+
+export interface InsurancePreview {
+  amounts: InsuranceAmounts;
+  personalTotal: number;
+  effectiveBase: number;
+}
+
+export interface CreateInsurancePlanParams {
+  code: string;
+  name: string;
+  city: string;
+  rates: InsuranceAmounts;
+  baseMin: number;
+  baseMax: number;
+  description?: string;
+}
+
+export interface SaveEnrollmentParams {
+  employeeId: number;
+  planId: number;
+  baseAmount: number;
+  startMonth: string;
+  month?: string;
+  paymentMethod?: 'self' | 'agency';
+  status?: SocialInsuranceEnrollment['status'];
+  remark?: string;
+}
+
+export interface UpdateEnrollmentParams {
+  baseAmount?: number;
+  status?: SocialInsuranceEnrollment['status'];
+  paymentMethod?: 'self' | 'agency';
+  remark?: string;
+}
+
+export const INSURANCE_ITEM_LABELS: Record<string, string> = {
+  pension: '养老保险',
+  medical: '医疗保险',
+  unemployment: '失业保险',
+  injury: '工伤保险',
+  maternity: '生育保险',
+  housing_fund: '住房公积金',
 };

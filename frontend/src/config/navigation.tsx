@@ -109,6 +109,7 @@ export const NAV_DOMAINS: NavDomain[] = [
         title: '薪酬与绩效',
         items: [
           { key: 'payroll-runs', label: '算薪批次', path: '/payroll/runs', permission: 'payroll:view', keywords: '算薪 payroll' },
+          { key: 'payroll-social-insurance', label: '参保管理', path: '/payroll/social-insurance', permission: 'payroll:view', keywords: '社保 五险 公积金 参保 insurance' },
           { key: 'payroll-payslips', label: '工资条管理', path: '/payroll/payslips', permission: 'payroll:view', keywords: '工资条 台账 payslip' },
           { key: 'my-payslips', label: '我的工资条', path: '/payroll/my-payslips', permission: 'payroll:view', keywords: '工资条 payslip' },
           { key: 'performance-cycles', label: '绩效管理', path: '/performance/cycles', permission: 'performance:view', keywords: '绩效 performance 周期 评分' },

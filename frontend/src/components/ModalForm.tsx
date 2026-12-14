@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState, useEffect } from 'react';
-import { Modal, Form, Input, Select, DatePicker, Message } from '@arco-design/web-react';
+import { Modal, Form, Input, InputNumber, Select, DatePicker, Message } from '@arco-design/web-react';
 import EmployeeSelect from '@/components/EmployeeSelect';
 
 const FormItem = Form.Item;
@@ -36,7 +36,7 @@ const DEFAULT_COLOR_PRESETS = [
 export interface FormFieldConfig {
   key: string;
   label: string;
-  type: 'input' | 'select' | 'date' | 'month' | 'range' | 'textarea' | 'colorPicker' | 'tags' | 'employee' | 'monthDays';
+  type: 'input' | 'inputNumber' | 'select' | 'date' | 'month' | 'range' | 'textarea' | 'colorPicker' | 'tags' | 'employee' | 'monthDays';
   placeholder?: string;
   options?: FormFieldOption[];
   required?: boolean;
@@ -61,6 +61,8 @@ export interface ModalFormProps {
   columns?: number;
   /** 字段变更回调：供父组件根据取值联动展示/隐藏字段 */
   onValuesChange?: (key: string, value: any, values: Record<string, any>) => void;
+  /** 表单底部的附加内容（如实时计算的金额预演），常驻展示不参与校验 */
+  extra?: React.ReactNode;
 }
 
 export default function ModalForm({
@@ -76,6 +78,7 @@ export default function ModalForm({
   width = 600,
   columns = 1,
   onValuesChange,
+  extra,
 }: ModalFormProps) {
   // 未传 initialValues 时使用稳定哨兵，避免每次渲染生成新引用
   const initial = initialValues ?? EMPTY_INITIAL;
@@ -325,6 +328,17 @@ export default function ModalForm({
           </div>
         );
       }
+      case 'inputNumber':
+        return (
+          <InputNumber
+            id={field.key}
+            placeholder={field.placeholder || '请输入'}
+            value={value}
+            disabled={field.disabled}
+            min={0}
+            onChange={(val) => handleChange(field.key, val ?? undefined)}
+          />
+        );
       case 'input':
       default:
         return (
@@ -377,6 +391,7 @@ export default function ModalForm({
             );
           })}
         </div>
+        {extra}
       </Form>
     </Modal>
   );

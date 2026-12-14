@@ -209,7 +209,7 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
     await user.click(screen.getByRole('button', { name: '人员' }));
     const section = screen.getByText('薪酬与绩效').closest('.side-section')!;
     const labels = Array.from(section.querySelectorAll('.side-item')).map((el) => el.textContent);
-    expect(labels).toEqual(['算薪批次', '工资条管理', '我的工资条', '绩效管理']);
+    expect(labels).toEqual(['算薪批次', '参保管理', '工资条管理', '我的工资条', '绩效管理']);
   });
 
   it('点击页面触发 onMenuClick（叶子 key 不变，页签/KeepAlive 上游逻辑不受影响）', async () => {
