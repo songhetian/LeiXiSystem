@@ -36,6 +36,22 @@ jest.mock('@/services/employee', () => ({
     create: jest.fn(),
     update: jest.fn(),
     resign: jest.fn(),
+    // 改薪预览：默认返回「未变化」，避免编辑用例意外触发确认框
+    salaryPreview: jest.fn().mockResolvedValue({
+      code: 0,
+      data: {
+        effectiveMonth: '2027-01',
+        baseBefore: 36000,
+        baseAfter: 36000,
+        baseDelta: 0,
+        currentItems: [],
+        projectedItems: [],
+        currentTotal: 36000,
+        projectedTotal: 36000,
+        delta: 0,
+        changed: false,
+      },
+    }),
   },
   employeeTagApi: {
     list: jest.fn(),

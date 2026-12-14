@@ -193,6 +193,7 @@ export default function ExpenseApprovalPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 180,
       render: (_v: any, record: Reimbursement) => (

@@ -8,9 +8,9 @@ import {
   disconnectSocket,
   getSocket,
   SocketNotificationPayload,
-  SocketKickedOutPayload,
 } from '@/lib/socket';
 import { useAuthStore } from '@/store/auth';
+import { markSessionKicked } from '@/lib/request';
 
 /**
  * 初始化并维护 Socket.IO 连接。
@@ -23,8 +23,8 @@ import { useAuthStore } from '@/store/auth';
  * - 仅在浏览器端、用户已登录时建连；
  * - 监听 `notification` 事件，收到时弹出 Arco Message 并派发 `socket-notification`
  *   自定义事件，供头部角标等组件刷新未读数；
- * - 监听 `kicked_out` 事件，收到时提示用户已被迫下线，主动断开 socket（不触发
- *   自动重连），清除认证状态并跳转登录页；
+ * - 监听 `kicked_out` 事件，收到时静默后续 401、主动断开 socket（不触发自动重连）、
+ *   清除认证状态，并带 `?reason=kicked` 跳登录页由登录页横幅说明原因；
  * - socket 为模块级单例，跨页面导航持久存活，组件卸载时仅移除监听器、不断开连接。
  *
  * 自动重连策略：
@@ -72,15 +72,14 @@ export function useSocket() {
       window.dispatchEvent(new CustomEvent('socket-notification'));
     };
 
-    const handleKickedOut = (payload: SocketKickedOutPayload) => {
+    const handleKickedOut = () => {
       // 防止重复处理（事件可能多次派发）
       if (kickedOutRef.current) return;
       kickedOutRef.current = true;
 
-      Message.error({
-        content: payload?.message ?? '您的账号在其他设备登录，已被迫下线',
-        duration: 5000,
-      });
+      // 先打标记：接下来 logout() 的 /auth/logout 与所有在途请求都会 401，
+      // 请求层看到标记后静默失败，不再弹「登录已过期」覆盖真实原因。
+      markSessionKicked();
 
       // 主动断开 socket —— 手动 disconnect 不会触发 Socket.IO 自动重连，
       // 因此被踢下线后不会重连旧会话。
@@ -89,8 +88,10 @@ export function useSocket() {
       // 清除认证状态（同时清除 access_token cookie）
       logout();
 
-      // 跳转登录页（replace 避免后退回到已失效的页面）
-      router.replace('/login');
+      // 跳登录页并把原因带过去：登录页用横幅明确告知「已被其他设备顶下线」。
+      // 原先只弹一条 Message 再 replace 登录页，提示会随页面切换/整页刷新消失，
+      // 用户体感就是「莫名其妙被踢出来」。
+      router.replace('/login?reason=kicked');
     };
 
     s.on('notification', handleNotification);

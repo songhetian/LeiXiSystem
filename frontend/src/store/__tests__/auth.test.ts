@@ -6,6 +6,7 @@ import { clearDictCache } from '@/hooks/use-dict';
 jest.mock('@/services/auth', () => ({
   authApi: {
     me: jest.fn(),
+    logout: jest.fn().mockResolvedValue({ code: 0 }),
   },
 }));
 
@@ -85,6 +86,25 @@ describe('useAuthStore · 权限与会话（T26）', () => {
     useAuthStore.getState().logout();
     expect(clearDataCache).toHaveBeenCalled();
     expect(clearDictCache).toHaveBeenCalled();
+  });
+
+  /**
+   * HttpOnly 的 refresh_token（「记住我」）前端删不掉，只有后端能清。
+   * 不调接口的话退出登录后 30 天内刷新页面还会自动登录回来。
+   */
+  it('logout 必须通知后端吊销会话与续期 token', () => {
+    useAuthStore.getState().setUser({ id: 1, username: 'a', name: 'A', permissions: [] });
+    useAuthStore.getState().logout();
+    expect(authApi.logout).toHaveBeenCalled();
+  });
+
+  it('logout 时后端调用失败也要立刻清空本地登录态', async () => {
+    (authApi.logout as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    useAuthStore.getState().setUser({ id: 1, username: 'a', name: 'A', permissions: [] });
+    useAuthStore.getState().logout();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    await Promise.resolve();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
   });
 
   it('clearUser 同样清理共享数据缓存与词典缓存', () => {

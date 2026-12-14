@@ -14,7 +14,7 @@ describe('getContrastColor 背景色对比文字色', () => {
 
   it('深色背景返回白色文字', () => {
     expect(getContrastColor('#000000')).toBe('#ffffff');
-    expect(getContrastColor('#2455D9')).toBe('#ffffff');
+    expect(getContrastColor('#2E6F8E')).toBe('#ffffff');
     expect(getContrastColor('#7c3aed')).toBe('#ffffff');
   });
 

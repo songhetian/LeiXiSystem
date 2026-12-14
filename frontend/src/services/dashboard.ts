@@ -33,6 +33,16 @@ export interface DashboardMyWeek {
   avgWorkHours: number;
 }
 
+/**
+ * 部门筛选上下文：前端据此限定部门下拉的可选范围，并显示当前口径。
+ * `appliedIds === null` 表示全公司（未筛选）。
+ */
+export interface DashboardDepartmentScope {
+  all: boolean;
+  visibleIds: number[];
+  appliedIds: number[] | null;
+}
+
 export interface DashboardStats {
   employeeCount: number;
   attendanceCount: number;
@@ -53,6 +63,8 @@ export interface DashboardStats {
   mySubmissionsTop?: DashboardSubmissionItem[] | null;
   /** 本周考勤概览：无员工档案为 null，无日报为全 0；旧后端无此字段 */
   myWeek?: DashboardMyWeek | null;
+  /** 部门筛选上下文；旧后端无此字段（按全公司处理） */
+  departmentScope?: DashboardDepartmentScope | null;
 }
 
 export interface DashboardStatsResult {
@@ -76,13 +88,25 @@ export interface AttendanceTrendPoint {
 }
 
 export const dashboardApi = {
-  getStats(): Promise<DashboardStatsResult> {
-    return request.get('/dashboard/stats');
+  /** 不传 departmentId = 全公司（受限用户为其可见范围） */
+  getStats(departmentId?: number): Promise<DashboardStatsResult> {
+    return request.get('/dashboard/stats', {
+      params: departmentId ? { departmentId } : undefined,
+    });
   },
-  getDepartmentStats(): Promise<{ code: number; message?: string; data?: DepartmentStat[] }> {
-    return request.get('/dashboard/department-stats');
+  getDepartmentStats(
+    departmentId?: number,
+  ): Promise<{ code: number; message?: string; data?: DepartmentStat[] }> {
+    return request.get('/dashboard/department-stats', {
+      params: departmentId ? { departmentId } : undefined,
+    });
   },
-  getAttendanceTrend(days = 7): Promise<{ code: number; message?: string; data?: AttendanceTrendPoint[] }> {
-    return request.get('/dashboard/attendance-trend', { params: { days } });
+  getAttendanceTrend(
+    days = 7,
+    departmentId?: number,
+  ): Promise<{ code: number; message?: string; data?: AttendanceTrendPoint[] }> {
+    return request.get('/dashboard/attendance-trend', {
+      params: departmentId ? { days, departmentId } : { days },
+    });
   },
 };

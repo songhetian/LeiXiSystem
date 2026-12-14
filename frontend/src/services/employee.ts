@@ -67,6 +67,30 @@ export interface EmployeeDetailResult {
   data?: Employee;
 }
 
+/** 改薪前预览：当前工资构成 + 改后预估对比 */
+export interface SalaryPreviewItem {
+  itemCode: string;
+  itemName: string;
+  amount: number;
+}
+export interface SalaryPreview {
+  effectiveMonth: string;
+  baseBefore: number;
+  baseAfter: number;
+  baseDelta: number;
+  currentItems: SalaryPreviewItem[];
+  projectedItems: SalaryPreviewItem[];
+  currentTotal: number;
+  projectedTotal: number;
+  delta: number;
+  changed: boolean;
+}
+export interface SalaryPreviewResult {
+  code: number;
+  message?: string;
+  data?: SalaryPreview;
+}
+
 export interface CreateEmployeeParams {
   employeeNo: string;
   name: string;
@@ -189,6 +213,13 @@ export const employeeApi = {
 
   update(id: number, data: UpdateEmployeeParams): Promise<EmployeeDetailResult> {
     return request.patch(`/employees/${id}`, data);
+  },
+
+  /** 改薪前的工资构成与前后对比（HR 提交确认弹窗用） */
+  salaryPreview(id: number, newSalary: number, effectiveMonth?: string): Promise<SalaryPreviewResult> {
+    return request.get(`/employees/${id}/salary-preview`, {
+      params: { newSalary, effectiveMonth },
+    });
   },
 
   resign(id: number, data: ResignParams): Promise<EmployeeDetailResult> {

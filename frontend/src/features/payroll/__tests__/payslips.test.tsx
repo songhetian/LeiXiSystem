@@ -31,6 +31,7 @@ jest.mock('@/services/payslip', () => ({
   payslipApi: {
     getPayslips: jest.fn(),
     getPayslipDetail: jest.fn(),
+    getPayslipSignature: jest.fn(),
   },
 }));
 
@@ -184,6 +185,20 @@ describe('PayslipsPage（管理端工资条台账）', () => {
   beforeEach(() => {
     clearDataCache();
     jest.clearAllMocks();
+    // 签字状态：详情弹窗会顺带查一次（只读核对），默认未签
+    (payslipApi.getPayslipSignature as jest.Mock).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        method: null,
+        methodLabel: '未签字',
+        status: 'pending',
+        statusLabel: '待签字',
+        signedAt: null,
+        imageUrl: null,
+        imageDataUrl: null,
+      },
+    });
     mockCan.mockImplementation(() => true);
     (payslipApi.getPayslips as jest.Mock).mockResolvedValue({
       code: 0,

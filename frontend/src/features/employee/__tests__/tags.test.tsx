@@ -62,10 +62,10 @@ describe('TagsPage 按钮级权限', () => {
     expect(screen.getByText('导出 Excel')).toBeInTheDocument();
   });
 
-  it('无色标签兜底为品牌主色 #2455D9（--lx-primary-600）', async () => {
+  it('无色标签兜底为品牌主色 #2E6F8E（--lx-primary）', async () => {
     render(<TagsPage />);
     // 「优秀员工」color 为空串，色点应回退到品牌主色
-    expect(await screen.findByTitle('#2455D9')).toBeInTheDocument();
+    expect(await screen.findByTitle('#2E6F8E')).toBeInTheDocument();
     // 有色标签保持原色
     expect(screen.getByTitle('#16A34A')).toBeInTheDocument();
   });

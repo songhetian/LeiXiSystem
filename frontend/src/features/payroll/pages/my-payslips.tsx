@@ -6,13 +6,15 @@ import PageContainer from '@/components/PageContainer';
 import ProTable, { ProTableColumn } from '@/components/ProTable';
 import StatusTag from '@/components/StatusTag';
 import MoneyText from '@/components/MoneyText';
-import { payslipApi, Payslip, PayslipDetail, PayslipItem, MyYearSummary } from '@/services/payslip';
+import { payslipApi, Payslip, PayslipDetail, PayslipItem, MyYearSummary, SignPayslipPayload } from '@/services/payslip';
 import { authApi } from '@/services/auth';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { useSystemInfo } from '@/hooks/use-system-info';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import { shiftMonth, thisMonth } from '@/lib/month';
 import { buildPayslipPrintHtml, openPayslipPrintWindow, downloadPayslipHtml } from '@/lib/payslip-print';
+import SignaturePad from '@/features/payroll/components/SignaturePad';
+import { describeSignature, type PayslipSignatureSummary } from '@/features/payroll/lib/signature';
 import { SearchFieldConfig } from '@/components/SearchForm';
 
 /**
@@ -163,6 +165,12 @@ export default function MyPayslipsPage() {
   // null = 未知（加载中/查询失败），此时按通用文案降级，不阻断验证
   const [privacyEnabled, setPrivacyEnabled] = useState<boolean | null>(null);
 
+  // 签字（钉钉两档：点击确认 / 手写签名）
+  const [signing, setSigning] = useState(false);
+  const [padVisible, setPadVisible] = useState(false);
+  // 签字后必须重新拉一次：缓存 key 不变就不会重跑 fetcher，页面会停在「待签字」
+  const [signNonce, setSignNonce] = useState(0);
+
   // 弹窗打开时查询二级密码设置状态，用于切换提示文案与 placeholder
   useEffect(() => {
     if (!pwdVisible) return;
@@ -264,6 +272,40 @@ export default function MyPayslipsPage() {
   const prevItems = prevDetail?.items ?? [];
   const itemDiffs = currentPayslip ? diffPayslipItems(currentPayslip.items ?? [], prevItems) : [];
 
+  /**
+   * 签字状态：与明细同一把二级密码通行证（后端 3013 兜底）。
+   * nonce 参与 key —— 签完必须换 key 才会重拉，否则页面钉在「待签字」。
+   */
+  const { data: sigRes } = useCachedData<{ code: number; data?: PayslipSignatureSummary }>(
+    `payroll:my-signature:${detailId ?? 'none'}:${signNonce}`,
+    async () => {
+      if (!detailId) return { code: -1 };
+      const result = await payslipApi.getMySignature(detailId);
+      if (result.code !== 0) throw new Error(result.message || '读取签字状态失败');
+      return result;
+    },
+    { staleTime: 0 },
+  );
+  const signature = sigRes?.code === 0 ? sigRes.data : undefined;
+
+  /** 签发：click 直接提交；handwriting 由画布组件回传 dataURL */
+  const submitSignature = async (payload: SignPayslipPayload) => {
+    if (!detailId || signing) return;
+    setSigning(true);
+    try {
+      const result = await payslipApi.signMyPayslip(detailId, payload);
+      if (result.code !== 0) throw new Error(result.message || '签字失败');
+      Message.success(payload.method === 'click' ? '已确认收到本期工资条' : '手写签名已保存');
+      setPadVisible(false);
+      setSignNonce((n) => n + 1);
+    } catch (err) {
+      // 免验窗口过期时后端回 3013：提示重新验证，而不是让用户以为签字按钮坏了
+      Message.error((err as Error).message || '签字失败，请重试');
+    } finally {
+      setSigning(false);
+    }
+  };
+
   const handleSearch = (values: Record<string, any>) => {
     setSearchParams(values);
     setPagination((p) => ({ ...p, current: 1 }));
@@ -352,6 +394,8 @@ export default function MyPayslipsPage() {
     const html = buildPayslipPrintHtml(currentPayslip, {
       companyName: systemInfo.name,
       logoUrl: systemInfo.logoUrl || undefined,
+      // 签字区与页面同口径：笔迹用 dataURL 内嵌，新窗口不继承登录态也能打出来
+      signature,
     });
     if (!openPayslipPrintWindow(html)) {
       Message.warning('浏览器拦截了打印窗口，请允许本站弹出窗口后重试');
@@ -364,6 +408,7 @@ export default function MyPayslipsPage() {
     const html = buildPayslipPrintHtml(currentPayslip, {
       companyName: systemInfo.name,
       logoUrl: systemInfo.logoUrl || undefined,
+      signature,
     });
     downloadPayslipHtml(html, `工资条-${currentPayslip.month}-${currentPayslip.employeeName || '本人'}.html`);
   };
@@ -557,6 +602,44 @@ export default function MyPayslipsPage() {
             {renderItemsTable(adjustmentItems)}
           </>
         )}
+        {/* 签字确认：两档（点击确认 / 手写签名），签完即可打印带笔迹的凭证 */}
+        <div className="lx-signature-block" data-testid="payslip-signature">
+          <div className="lx-signature-head">
+            <span className="lx-signature-title">签字确认</span>
+            <span className="lx-signature-status" data-testid="signature-status">
+              {describeSignature(signature)}
+            </span>
+            {signature?.signedAt && (
+              <span className="lx-signature-time">{formatDateTime(signature.signedAt)}</span>
+            )}
+          </div>
+          {signature?.imageDataUrl && (
+            <img className="lx-signature-image" src={signature.imageDataUrl} alt="手写签名" />
+          )}
+          {signature?.status !== 'signed' && (
+            <div className="lx-signature-actions">
+              <Button
+                size="small"
+                data-testid="signature-click"
+                loading={signing && !padVisible}
+                onClick={() => submitSignature({ method: 'click' })}
+              >
+                点击确认
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                data-testid="signature-handwriting"
+                onClick={() => setPadVisible(true)}
+              >
+                手写签名
+              </Button>
+            </div>
+          )}
+          <p className="lx-signature-note">
+            签字表示已收到并核对本期工资条；金额以系统记录为准，如需复核请联系 HR。
+          </p>
+        </div>
       </div>
     );
   };
@@ -669,6 +752,14 @@ export default function MyPayslipsPage() {
       >
         {detailLoading ? <Skeleton animation text={{ rows: 6 }} /> : renderDetailContent()}
       </Modal>
+      {/* 手写签名画布：自研 canvas（不引插件），导出 PNG dataURL 后交后端落盘 */}
+      <SignaturePad
+        visible={padVisible}
+        submitting={signing}
+        description={[currentPayslip?.employeeName, currentPayslip?.month].filter(Boolean).join(' · ')}
+        onCancel={() => setPadVisible(false)}
+        onSubmit={(dataUrl) => submitSignature({ method: 'handwriting', image: dataUrl })}
+      />
     </PageContainer>
   );
 }

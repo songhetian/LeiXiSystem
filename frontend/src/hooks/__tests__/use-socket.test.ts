@@ -4,6 +4,7 @@ import { useSocket } from '@/hooks/use-socket';
 import { useAuthStore } from '@/store/auth';
 import { Message } from '@arco-design/web-react';
 import { disconnectSocket, getSocket } from '@/lib/socket';
+import { markSessionKicked } from '@/lib/request';
 
 const mockReplace = jest.fn();
 const mockLogout = jest.fn();
@@ -54,9 +55,15 @@ jest.mock('@/store/auth', () => ({
   useAuthStore: jest.fn(),
 }));
 
+// 只断言「标记了被顶下线」，不把真实请求层（axios / 拦截器）拉进这个用例
+jest.mock('@/lib/request', () => ({
+  markSessionKicked: jest.fn(),
+}));
+
 const mockUseAuthStore = jest.mocked(useAuthStore);
 const mockMessageInfo = Message.info as jest.Mock;
 const mockMessageError = Message.error as jest.Mock;
+const markSessionKickedMock = markSessionKicked as jest.Mock;
 const mockSocketIo = jest.requireMock('socket.io-client') as {
   io: jest.Mock;
   __mockSocket: {
@@ -220,7 +227,7 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
     expect(getSocket()).not.toBeNull();
   });
 
-  it('收到 kicked_out 事件时弹出错误提示、断开连接、登出并跳转登录页', () => {
+  it('收到 kicked_out 事件时静默后续 401、断开连接、登出并带原因跳登录页', () => {
     setAccessTokenCookie('my-jwt-token');
     mockUseAuthStore.mockReturnValue({
       isAuthenticated: true,
@@ -240,20 +247,17 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
     handler({ userId: 7, message: '您的账号在其他设备登录，已被迫下线' });
 
-    // 弹出错误提示
-    expect(mockMessageError).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: '您的账号在其他设备登录，已被迫下线',
-        duration: 5000,
-      }),
-    );
+    // 先给请求层打标记：否则 logout()/在途请求的 401 会弹「登录已过期」并各自跳一次
+    expect(markSessionKickedMock).toHaveBeenCalledTimes(1);
+    // 不再用会随跳转消失的 Toast 提示（原因交给登录页横幅）
+    expect(mockMessageError).not.toHaveBeenCalled();
     // 主动断开 socket（不会触发自动重连）
     expect(mockSocket.disconnect).toHaveBeenCalled();
     expect(mockSocket.removeAllListeners).toHaveBeenCalled();
     // 清除认证状态
     expect(mockLogout).toHaveBeenCalled();
-    // 跳转登录页
-    expect(mockReplace).toHaveBeenCalledWith('/login');
+    // 跳转登录页并带原因，由登录页说明「已在其他设备登录」
+    expect(mockReplace).toHaveBeenCalledWith('/login?reason=kicked');
   });
 
   it('kicked_out 事件重复派发时只处理一次（kickedOutRef 防抖）', () => {
@@ -276,13 +280,13 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
     handler({ userId: 7, message: '第一次下线提示' });
     handler({ userId: 7, message: '第二次下线提示' });
 
-    // Message.error / logout / replace 只被调用一次
-    expect(mockMessageError).toHaveBeenCalledTimes(1);
+    // markSessionKicked / logout / replace 只被调用一次
+    expect(markSessionKickedMock).toHaveBeenCalledTimes(1);
     expect(mockLogout).toHaveBeenCalledTimes(1);
     expect(mockReplace).toHaveBeenCalledTimes(1);
   });
 
-  it('未提供 message 时 kicked_out 使用默认提示文案', () => {
+  it('后端未下发 message 时同样跳转到带原因的登录页', () => {
     setAccessTokenCookie('my-jwt-token');
     mockUseAuthStore.mockReturnValue({
       isAuthenticated: true,
@@ -302,13 +306,8 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
     // 仅传 userId，不传 message
     handler({ userId: 7 });
 
-    expect(mockMessageError).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: '您的账号在其他设备登录，已被迫下线',
-        duration: 5000,
-      }),
-    );
+    expect(markSessionKickedMock).toHaveBeenCalled();
     expect(mockLogout).toHaveBeenCalled();
-    expect(mockReplace).toHaveBeenCalledWith('/login');
+    expect(mockReplace).toHaveBeenCalledWith('/login?reason=kicked');
   });
 });

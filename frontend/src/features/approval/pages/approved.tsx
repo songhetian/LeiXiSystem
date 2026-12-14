@@ -80,6 +80,7 @@ export default function ApprovalApprovedPage() {
     { title: '审批时间', dataIndex: 'handledAt', width: 160 },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'action',
       width: 80,
       render: (_: any, record: ApprovedItem) => (

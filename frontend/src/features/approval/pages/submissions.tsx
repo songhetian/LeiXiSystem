@@ -133,6 +133,7 @@ export default function ApprovalSubmissionsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'action',
       width: 100,
       render: (_: any, record: SubmissionItem) => (

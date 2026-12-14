@@ -304,6 +304,7 @@ function DepartmentManager() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 120,
       render: (_: any, row: SysDepartment) => {

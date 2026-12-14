@@ -5,6 +5,15 @@ import request from '@/lib/request';
 /** 绩效周期状态：draft-草稿 / active-进行中 / closed-已结束 */
 export type PerformanceCycleStatus = 'draft' | 'active' | 'closed';
 
+/** 评分模式：hybrid-人工优先无分回退目标（默认）/ manual-只认人工分 / auto-只认目标进度 */
+export type ScoreMode = 'hybrid' | 'manual' | 'auto';
+
+export const SCORE_MODE_OPTIONS: { value: ScoreMode; label: string; description: string }[] = [
+  { value: 'hybrid', label: '混合（推荐）', description: '有人工评分按人工，无评分自动取目标完成度' },
+  { value: 'manual', label: '手动', description: '只按自评/主管评分，未评分不出分' },
+  { value: 'auto', label: '自动', description: '只按目标加权完成度，忽略人工评分' },
+];
+
 export interface PerformanceCycle {
   id: number;
   name: string;
@@ -16,6 +25,8 @@ export interface PerformanceCycle {
   managerReviewDeadline?: string | null;
   calibrationDeadline?: string | null;
   status: PerformanceCycleStatus;
+  /** 评分模式（历史周期缺省视为 hybrid） */
+  scoreMode?: ScoreMode;
   createdAt?: string;
   updatedAt?: string;
   /** 关联统计：目标数 / 评审数 */
@@ -31,6 +42,7 @@ export interface PerformanceCycleCreateDto {
   managerReviewDeadline?: string;
   calibrationDeadline?: string;
   status?: PerformanceCycleStatus;
+  scoreMode?: ScoreMode;
 }
 
 export interface PerformanceCycleUpdateDto extends Partial<PerformanceCycleCreateDto> {}

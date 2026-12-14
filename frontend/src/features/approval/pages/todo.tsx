@@ -131,6 +131,7 @@ export default function ApprovalTodoPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'action',
       width: 160,
       render: (_: any, record: TodoItem) => (

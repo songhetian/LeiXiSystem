@@ -215,6 +215,7 @@ export default function LocationsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 200,
       render: (_: any, record: AttendanceLocation) => (

@@ -12,6 +12,7 @@ import {
 } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import ProTable from '@/components/ProTable';
+import type { ProTableColumn } from '@/components/ProTable';
 import { PermissionGate } from '@/components/PermissionGate';
 import { systemApi, SysPosition } from '@/services/system';
 import { usePermission } from '@/hooks/use-permission';
@@ -99,10 +100,11 @@ export function PositionList() {
 
   const canManage = can('position:manage');
 
-  const columns = [
+  const columns: ProTableColumn[] = [
     { title: '岗位名称', dataIndex: 'name' },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'op',
       width: 140,
       render: (_: unknown, item: SysPosition) => (

@@ -40,11 +40,56 @@ export function notifyError(error: any, fallback = '操作失败') {
   showErrorToast(error?.message || fallback);
 }
 
+/**
+ * 「会话已被其他设备顶下线」标记。
+ *
+ * 顶下线后前端要立刻登出并回登录页，此时 `POST /auth/logout` 以及所有在途请求
+ * 必然连吃一串 401。若不拦，每条 401 都会弹一次「登录已过期」并各自发起整页
+ * 跳转，把真正的原因（被顶下线）冲成一句无关的过期提示 —— 用户看到的就是
+ * 「突然被踢出来，什么也没说」。
+ */
+let sessionKicked = false;
+
+/** 由 socket 的 kicked_out 处理器在登出前调用 */
+export function markSessionKicked() {
+  sessionKicked = true;
+}
+
+/** 重新登录成功时复位（新会话不再处于「被顶」状态） */
+export function clearSessionKicked() {
+  sessionKicked = false;
+}
+
+/** 后端 jwt guard 对「被顶下线」与「token 过期」给的是不同文案，据此区分登录页提示 */
+function isKickedMessage(message: string): boolean {
+  return message.includes('其他设备') || message.includes('被迫下线');
+}
+
+/**
+ * 请求级静默开关：`silent: true` 的请求失败时不弹 Toast、不整页跳登录。
+ * 用于「会话探测」这类预期内会失败的调用（GET /auth/me）——登录页/未登录状态下
+ * 探测失败是正常结果，弹「登录已过期」属于误导。
+ */
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    silent?: boolean;
+    /** 内部标记：本次请求不触发「静默续期 + 重放」，用于续期/登出这类自调用，防止递归 */
+    __noAuthRetry?: boolean;
+    /** 内部标记：原请求已因续期重放过一次（只重放一次，防无限循环） */
+    __authRetried?: boolean;
+  }
+}
+
 const request = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || '/api/v1',
   withCredentials: true,
   timeout: 15000,
 });
+
+/** 当前是否已经在登录页：在登录页上再弹「登录已过期」并跳回 /login 是纯噪音 */
+function isOnLoginPage(): boolean {
+  return typeof window !== 'undefined' && window.location.pathname.startsWith('/login');
+}
 
 // ===== CSRF（双提交校验）=====
 // 后端对所有非安全方法校验 `X-CSRF-Token`：会话 Cookie 证明「是谁」，这个头证明
@@ -98,6 +143,28 @@ request.interceptors.request.use((config) => {
   return config;
 });
 
+// ===== 静默续期（「记住我 30 天」）=====
+// access token 的 Cookie 只有 2 小时，勾选「记住我」时浏览器里还有一颗 HttpOnly 的
+// refresh_token（30 天）。401 时先用它换一张新 access token 再重放原请求，用户无感；
+// 换不到才按「会话过期」处理（弹提示 + 跳登录页）。
+// 密码永远不落前端——续期能力完全由服务端 token 承担。
+let authRefreshInFlight: Promise<boolean> | null = null;
+
+/** 换发新的 access token；并发调用只打一次接口。换不到返回 false（不抛，交给调用方降级） */
+export function refreshSession(): Promise<boolean> {
+  if (!authRefreshInFlight) {
+    authRefreshInFlight = request
+      .post('/auth/refresh', null, { silent: true, __noAuthRetry: true })
+      // 响应拦截器已拆信封，成功时拿到的是 { code, data: { user, csrfToken } }
+      .then((body) => (body as unknown as { code?: number } | undefined)?.code === 0)
+      .catch(() => false)
+      .finally(() => {
+        authRefreshInFlight = null;
+      });
+  }
+  return authRefreshInFlight;
+}
+
 request.interceptors.response.use(
   (res) => {
     const data = res.data;
@@ -111,7 +178,8 @@ request.interceptors.response.use(
       }
       const err = new ApiError(data.code, data.message || '请求失败', data.data);
       const isMockUser = useAuthStore.getState().isMockUser;
-      if (!isMockUser && data.code !== 5003) {
+      const isSilent = (res.config as { silent?: boolean } | undefined)?.silent === true;
+      if (!isMockUser && !isSilent && data.code !== 5003) {
         showErrorToast(data.message || '请求失败');
       }
       err.surfaced = true;
@@ -123,11 +191,22 @@ request.interceptors.response.use(
     const status = err.response?.status;
     const message = err.response?.data?.message || err.message || '网络错误';
     const isMockUser = useAuthStore.getState().isMockUser;
+    // 会话探测（/auth/me 等）标记 silent：失败由调用方自行决定后续动作，
+    // 不在请求层弹提示——否则每次进入登录页/刷新未登录页面都会闪一次「登录已过期」
+    const isSilent = (err.config as { silent?: boolean } | undefined)?.silent === true;
     // 401/403 里有一类不是「会话过期/越权」，而是「需要重新输密码」的预期失败：
     // 二级密码错(3014)、工资条需要先验证(3013)、原二级密码错(5019)、
     // 登录密码错(5020)、缺少原二级密码(5021)。这类错误必须交给调用方内联展示，
     // 既不能跳登录页，也不能弹「没有权限」盖掉真实原因。
     const errCode = err.response?.data?.code;
+
+    // 被其他设备顶下线：后续一切 401 都静默失败。跳转与提示由 kicked_out 处理器
+    // 与登录页横幅统一承担，这里再弹一次「登录已过期」只会盖掉真实原因。
+    if (status === 401 && sessionKicked) {
+      const kickedError = new ApiError(401, message, err.response?.data);
+      kickedError.surfaced = true;
+      return Promise.reject(kickedError);
+    }
 
     // CSRF 头缺失/失效（会话变更、Redis 重启清空了 token 列表、切换账号）：
     // 换一颗 token **重放一次**。可以安全重放 —— CSRF 守卫在 controller 之前就拒绝，
@@ -154,17 +233,42 @@ request.interceptors.response.use(
       typeof err.config?.url === 'string' &&
       (err.config.url === '/auth/login' || err.config.url.endsWith('/auth/login'));
 
+    // 静默续期：access token 过期（2 小时）但「记住我」续期 token 仍在 → 换新票后重放一次。
+    // 登录接口自身、续期/登出自身、登录页探测都不参与，避免无意义往返与递归。
+    // 续期接口的判定同时看 URL：万一某个适配器/中间层丢了 config 上的内部标记，
+    // 也不能让「续期请求自己 401 → 再续期」变成死循环（那是永久挂起，比报错更糟）。
+    const authCfg = err.config as { __authRetried?: boolean; __noAuthRetry?: boolean; url?: string } | undefined;
+    const isRefreshRequest =
+      typeof authCfg?.url === 'string' && authCfg.url.includes('/auth/refresh');
+    if (
+      status === 401 &&
+      authCfg &&
+      !authCfg.__authRetried &&
+      !authCfg.__noAuthRetry &&
+      !isRefreshRequest &&
+      !isMockUser &&
+      !isLoginRequest &&
+      !isOnLoginPage()
+    ) {
+      const refreshed = await refreshSession();
+      if (refreshed) {
+        // 新 csrfToken 已由续期响应的拦截器接管，重放会带上它
+        return request({ ...err.config, __authRetried: true });
+      }
+    }
+
     if (status === 401) {
       // 401 一律视为会话失效：jwt guard 只在 token 缺失/过期/无效时回 401，
-      // 密码类错误走 403/400。例外是「预期内的密码错误」与登录接口自身。
-      if (!isMockUser && !isInlineAuthError && !isLoginRequest) {
-        showErrorToast('登录已过期，请重新登录');
-        setTimeout(() => {
-          redirectToLogin('/login');
-        }, 1000);
+      // 密码类错误走 403/400。例外是「预期内的密码错误」、登录接口自身，
+      // 以及 silent 探测请求 / 已经在登录页（跳回登录页本身没有意义）。
+      //
+      // 原因通过 URL 带给登录页：整页跳转会连同 Toast 一起冲掉，用户事后只看到
+      // 一个空白的登录页，完全不知道自己是「过期」还是「被其他设备顶下线」。
+      if (!isMockUser && !isInlineAuthError && !isLoginRequest && !isSilent && !isOnLoginPage()) {
+        redirectToLogin(`/login?reason=${isKickedMessage(message) ? 'kicked' : 'expired'}`);
       }
     } else if (status === 403) {
-      if (!isMockUser && !isInlineAuthError) {
+      if (!isMockUser && !isInlineAuthError && !isSilent) {
         // 403 不只代表「越权」：原密码错误(5016)、账号停用(5014) 也是 403。
         // 只有真正的权限点不足(5003)或后端没给文案时才用兜底话术，
         // 否则「没有权限执行此操作」会盖掉真实原因，用户反复重试也无法自查。
@@ -172,7 +276,7 @@ request.interceptors.response.use(
         showErrorToast(fallback ? '没有权限执行此操作' : message);
       }
     } else {
-      if (!isMockUser && !isInlineAuthError) {
+      if (!isMockUser && !isInlineAuthError && !isSilent) {
         showErrorToast(message);
       }
     }

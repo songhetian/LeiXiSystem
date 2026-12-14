@@ -21,6 +21,7 @@ import { formatDateTime } from '@/lib/format';
 import { fetchAllPages } from '@/lib/fetch-all';
 import { shiftMonth, thisMonth } from '@/lib/month';
 import { buildPayslipPrintHtml, openPayslipPrintWindow, downloadPayslipHtml } from '@/lib/payslip-print';
+import { describeSignature, type PayslipSignatureSummary } from '@/features/payroll/lib/signature';
 import { SearchFieldConfig } from '@/components/SearchForm';
 
 interface PayslipListEnvelope {
@@ -159,6 +160,22 @@ export default function PayslipsPage() {
   );
   const detail = detailRes?.code === 0 ? detailRes.data : undefined;
 
+  /**
+   * 签字状态（HR 只读核对签收）。
+   * 不要求二级密码：管理端看的是「有没有签」，笔迹本身也只在这里给 HR 核对用。
+   */
+  const { data: sigRes } = useCachedData<{ code: number; data?: PayslipSignatureSummary }>(
+    `payroll:payslip-signature:${detailId ?? 'none'}`,
+    async () => {
+      if (detailId === null) return { code: -1 };
+      const result = await payslipApi.getPayslipSignature(detailId);
+      if (result.code !== 0) throw new Error(result.message || '读取签字状态失败');
+      return result;
+    },
+    { staleTime: 30_000 },
+  );
+  const signature = sigRes?.code === 0 ? sigRes.data : undefined;
+
   const handleSearch = (values: Record<string, any>) => {
     setSearchParams(values);
     setPagination((p) => ({ ...p, current: 1 }));
@@ -180,6 +197,7 @@ export default function PayslipsPage() {
     const html = buildPayslipPrintHtml(detail, {
       companyName: systemInfo.name,
       logoUrl: systemInfo.logoUrl || undefined,
+      signature,
     });
     if (!openPayslipPrintWindow(html)) {
       Message.warning('浏览器拦截了打印窗口，请允许本站弹出窗口后重试');
@@ -191,6 +209,7 @@ export default function PayslipsPage() {
     const html = buildPayslipPrintHtml(detail, {
       companyName: systemInfo.name,
       logoUrl: systemInfo.logoUrl || undefined,
+      signature,
     });
     downloadPayslipHtml(
       html,
@@ -306,6 +325,7 @@ export default function PayslipsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'id',
       width: 90,
       render: (value: number) => (
@@ -441,6 +461,20 @@ export default function PayslipsPage() {
                 />
               </>
             )}
+            {/* 签收凭证：HR 核对谁已签、谁还没签（只读，签字只能在员工端做） */}
+            <div className="lx-signature-block" data-testid="payslip-signature">
+              <div className="lx-signature-head">
+                <span className="lx-signature-title">签字确认</span>
+                <span className="lx-signature-status">{describeSignature(signature)}</span>
+                {signature?.signedAt && (
+                  <span className="lx-signature-time">{formatDateTime(signature.signedAt)}</span>
+                )}
+              </div>
+              {signature?.imageDataUrl && (
+                <img className="lx-signature-image" src={signature.imageDataUrl} alt="手写签名" />
+              )}
+              <p className="lx-signature-note">签字只能由员工本人在「我的工资条」完成，此处仅供核对。</p>
+            </div>
           </>
         ) : (
           <div className="lx-payslip-detail-loading">暂无数据</div>

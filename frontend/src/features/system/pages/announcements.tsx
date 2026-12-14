@@ -88,6 +88,7 @@ export default function AnnouncementsPage() {
     { title: '发布时间', dataIndex: 'publishedAt', width: 180 },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 100,
       render: (_: any, record: Broadcast) => (

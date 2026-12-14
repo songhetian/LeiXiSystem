@@ -197,6 +197,7 @@ export default function SystemUsersPage() {
     { title: '创建时间', dataIndex: 'createdAt', width: 180, render: (v: unknown) => formatDateTime(v) },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 260,
       render: (_: any, record: SysUser) => (

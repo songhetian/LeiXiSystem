@@ -22,6 +22,8 @@ jest.mock('@/services/payslip', () => ({
     markAsViewed: jest.fn(),
     verifyPassword: jest.fn(),
     getMyYearSummary: jest.fn(),
+    getMySignature: jest.fn(),
+    signMyPayslip: jest.fn(),
   },
 }));
 
@@ -183,6 +185,33 @@ describe('MyPayslipsPage', () => {
   beforeEach(() => {
     clearDataCache();
     jest.clearAllMocks();
+    // 签字区：默认未签（页面始终渲染签字区，签过才有笔迹图）
+    (payslipApi.getMySignature as jest.Mock).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        method: null,
+        methodLabel: '未签字',
+        status: 'pending',
+        statusLabel: '待签字',
+        signedAt: null,
+        imageUrl: null,
+        imageDataUrl: null,
+      },
+    });
+    (payslipApi.signMyPayslip as jest.Mock).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        method: 'click',
+        methodLabel: '点击确认',
+        status: 'signed',
+        statusLabel: '已签字',
+        signedAt: '2026-12-01T02:03:04.000Z',
+        imageUrl: null,
+        imageDataUrl: null,
+      },
+    });
     // 列表与「上月工资条」共用一个接口：按 params.month 分派，避免对比用例误取到列表数据
     (payslipApi.getMyPayslips as jest.Mock).mockImplementation((params: any = {}) => {
       if (params.month === mockPrevPayslip.month) {

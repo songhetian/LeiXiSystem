@@ -431,6 +431,7 @@ export default function HelpdeskTicketsPage() {
     { title: '到期时间', dataIndex: 'dueAt', width: 150, render: (v: string) => formatDateTime(v) },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 230,
       render: (_: any, record: HelpdeskTicket) => (
@@ -469,6 +470,7 @@ export default function HelpdeskTicketsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 140,
       render: (_: any, record: HelpdeskSla) => (

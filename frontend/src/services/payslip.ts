@@ -65,6 +65,33 @@ export interface PayslipWithEmployee extends Payslip {
   };
 }
 
+/**
+ * 工资条签字方式 / 状态。
+ * 与后端 `payroll/payslip-signature.ts` 的取值域一致：click=点击确认（基础版）、
+ * handwriting=手写签名（专业版，留笔迹图片作凭证）。
+ */
+export type SignatureMethod = 'click' | 'handwriting';
+export type SignatureStatus = 'pending' | 'signed';
+
+/** 工资条签字摘要（后端 summarizeSignature 的输出） */
+export interface PayslipSignatureSummary {
+  method: SignatureMethod | null;
+  methodLabel: string;
+  status: SignatureStatus;
+  statusLabel: string;
+  signedAt: string | null;
+  /** 入库地址（/uploads/payslip-signature/...）；点击确认与未签为 null */
+  imageUrl: string | null;
+  /** 笔迹 dataURL：打印稿在新窗口打开、不继承登录态，只能内嵌图片数据 */
+  imageDataUrl?: string | null;
+}
+
+export interface SignPayslipPayload {
+  method: SignatureMethod;
+  /** 手写签名的笔迹 dataURL（PNG/JPEG base64）；点击确认不需要 */
+  image?: string;
+}
+
 export interface PayslipListParams {
   page?: number;
   pageSize?: number;
@@ -145,6 +172,19 @@ export const payslipApi = {
     return request.post('/payslips/me/verify-password', { password });
   },
 
+  /**
+   * 本人工资条签字状态（含笔迹 dataURL）。与明细同一个二级密码门禁。
+   * 未签过也正常返回「待签」摘要，页面直接渲染。
+   */
+  getMySignature(id: number): Promise<DetailResult<PayslipSignatureSummary>> {
+    return request.get(`/payslips/me/${id}/signature`);
+  },
+
+  /** 本人工资条签字：click 只留状态/时间/IP；handwriting 需带笔迹 dataURL */
+  signMyPayslip(id: number, payload: SignPayslipPayload): Promise<DetailResult<PayslipSignatureSummary>> {
+    return request.post(`/payslips/me/${id}/signature`, payload);
+  },
+
   /** 管理端：获取工资条列表（含员工关联信息） */
   getPayslips(params: PayslipAdminListParams = {}): Promise<ListResult<PayslipWithEmployee>> {
     return request.get('/payslips', { params });
@@ -153,5 +193,10 @@ export const payslipApi = {
   /** 管理端：获取工资条详情（受数据权限约束，HR 核对明细用） */
   getPayslipDetail(id: number): Promise<DetailResult<PayslipDetail>> {
     return request.get(`/payslips/${id}`);
+  },
+
+  /** 管理端：查看某人工资条的签字状态与笔迹（只读，HR 核对签收） */
+  getPayslipSignature(id: number): Promise<DetailResult<PayslipSignatureSummary>> {
+    return request.get(`/payslips/${id}/signature`);
   },
 };

@@ -190,6 +190,7 @@ export default function PayrollRunsPage() {
     { title: '创建时间', dataIndex: 'createdAt', width: 200, render: (v: unknown) => formatDateTime(v) },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 280,
       render: (_: any, record: PayrollRun) => (

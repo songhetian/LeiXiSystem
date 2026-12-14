@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { authApi } from '@/services/auth';
 import { clearDataCache } from '@/hooks/use-cached-data';
 import { clearDictCache } from '@/hooks/use-dict';
-import { clearCsrfToken, primeCsrfToken } from '@/lib/request';
+import { clearCsrfToken, primeCsrfToken, clearSessionKicked } from '@/lib/request';
 
 export interface User {
   id: number;
@@ -75,6 +75,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   setUser: (user) => {
     clearMockUserFromStorage();
+    // 新会话开始，解除「被其他设备顶下线」的静默 401 标记
+    clearSessionKicked();
     set({ user, isAuthenticated: true, isMockUser: false });
   },
 
@@ -94,6 +96,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: () => {
+    // 必须先通知后端：access_token / refresh_token 都是 HttpOnly，前端删不掉。
+    // 不调接口的话「记住我」的续期 token 会留在浏览器里，退出登录后 30 天内仍会自动登录回来。
+    void authApi.logout().catch(() => {
+      // 网络失败也要继续清本地状态：用户点的是「退出」，本地必须立刻表现为未登录
+    });
     document.cookie = 'access_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
     clearMockUserFromStorage();
     // 清理共享数据/词典缓存，避免换账号后复用上一账号的脏数据

@@ -1,21 +1,21 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Message,
   Card,
   Tag,
   Button,
   Space,
-  List,
   Modal,
   Form,
   Input,
   Select,
   Radio,
 } from '@arco-design/web-react';
+import { IconRight } from '@arco-design/web-react/icon';
 import PageContainer from '@/components/PageContainer';
-import StatusTag from '@/components/StatusTag';
 import DataState from '@/components/DataState';
 import { notificationApi, Notification } from '@/services/notification';
 import { systemApi, SysUser } from '@/services/system';
@@ -23,7 +23,8 @@ import { useDepartments } from '@/hooks/use-departments';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { fetchAllPages } from '@/lib/fetch-all';
-import { notificationTypeMeta } from '@/lib/notification-meta';
+import { formatDateTime } from '@/lib/format';
+import { notificationTypeMeta, notificationTargetPath } from '@/lib/notification-meta';
 
 const EMPTY_NOTIFICATIONS: Notification[] = [];
 
@@ -36,6 +37,7 @@ const typeOptions = [
 ];
 
 export default function NotificationsPage() {
+  const router = useRouter();
   const { can } = usePermission();
   const [sendVisible, setSendVisible] = useState(false);
   const [sendLoading, setSendLoading] = useState(false);
@@ -46,7 +48,7 @@ export default function NotificationsPage() {
   // 通知列表
   const { data: listRes, loading, error: listError, revalidate: listRevalidate } = useCachedData<{
     code: number;
-    data?: { list: Notification[] };
+    data?: { list: Notification[]; total: number };
   }>(
     'notification:list:1:50',
     async () => {
@@ -56,6 +58,7 @@ export default function NotificationsPage() {
     { staleTime: 30_000 },
   );
   const data = listRes?.code === 0 && listRes.data ? listRes.data.list : EMPTY_NOTIFICATIONS;
+  const total = listRes?.code === 0 && listRes.data ? listRes.data.total : 0;
 
   // 未读数
   const { data: unreadRes, revalidate: unreadRevalidate } = useCachedData<{
@@ -134,18 +137,32 @@ export default function NotificationsPage() {
     }
   };
 
-  const handleReadOne = async (item: Notification) => {
-    if (item.read) return;
-    try {
-      const res = await notificationApi.markRead(item.id);
-      if (res.code === 0) refresh();
-    } catch (e) {
-      // 忽略单条已读失败
+  /**
+   * 点击通知：先标已读，再跳到对应业务对象。
+   * 跳转与已读彼此独立 —— 标已读失败不能拦住用户去办正事。
+   */
+  const handleOpen = async (item: Notification) => {
+    const target = notificationTargetPath(item);
+    if (!item.read) {
+      try {
+        const res = await notificationApi.markRead(item.id);
+        if (res.code === 0) refresh();
+      } catch (e) {
+        // 忽略单条已读失败
+      }
     }
+    if (target) router.push(target);
   };
 
+  const subtitle = total > 0
+    ? `共 ${total} 条${unread > 0 ? `，${unread} 条待处理` : '，已全部读完'}`
+    : undefined;
+
   return (
-    <PageContainer action={
+    <PageContainer
+      title="我的通知"
+      subTitle={subtitle}
+      action={
         <Space>
           {/* 未读数只在顶栏铃铛显示一次；页内再放一枚红点会出现两个"2" */}
           {can('system:notification:send') && (
@@ -167,48 +184,40 @@ export default function NotificationsPage() {
           isEmpty={data.length === 0}
           emptyText="暂无通知"
         >
-          <List
-            dataSource={data}
-            render={(item) => (
-              <button
-                type="button"
-                key={item.id}
-                className="lx-clickable"
-                onClick={() => handleReadOne(item)}
-                aria-label={item.read ? item.title : `${item.title}（未读，点击标记为已读）`}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  width: '100%',
-                  padding: '12px 4px',
-                  borderBottom: '1px solid var(--lx-border-2)',
-                  borderTop: 'none',
-                  borderLeft: 'none',
-                  borderRight: 'none',
-                  background: 'none',
-                  cursor: item.read ? 'default' : 'pointer',
-                }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <span style={item.read ? { color: 'var(--lx-text-3)' } : { fontWeight: 600 }}>
-                    {item.title}
+          {/* 不再用 Arco <List> 兜一层：List.Item 自带分隔线，行内再画一条就出现
+              「两层边框文字贴边」；这里用单层容器 + 单条分隔线，内边距一次给足 */}
+          <div className="lx-notice-list">
+            {data.map((item) => {
+              const meta = notificationTypeMeta(item.type);
+              const target = notificationTargetPath(item);
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`lx-notice-row${item.read ? '' : ' is-unread'}${target ? ' is-linked' : ''}`}
+                  onClick={() => void handleOpen(item)}
+                  aria-label={
+                    target
+                      ? `${meta.label}：${item.title}（点击查看详情）`
+                      : `${meta.label}：${item.title}${item.read ? '' : '（未读，点击标记为已读）'}`
+                  }
+                >
+                  <span className="lx-notice-dot" aria-hidden="true" />
+                  <span className="lx-notice-body">
+                    <span className="lx-notice-line">
+                      <span className="lx-notice-title">{item.title}</span>
+                      <Tag color={meta.color} size="small" className="lx-notice-tag">
+                        {meta.label}
+                      </Tag>
+                    </span>
+                    {item.content ? <span className="lx-notice-desc">{item.content}</span> : null}
                   </span>
-                  {item.content ? (
-                    <div style={{ fontSize: 13, color: 'var(--lx-text-2)', marginTop: 2 }}>{item.content}</div>
-                  ) : null}
-                  <div style={{ fontSize: 12, color: 'var(--lx-text-3)', marginTop: 4 }}>{item.createdAt}</div>
-                </div>
-                <Space>
-                  {/* 通知类型为分类标签，保留 Tag；未读为状态，走公共 StatusTag */}
-                  <Tag color={notificationTypeMeta(item.type).color}>
-                    {notificationTypeMeta(item.type).label}
-                  </Tag>
-                  {!item.read && <StatusTag status="unread" statusMap={{ unread: { label: '未读', color: 'danger' } }} />}
-                </Space>
-              </button>
-            )}
-          />
+                  <span className="lx-notice-time">{formatDateTime(item.createdAt)}</span>
+                  {target ? <IconRight className="lx-notice-arrow" /> : null}
+                </button>
+              );
+            })}
+          </div>
         </DataState>
       </Card>
 

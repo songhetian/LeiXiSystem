@@ -288,6 +288,7 @@ export default function BudgetsPage() {
     { title: '备注', dataIndex: 'note', ellipsis: true, render: (v: string) => v || '--' },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 140,
       render: (_: any, record: Budget) => (

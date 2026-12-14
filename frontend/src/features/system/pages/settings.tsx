@@ -1,13 +1,26 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { Message, Card, Input, Button, Space, Upload } from '@arco-design/web-react';
+import { Message, Card, Input, Button, Space, Upload, InputNumber, Select, Switch, TimePicker } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import DataState from '@/components/DataState';
 import { PermissionGate } from '@/components/PermissionGate';
 import { settingsApi, SystemSetting } from '@/services/settings';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { useSystemInfo } from '@/hooks/use-system-info';
+import { useAccentStore } from '@/store/accent';
+import { useThemeStore } from '@/store/theme';
+import { ACCENT_PRESETS, resolveAccentId } from '@/lib/theme-accent';
+import {
+  formatDurationValue,
+  formatNumberValue,
+  isLegacySettingKey,
+  parseBooleanValue,
+  parseDurationValue,
+  parseNumberValue,
+  resolveSettingControl,
+  supersededBy,
+} from '../settings-field';
 
 const GROUP_LABELS: Record<string, string> = {
   general: '基础信息',
@@ -27,6 +40,155 @@ function resolveFileUrl(url?: string): string {
 }
 
 const DEFAULT_SYSTEM_NAME = '雷犀管理系统';
+
+/**
+ * 单个设置项的控件。
+ *
+ * 判定口径在 `settings-field.ts`（按 key 的语义后缀，而不是拿当前值猜类型）：
+ * 数字走 `InputNumber`、布尔走 `Switch`、枚举走 `Select`、时间点走 `TimePicker`、
+ * 时长（2h/30m/7d）拆成「数字 + 单位」、主题色走带色块的可搜索下拉。
+ *
+ * 控件产出的始终是**字符串**（库内一律字符串），转换只在这里发生一次，
+ * 保证 `settingsApi.bulkUpdate` 收到的形态与改造前一致。
+ */
+function SettingField({
+  setting,
+  value,
+  onChange,
+}: {
+  setting: SystemSetting;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const control = resolveSettingControl(setting.key);
+  const placeholder = setting.label || setting.key;
+  // 色块取当前主题档（暗色用 preset.dark，否则色块暗到看不出色相）
+  const resolvedTheme = useThemeStore((s) => s.resolved);
+
+  if (control.kind === 'switch') {
+    return (
+      <div className="lx-settings-switch">
+        <Switch
+          checked={parseBooleanValue(value)}
+          onChange={(checked) => onChange(checked ? 'true' : 'false')}
+        />
+        <span className="lx-settings-switch-text">
+          {parseBooleanValue(value) ? '已开启' : '已关闭'}
+        </span>
+      </div>
+    );
+  }
+
+  if (control.kind === 'number') {
+    return (
+      <div className="lx-settings-number">
+        <InputNumber
+          value={parseNumberValue(value) ?? undefined}
+          min={control.min}
+          max={control.max}
+          step={control.step ?? 1}
+          onChange={(next) => onChange(formatNumberValue(typeof next === 'number' ? next : null))}
+          placeholder={placeholder}
+          style={{ width: '100%' }}
+        />
+        {control.suffix && <span className="lx-settings-unit">{control.suffix}</span>}
+      </div>
+    );
+  }
+
+  if (control.kind === 'select') {
+    return (
+      <Select
+        value={value || undefined}
+        options={control.options.map((option) => ({ label: option.label, value: option.value }))}
+        onChange={(next) => onChange(String(next))}
+        placeholder={`请选择${placeholder}`}
+        style={{ width: '100%' }}
+      />
+    );
+  }
+
+  if (control.kind === 'time') {
+    return (
+      <TimePicker
+        // 时间点统一 HH:mm：库里就是 `09:00` 这种形态，带秒会让旧值解析失败
+        format="HH:mm"
+        value={value || undefined}
+        onChange={(next) => onChange(next || '')}
+        placeholder={placeholder}
+        style={{ width: '100%' }}
+      />
+    );
+  }
+
+  if (control.kind === 'duration') {
+    const parsed = parseDurationValue(value) ?? { amount: 1, unit: 'h' as const };
+    return (
+      <div className="lx-settings-duration">
+        <InputNumber
+          value={parsed.amount}
+          min={1}
+          max={9999}
+          onChange={(next) =>
+            onChange(formatDurationValue(typeof next === 'number' ? next : null, parsed.unit))
+          }
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        <Select
+          value={parsed.unit}
+          onChange={(next) => onChange(formatDurationValue(parsed.amount, String(next) as 'm' | 'h' | 'd'))}
+          options={[
+            { label: '分钟', value: 'm' },
+            { label: '小时', value: 'h' },
+            { label: '天', value: 'd' },
+          ]}
+          style={{ width: 92, flex: 'none' }}
+        />
+      </div>
+    );
+  }
+
+  if (control.kind === 'color') {
+    // 值的真值是色板 id（库里历史值 blue 也能映射回现行色板）；
+    // 搜索串必须放进 extra：Select 的自定义字段会被 extendChildren 丢掉，
+    // filterOption 收到的 option 是 React 元素，只能从 props.extra 取。
+    const selected = resolveAccentId(value);
+    return (
+      <Select
+        showSearch
+        value={selected}
+        filterOption={(input, option) => {
+          const extra = (option as unknown as { props?: { extra?: unknown } })?.props?.extra;
+          return String(extra ?? '').toLowerCase().includes(String(input).toLowerCase());
+        }}
+        options={ACCENT_PRESETS.map((preset) => ({
+          value: preset.id,
+          extra: preset.name,
+          label: (
+            <span className="lx-accent-option">
+              {/* 色块要用**当前主题**的那一档：暗色下拿亮色值会暗到看不出色相 */}
+              <i
+                className="lx-accent-option-dot"
+                style={{ background: resolvedTheme === 'dark' ? preset.dark : preset.light }}
+              />
+              {preset.name}
+            </span>
+          ),
+        }))}
+        onChange={(next) => onChange(String(next))}
+        style={{ width: '100%', maxWidth: 240 }}
+      />
+    );
+  }
+
+  return (
+    <Input
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+    />
+  );
+}
 
 /**
  * 考勤组中真正被后端业务消费的配置项（打卡/签退判定）。
@@ -70,6 +232,11 @@ export default function SettingsPage() {
     }
     return map;
   }, [settings]);
+
+  const legacySettings = useMemo(
+    () => settings.filter((s) => isLegacySettingKey(s.key)),
+    [settings],
+  );
 
   // 服务端数据就绪（首载或保存后 revalidate）时初始化表单值；
   // 依赖服务端 res 引用（缓存内稳定），避免空数组字面量每次渲染生成新引用而触发死循环
@@ -134,6 +301,11 @@ export default function SettingsPage() {
     try {
       const res = await settingsApi.bulkUpdate(merged);
       if (res.code === 0) {
+        // 主题色是「所见即所得」的配置：存库成功后立刻应用到本机，
+        // 否则管理员改完要刷新页面才看得到效果，会以为没生效。
+        if (merged.some((item) => item.key === 'themeColor')) {
+          useAccentStore.getState().setAccent(values['themeColor']);
+        }
         Message.success('保存成功');
         revalidate();
         // 强制刷新 system:public:info 共享缓存，让标签页标题 / 侧边栏随后读到新值
@@ -222,11 +394,14 @@ export default function SettingsPage() {
 
               {Object.entries(grouped).map(([group, items]) => {
                 if (items.length === 0) return null;
-                let visible = items;
+                // 遗留键（被新键取代的驼峰旧键、测试数据）不进主区：
+                // 改它们没有任何后端消费方，等于给管理员一个假开关
+                let visible = items.filter((s) => !isLegacySettingKey(s.key));
                 if (group === 'attendance') {
-                  visible = items.filter((s) => ACTIVE_ATTENDANCE_KEYS.has(s.key));
+                  visible = visible.filter((s) => ACTIVE_ATTENDANCE_KEYS.has(s.key));
                   if (visible.length === 0) return null;
                 }
+                if (visible.length === 0) return null;
                 return (
                   <Card key={group} title={GROUP_LABELS[group] || group}>
                     <div className="lx-settings-grid">
@@ -241,10 +416,10 @@ export default function SettingsPage() {
                               )}
                             </div>
                             <div className="lx-settings-grid-control">
-                              <Input
+                              <SettingField
+                                setting={s}
                                 value={values[s.key] ?? ''}
-                                onChange={(v) => handleChange(s.key, v)}
-                                placeholder={s.label || s.key}
+                                onChange={(next) => handleChange(s.key, next)}
                               />
                             </div>
                           </div>
@@ -253,6 +428,33 @@ export default function SettingsPage() {
                   </Card>
                 );
               })}
+
+              {/* 历史遗留项：只读展示，说明它被谁取代，避免「改了不生效」的困惑。
+                  这里刻意不用主区的 label/控件两列布局：遗留项没有可编辑控件，
+                  两列会留下一大片空 control 区，反而更像「功能坏了」。 */}
+              {legacySettings.length > 0 && (
+                <Card title="历史遗留配置（不生效）">
+                  <p className="lx-settings-legacy-tip">
+                    以下设置项是早期命名的残留，后端已不再读取。保留只读展示以便核对历史值，
+                    需要调整请改对应的现行项。
+                  </p>
+                  <ul className="lx-settings-legacy-list">
+                    {legacySettings.map((s) => {
+                      const replaced = supersededBy(s.key);
+                      return (
+                        <li key={s.key} className="lx-settings-legacy-row">
+                          <span className="lx-settings-legacy-label">{s.label || s.key}</span>
+                          <code className="lx-settings-legacy-key">{s.key}</code>
+                          <span className="lx-settings-legacy-value">{s.value || '（空）'}</span>
+                          <span className="lx-settings-legacy-replaced">
+                            {replaced ? `→ ${replaced}` : '无对应现行项'}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </Card>
+              )}
             </>
           </DataState>
       </Space>

@@ -169,6 +169,7 @@ export default function ApproverManagementPage() {
       ? [
           {
             title: '操作',
+            fixed: 'right' as const,
             width: 140,
             align: 'center' as const,
             render: (_: unknown, item: ApprovalGroup) => (

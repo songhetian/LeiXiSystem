@@ -217,6 +217,7 @@ export default function ReportsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 110,
       render: (_: any, record: ExportTask) => {

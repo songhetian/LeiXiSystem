@@ -24,11 +24,12 @@ describe('buildTimelineSearchFields - 人员履历搜索字段', () => {
     expect(dept!.options).toEqual([]);
   });
 
-  it('字段顺序为 关键字 → 部门 → 变动类型 → 变动日期', () => {
+  it('字段顺序为 关键字 → 部门 → 变动日期', () => {
+    // 「变动类型」不在搜索表单里：页面上方的类型计数本身就是筛选器，
+    // 两处同时控制同一条件会出现「表单显示全部、列表却只显示晋升」的错位。
     expect(buildTimelineSearchFields([]).map((f) => f.key)).toEqual([
       'keyword',
       'departmentId',
-      'type',
       'range',
     ]);
   });

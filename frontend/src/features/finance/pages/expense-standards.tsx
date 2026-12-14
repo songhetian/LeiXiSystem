@@ -271,6 +271,7 @@ export default function ExpenseStandardsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 190,
       render: (_: any, record: ExpenseStandard) => (

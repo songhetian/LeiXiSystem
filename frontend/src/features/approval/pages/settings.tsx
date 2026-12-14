@@ -572,6 +572,7 @@ export default function ApprovalSettingsPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'action',
       width: 260,
       render: (_: any, record: Workflow) => (

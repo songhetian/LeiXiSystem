@@ -10,7 +10,14 @@ import {
 } from '@arco-design/web-react/icon';
 import PageContainer from '@/components/PageContainer';
 import DataState from '@/components/DataState';
-import { performanceApi, PerformanceCycle, PerformanceCycleCreateDto, PerformanceCycleUpdateDto } from '@/services/performance';
+import {
+  performanceApi,
+  PerformanceCycle,
+  PerformanceCycleCreateDto,
+  PerformanceCycleUpdateDto,
+  SCORE_MODE_OPTIONS,
+  type ScoreMode,
+} from '@/services/performance';
 import { usePermission } from '@/hooks/use-permission';
 import { exportToExcel } from '@/lib/excel';
 import { formatDate, todayStr } from '@/lib/format';
@@ -152,6 +159,7 @@ export default function CyclesPage() {
         startDate,
         endDate,
         status: values.status || 'draft',
+        scoreMode: values.scoreMode || 'hybrid',
       };
       let res;
       if (editing) {
@@ -221,8 +229,10 @@ export default function CyclesPage() {
             startDate: formatDate(editing.startDate, 'YYYY-MM-DD', ''),
             endDate: formatDate(editing.endDate, 'YYYY-MM-DD', ''),
             status: editing.status,
+            // 历史周期无 scoreMode，表单回落 hybrid（与后端默认口径一致）
+            scoreMode: editing.scoreMode ?? 'hybrid',
           }
-        : { name: '', type: 'quarterly', startDate: '', endDate: '', status: 'draft' },
+        : { name: '', type: 'quarterly', startDate: '', endDate: '', status: 'draft', scoreMode: 'hybrid' },
     [editing],
   );
 
@@ -396,6 +406,7 @@ interface CycleFormValues {
   startDate: string;
   endDate: string;
   status: string;
+  scoreMode: ScoreMode;
 }
 
 interface CycleFormModalProps {
@@ -430,6 +441,7 @@ function CycleFormModal({ visible, title, initialValues, confirmLoading = false,
       startDate: values.startDate || '',
       endDate: values.endDate || '',
       status: values.status || 'draft',
+      scoreMode: values.scoreMode || 'hybrid',
     };
     if (!payload.name) return;
     await onOk(payload);
@@ -475,6 +487,16 @@ function CycleFormModal({ visible, title, initialValues, confirmLoading = false,
             ))}
           </Select>
         </FormItem>
+        <FormItem label="评分模式" field="scoreMode">
+          <Select placeholder="请选择评分模式">
+            {SCORE_MODE_OPTIONS.map((opt) => (
+              <Select.Option key={opt.value} value={opt.value}>{opt.label}</Select.Option>
+            ))}
+          </Select>
+        </FormItem>
+        <div className="text-xs text-text-3 -mt-2">
+          混合：有人工分按人工、无分取目标完成度；手动：只认人工评分；自动：只按目标完成度
+        </div>
       </Form>
     </Modal>
   );

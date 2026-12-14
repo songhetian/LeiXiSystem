@@ -13,6 +13,12 @@ jest.mock('@/services/performance', () => ({
     updateCycle: jest.fn(),
     deleteCycle: jest.fn(),
   },
+  // 组件新建周期表单用到评分模式下拉，mock 工厂需同步导出该常量
+  SCORE_MODE_OPTIONS: [
+    { value: 'hybrid', label: '混合（推荐）', description: '有人工评分按人工，无评分自动取目标完成度' },
+    { value: 'manual', label: '手动', description: '只按自评/主管评分，未评分不出分' },
+    { value: 'auto', label: '自动', description: '只按目标加权完成度，忽略人工评分' },
+  ],
 }));
 
 jest.mock('@/lib/excel', () => ({

@@ -501,6 +501,7 @@ function ArticleManage() {
       },
       {
         title: '操作',
+        fixed: 'right',
         dataIndex: 'actions',
         width: 170,
         render: (_v, record) => (

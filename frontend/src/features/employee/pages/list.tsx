@@ -7,6 +7,7 @@ import ProTable, { ProTableColumn, ProTableToolbarAction } from '@/components/Pr
 import StatusTag from '@/components/StatusTag';
 import ModalForm, { FormFieldConfig } from '@/components/ModalForm';
 import EmployeeDetailModal from '@/features/employee/components/EmployeeDetailModal';
+import { isSalaryChanged, summarizeSalaryPreview } from '@/features/employee/lib/salary-preview';
 import EmployeeTagPill from '@/features/employee/components/EmployeeTagPill';
 import { PermissionGate } from '@/components/PermissionGate';
 import { employeeApi, employeeTagApi, Employee, EmployeeListParams, EmployeeTagLite } from '@/services/employee';
@@ -141,6 +142,49 @@ function buildFormFields(
     },
     { key: 'remark', label: '备注', type: 'textarea', placeholder: '请输入备注' },
   ];
+}
+
+/**
+ * 改薪提交前弹确认框：先取后端预览（当前构成 + 改后预估），用户确认后才放行。
+ * 预览接口失败时不阻断，但给出提示让 HR 知道「没看到对比就提交了」。
+ */
+function confirmSalaryChange(
+  employeeId: number,
+  newSalary: number,
+  effectiveMonth?: string,
+): Promise<boolean> {
+  return new Promise(async (resolve) => {
+    let preview;
+    try {
+      preview = await employeeApi.salaryPreview(employeeId, newSalary, effectiveMonth);
+    } catch {
+      Message.warning('未能加载薪资对比预览，请谨慎确认');
+      resolve(true);
+      return;
+    }
+    if (preview.code !== 0 || !preview.data) {
+      resolve(true);
+      return;
+    }
+    const summary = summarizeSalaryPreview(preview.data);
+    // 未实际改动不弹框，直接放行
+    if (!summary.changed) {
+      resolve(true);
+      return;
+    }
+    Modal.confirm({
+      title: summary.title,
+      content: (
+        <div style={{ whiteSpace: 'pre-line', lineHeight: 1.8 }}>
+          {summary.lines.join('\n')}
+        </div>
+      ),
+      okText: '确认修改',
+      cancelText: '返回修改',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
 }
 
 export default function EmployeeListPage() {
@@ -469,6 +513,15 @@ export default function EmployeeListPage() {
           tagIds: Array.isArray(values.tags) && values.tags.length ? (values.tags as number[]) : undefined,
         });
       } else {
+        // 改薪前弹「当前构成 + 改动前后对比」确认，HR 确认后才提交
+        if (isSalaryChanged(editingEmployee!.salary, values.salary)) {
+          const approved = await confirmSalaryChange(
+            editingEmployee!.id,
+            Number(values.salary),
+            values.effectiveMonth ? String(values.effectiveMonth) : undefined,
+          );
+          if (!approved) return;
+        }
         result = await employeeApi.update(editingEmployee!.id, {
           name: values.name,
           departmentId: values.departmentId ? Number(values.departmentId) : undefined,
@@ -549,6 +602,7 @@ export default function EmployeeListPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'action',
       width: 170,
       render: (_: any, record: Employee) => (

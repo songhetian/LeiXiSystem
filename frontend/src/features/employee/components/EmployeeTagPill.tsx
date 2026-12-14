@@ -2,10 +2,10 @@
 
 import type { EmployeeTagLite } from '@/services/employee';
 
-/** 标签色规范化：容错「# 前缀 / 无 # / 3 位短写」，非法输入回退品牌蓝。
+/** 标签色规范化：容错「# 前缀 / 无 # / 3 位短写」，非法输入回退品牌色 `--lx-primary`。
  *  存量数据里可能有人手填过 `4f6ef7` 这类无 # 值，直接透传 Arco Tag 会静默失效。 */
 export function normalizeTagColor(color?: string | null): string {
-  const FALLBACK = '#2455D9';
+  const FALLBACK = '#2E6F8E';
   if (!color) return FALLBACK;
   let c = color.trim().replace(/^#/, '');
   if (/^[0-9a-fA-F]{3}$/.test(c)) {

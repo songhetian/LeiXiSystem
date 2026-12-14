@@ -1,11 +1,17 @@
 import { formatDateTime, formatMoney } from '@/lib/format';
-import type { PayslipDetail, PayslipItem } from '@/services/payslip';
+import type { PayslipDetail, PayslipItem, PayslipSignatureSummary } from '@/services/payslip';
 
 export interface PayslipPrintOptions {
   /** 公司/系统名称，打印稿抬头用；缺省不显示抬头 */
   companyName?: string;
   /** 抬头 Logo 地址；加载失败时自然留空，不占位 */
   logoUrl?: string;
+  /**
+   * 签字凭证：已签显示方式/时间/笔迹，未签留手写签名线。
+   * 笔迹必须用 dataURL（imageDataUrl）——打印稿在新窗口用 Blob 打开，不继承登录态，
+   * 直接引 /uploads/... 会 401 或 404，打出来是破图。
+   */
+  signature?: PayslipSignatureSummary | null;
 }
 
 const escapeHtml = (value: unknown) =>
@@ -65,6 +71,32 @@ export function buildPayslipPrintHtml(
   const deductionItems = payslip.items.filter((item) => item.type === 'deduction');
   const watermarkText = `${payslip.employeeName || '工资条'} · ${payslip.employeeNo || ''} · ${payslip.month}`;
 
+  /**
+   * 签字区：工资条作为签收凭证，打印稿必须有签字位。
+   * 已签给笔迹/方式/时间；未签留虚线签名线（纸质补签后归档仍成立）。
+   */
+  const signature = options.signature ?? null;
+  const signatureSigned = signature?.status === 'signed';
+  const signatureTime = signature?.signedAt ? formatDateTime(signature.signedAt) : '';
+  const signatureSignature = signatureSigned
+    ? `${escapeHtml(signature?.methodLabel || '已签字')}${signatureTime ? ` · ${escapeHtml(signatureTime)}` : ''}${
+        signature?.method === 'click' ? ' · 已确认' : ''
+      }`
+    : '';
+  const signatureBlock = `<div class="sign">
+    <div class="sign-label">员工签字</div>
+    <div class="sign-body">
+      ${
+        signatureSigned
+          ? signature?.imageDataUrl
+            ? `<img src="${escapeHtml(signature.imageDataUrl)}" alt="手写签名" />`
+            : ''
+          : '<span class="sign-blank">未签字</span>'
+      }
+      ${signatureSigned ? `<div class="sign-meta">${signatureSignature}</div>` : '<div class="sign-meta">请在此处签名</div>'}
+    </div>
+  </div>`;
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -102,6 +134,12 @@ export function buildPayslipPrintHtml(
   .summary span { display: block; font-size: 12px; color: #64748b; }
   .summary b { font-size: 18px; font-variant-numeric: tabular-nums; }
   .foot { display: flex; justify-content: space-between; gap: 16px; margin-top: 28px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8; }
+  .sign { display: flex; align-items: flex-end; gap: 16px; margin-top: 24px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; break-inside: avoid; }
+  .sign-label { width: 72px; flex: none; }
+  .sign-body { flex: 1; }
+  .sign-body img { height: 52px; max-width: 260px; object-fit: contain; }
+  .sign-meta { margin-top: 4px; color: #94a3b8; }
+  .sign-blank { display: inline-block; min-width: 180px; border-bottom: 1px dashed #94a3b8; color: #94a3b8; }
 </style>
 </head>
 <body>
@@ -128,6 +166,7 @@ export function buildPayslipPrintHtml(
   ${itemsTable('收入明细', incomeItems)}
   ${itemsTable('扣款明细', deductionItems)}
   ${itemsTable('调整项', payslip.adjustments || [])}
+  ${signatureBlock}
   <div class="foot">
     <span>本工资条仅供本人核对，请勿外传。</span>
     <span>生成时间 ${escapeHtml(generatedAt)}</span>

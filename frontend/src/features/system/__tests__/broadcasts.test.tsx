@@ -4,6 +4,7 @@ import BroadcastsPage from '@/features/system/pages/broadcasts';
 import { broadcastApi } from '@/services/broadcast';
 import { useAuthStore } from '@/store/auth';
 import { clearDataCache } from '@/hooks/use-cached-data';
+import { clearDictCache } from '@/hooks/use-dict';
 
 jest.mock('@/services/broadcast', () => ({
   broadcastApi: {
@@ -11,6 +12,15 @@ jest.mock('@/services/broadcast', () => ({
     getDetail: jest.fn(),
     publish: jest.fn(),
     remove: jest.fn(),
+  },
+}));
+
+// 页面通过 useDepartments 拉部门参考数据：不 mock 就会打到真实 axios，
+// 失败回调（notifyError → Arco Message）在套件结束后才执行，随机炸在下一条用例上
+jest.mock('@/services/system', () => ({
+  systemApi: {
+    listDepartments: jest.fn().mockResolvedValue({ code: 0, data: [] }),
+    listPositions: jest.fn().mockResolvedValue({ code: 0, data: [] }),
   },
 }));
 
@@ -62,6 +72,7 @@ describe('公告管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
     jest.clearAllMocks();
     // 使用 useCachedData 的页面测试必须清空共享缓存，防止跨用例串数据
     clearDataCache();
+    clearDictCache();
     (broadcastApi.getList as jest.Mock).mockResolvedValue({
       code: 0,
       data: { list: mockBroadcasts, page: 1, pageSize: 20, total: 1 },
