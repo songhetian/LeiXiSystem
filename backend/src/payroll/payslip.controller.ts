@@ -4,6 +4,7 @@ import { PermissionGuard } from '../auth/permission.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
 import { PayslipService } from './payslip.service';
 import { verifyPayslipPasswordSchema, type VerifyPayslipPasswordDto } from './dto/verify-password.dto';
+import { signPayslipSchema } from './dto/sign-payslip.dto';
 import { parsePagination } from '../common/pagination.util';
 import { ERROR_CODES } from '../common/error-codes';
 import type { RequestContext } from '../types/fastify';
@@ -82,6 +83,46 @@ export class PayslipController {
     return { code: 0, data };
   }
 
+  /** 本人工资条签字状态（含手写笔迹 dataURL）；未签过也正常返回「待签」 */
+  @Get('me/:id/signature')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission('payroll:my:view')
+  async mySignature(@Param('id', ParseIntPipe) id: number, @Req() req: RequestContext) {
+    const data = await this.payslipService.getMySignature(req!.user.id, id);
+    return { code: 0, data };
+  }
+
+  /**
+   * 本人工资条签字：click=点击确认 / handwriting=手写签名（body.image 传笔迹 dataURL）。
+   * 与查看明细同一把二级密码通行证，CLIENT IP 由服务端记录（不信前端上报）。
+   */
+  @Post('me/:id/signature')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission('payroll:my:view')
+  async signMyPayslip(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: unknown,
+    @Req() req: RequestContext,
+  ) {
+    const parsed = signPayslipSchema.safeParse(body);
+    if (!parsed.success) {
+      // 不用 3018：那个码表示「方式非法」，字段缺失/类型错误的文案要被中央文案改写成同一句
+      throw new BadRequestException({
+        code: ERROR_CODES.PAYSLIP_SIGNATURE_METHOD_INVALID,
+        message: parsed.error.issues[0]?.message || '请选择签字方式',
+      });
+    }
+    const data = await this.payslipService.signMyPayslip(
+      req!.user.id,
+      id,
+      { method: parsed.data.method, image: parsed.data.image },
+      { ip: req!.ip },
+    );
+    return { code: 0, data };
+  }
+
   @Post('me/:id/view')
   @HttpCode(200)
   @UseGuards(PermissionGuard)
@@ -98,6 +139,16 @@ export class PayslipController {
   @RequirePermission('payroll:view')
   async detail(@Param('id', ParseIntPipe) id: number, @Req() req: RequestContext) {
     const data = await this.payslipService.getPayslipDetail(req!.user.id, id);
+    return { code: 0, data };
+  }
+
+  /** 管理端：查看某人工资条的签字状态与笔迹（只读，HR 核对签收） */
+  @Get(':id/signature')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission('payroll:view')
+  async signature(@Param('id', ParseIntPipe) id: number, @Req() req: RequestContext) {
+    const data = await this.payslipService.getPayslipSignature(req!.user.id, id);
     return { code: 0, data };
   }
 

@@ -19,7 +19,13 @@ function createMockPrisma() {
     user: { findUnique: jest.fn() },
     employee: { findFirst: jest.fn() },
     reimbursementType: { findUnique: jest.fn() },
-    reimbursement: { create: jest.fn() },
+    reimbursement: {
+      create: jest.fn(),
+      // 重复提交判定：默认查不到同额单据
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    // 费用标准限额：默认未配置标准
+    expenseStandard: { findMany: jest.fn().mockResolvedValue([]) },
   } as any;
 }
 
@@ -27,7 +33,12 @@ function createMockPrisma() {
 function createDetailMockPrisma() {
   return {
     ...createMockPrisma(),
-    reimbursement: { create: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    reimbursement: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
     approvalWorkflowNode: { findUnique: jest.fn() },
     approvalGroupMember: { findUnique: jest.fn() },
   } as any;
@@ -128,6 +139,152 @@ describe('ReimbursementService · create', () => {
     });
     // 不传 status 时保持既有默认值 pending
     expect(prisma.reimbursement.create.mock.calls[0][0].data.status).toBe('pending');
+  });
+});
+
+/**
+ * 报销单据规则（S25）：费用标准限额、大额必传凭证、24h 内重复提交。
+ * 这三条此前完全缺失：ExpenseStandard 表可配但无消费方，超标单据一路通行；
+ * 同人同额重复提交与大额无凭证同样无人拦截。
+ */
+describe('ReimbursementService · 单据规则（费用标准 / 附件 / 重复提交）', () => {
+  let service: ReimbursementService;
+  let prisma: any;
+
+  const baseParams = {
+    userId: 1,
+    typeCode: 'travel',
+    title: '差旅报销',
+    totalAmount: 100,
+    items: [{ itemType: '市内交通', amount: 100 }],
+  };
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    prisma.user.findUnique.mockResolvedValue({ id: 1, realName: '张三' });
+    prisma.reimbursementType.findUnique.mockResolvedValue({ id: 1, code: 'travel', name: '差旅' });
+    prisma.reimbursement.create.mockImplementation(({ data }: any) => Promise.resolve({ id: 1, ...data }));
+    service = new ReimbursementService(prisma, {} as any, {} as any);
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('明细金额超出费用标准限额时拒绝提交，且不写库', async () => {
+    prisma.expenseStandard.findMany.mockResolvedValue([
+      { id: 1, name: '市内交通', category: '交通', amount: 100, status: 'enabled' },
+    ]);
+
+    const payload = await catchPayload(() =>
+      service.create({ ...baseParams, totalAmount: 500, items: [{ itemType: '市内交通', amount: 500 }] }),
+    );
+
+    expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_OVER_STANDARD);
+    expect(messageOf(payload.code)).toBe('报销金额超出费用标准限额');
+    expect(prisma.reimbursement.create).not.toHaveBeenCalled();
+  });
+
+  it('等额于标准限额时允许提交', async () => {
+    prisma.expenseStandard.findMany.mockResolvedValue([
+      { id: 1, name: '市内交通', category: '交通', amount: 100, status: 'enabled' },
+    ]);
+
+    await service.create(baseParams);
+
+    expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('金额达到 1000 元且无任何附件时拒绝提交', async () => {
+    const payload = await catchPayload(() =>
+      service.create({
+        ...baseParams,
+        totalAmount: 1000,
+        items: [{ itemType: '会议费', amount: 1000 }],
+      }),
+    );
+
+    expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_ATTACHMENT_REQUIRED);
+    expect(prisma.reimbursement.create).not.toHaveBeenCalled();
+  });
+
+  it('大额单据带附件（单据附件或明细凭证）时放行', async () => {
+    await service.create({
+      ...baseParams,
+      totalAmount: 1000,
+      items: [{ itemType: '会议费', amount: 1000 }],
+      attachments: [{ fileName: '发票.pdf', fileUrl: 'https://oss/invoice.pdf' }],
+    });
+
+    expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('24 小时内同类型同金额且仍在流程中的单据存在时拒绝（防重复报销）', async () => {
+    prisma.reimbursement.findFirst.mockResolvedValue({
+      id: 9,
+      reimbursementNo: 'BX202609300001',
+      totalAmount: 100,
+    });
+
+    const payload = await catchPayload(() => service.create(baseParams));
+
+    expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_DUPLICATE_SUBMIT);
+    expect(prisma.reimbursement.create).not.toHaveBeenCalled();
+    // 只查「待提交/审批中」状态与 24 小时窗口
+    const where = prisma.reimbursement.findFirst.mock.calls[0][0].where;
+    expect(where.status).toEqual({ in: ['pending', 'approving'] });
+    expect(where.createdAt.gte).toBeInstanceOf(Date);
+  });
+
+  it('同类型但金额不同的单据不算重复', async () => {
+    prisma.reimbursement.findFirst.mockResolvedValue({
+      id: 9,
+      reimbursementNo: 'BX202609300001',
+      totalAmount: 88,
+    });
+
+    await service.create(baseParams);
+
+    expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('草稿不跑单据规则（允许先存后改），但草稿转提交时补跑', async () => {
+    prisma.expenseStandard.findMany.mockResolvedValue([
+      { id: 1, name: '市内交通', category: '交通', amount: 10, status: 'enabled' },
+    ]);
+
+    await service.create({ ...baseParams, status: 'draft' });
+    expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+
+    // 草稿转提交：规则在 submit 时补跑，超标准直接拒绝且不创建审批实例
+    const draftPrisma: any = {
+      reimbursement: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5,
+          applicantId: 1,
+          typeId: 1,
+          title: '差旅报销',
+          totalAmount: 100,
+          typeCode: 'travel',
+          status: 'draft',
+          approvalInstanceId: null,
+          items: [{ itemType: '市内交通', name: '市内交通', amount: 100, attachmentUrl: null }],
+          attachments: [],
+        }),
+        findFirst: jest.fn().mockResolvedValue(null),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn(),
+      },
+      expenseStandard: { findMany: jest.fn().mockResolvedValue([{ id: 1, name: '市内交通', category: '交通', amount: 10, status: 'enabled' }]) },
+      user: { findUnique: jest.fn().mockResolvedValue({ id: 1, realName: '张三' }) },
+      employee: { findFirst: jest.fn().mockResolvedValue({ departmentId: 6 }) },
+    };
+    const approvalClient: any = { startInstance: jest.fn() };
+    const draftService = new ReimbursementService(draftPrisma, {} as any, approvalClient);
+
+    const payload = await catchPayload(() => draftService.submit(5, 1));
+
+    expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_OVER_STANDARD);
+    expect(draftPrisma.reimbursement.updateMany).not.toHaveBeenCalled();
+    expect(approvalClient.startInstance).not.toHaveBeenCalled();
   });
 });
 
@@ -406,7 +563,10 @@ describe('ReimbursementService · 申请人部门归属（导出范围 + 审批�
         update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: 5, ...data })),
         // submit 先做「approvalInstanceId 为空」的原子占位（CAS），成功后才会建审批实例
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // 提交前的单据规则：默认无重复单据、无费用标准
+        findFirst: jest.fn().mockResolvedValue(null),
       },
+      expenseStandard: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUnique: jest.fn().mockResolvedValue({ id: 1, realName: '张三' }) },
       employee: { findFirst: jest.fn().mockResolvedValue({ departmentId: 6 }) },
     };
@@ -446,8 +606,10 @@ describe('ReimbursementService · submit 并发防护（原子占位）', () => 
         }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: 5, ...data })),
+        findFirst: jest.fn().mockResolvedValue(null),
         ...reimbursement,
       },
+      expenseStandard: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUnique: jest.fn().mockResolvedValue({ id: 1, realName: '张三' }) },
       employee: { findFirst: jest.fn().mockResolvedValue({ departmentId: 6 }) },
     } as any;

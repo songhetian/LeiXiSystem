@@ -44,6 +44,8 @@ export class PayrollService {
     socialSecurity: 500,
     lateDeductionPerTime: 50,
     earlyDeductionPerTime: 50,
+    // ADR-0032：绩效奖金基准（元），等级系数见 payroll-engine.RATING_BONUS_COEFFICIENT
+    performanceBonusBase: 800,
   };
 
   /**
@@ -107,6 +109,31 @@ export class PayrollService {
         }
       }
 
+      // ADR-0032：绩效奖金注入。取覆盖计薪月的绩效周期（active/closed），
+      // 再批量读该周期这批员工的评级，构造 employeeId → rating。
+      // 无周期或未评级 → 空 map，引擎不发绩效奖（默认安全）。
+      const monthStart = new Date(`${month}-01T00:00:00.000Z`);
+      const monthEnd = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0));
+      const ratingCycle = await this.prisma.performanceCycle.findFirst({
+        where: {
+          status: { in: ['active', 'closed'] },
+          startDate: { lte: monthEnd },
+          endDate: { gte: monthStart },
+        },
+        orderBy: { startDate: 'desc' },
+        select: { id: true },
+      });
+      const ratingMap = new Map<number, string>();
+      if (ratingCycle && employeeIds.length > 0) {
+        const reviews = await this.prisma.performanceReview.findMany({
+          where: { cycleId: ratingCycle.id, employeeId: { in: employeeIds }, rating: { not: null } },
+          select: { employeeId: true, rating: true },
+        });
+        for (const r of reviews) {
+          if (r.rating) ratingMap.set(r.employeeId, r.rating);
+        }
+      }
+
       let run;
       try {
         run = await this.prisma.$transaction(async (tx) => {
@@ -128,7 +155,7 @@ export class PayrollService {
             const basicSalary =
               effectiveSalaryMap.get(m.employeeId) ?? Number(m.employee.salary);
             const result = calculatePayroll(
-              { name: m.employee.name, basicSalary },
+              { name: m.employee.name, basicSalary, performanceRating: ratingMap.get(m.employeeId) ?? null },
               {
                 workDays: Number(m.workDays),
                 scheduledDays: Number(m.workDays) + Number(m.absentDays),

@@ -14,6 +14,15 @@ import { validateStateTransition } from './reimbursement-state-machine';
 import { ERROR_CODES } from '../common/error-codes';
 import { generateAutoCode } from '../common/code-gen.util';
 import { sumReimbursementItems } from './reimbursement-items';
+import {
+  duplicateWindowStart,
+  findStandardViolations,
+  requiresAttachment,
+  sameAmount,
+  DUPLICATE_STATUSES,
+  type ExpenseStandardLike,
+  type ReimbursementItemLike,
+} from './reimbursement-rules';
 import { fromCents, toCents } from '../common/money.util';
 import { beijingDateRangeFilter, beijingDateTimeStr } from '../common/date.util';
 import * as ExcelJS from 'exceljs';
@@ -216,6 +225,20 @@ export class ReimbursementService {
       throw new BadRequestException({ code: ERROR_CODES.REIMBURSEMENT_AMOUNT_MISMATCH, message: '明细金额合计与总金额不一致' });
     }
 
+    // 直接提交（默认 pending）时执行单据规则：费用标准限额、附件必传、重复提交。
+    // 草稿（draft）允许先存后改，规则在提交审批时再跑一遍（见 submit）。
+    if ((params.status ?? 'pending') === 'pending') {
+      await this.assertSubmissionRules({
+        applicantId: params.userId,
+        typeId: type.id,
+        itemsTotal,
+        items: params.items,
+        attachmentCount:
+          (params.attachments?.length ?? 0) +
+          params.items.filter((item) => Boolean(item.attachmentUrl)).length,
+      });
+    }
+
     return this.createWithRetry({
       type,
       user,
@@ -238,8 +261,66 @@ export class ReimbursementService {
     return employee?.departmentId ?? null;
   }
 
-  /** 写入报销单；单号在并发下命中唯一索引冲突（P2002）时重新生成并重试 */
-  private async createWithRetry(ctx: {
+  /**
+   * 提交前的单据规则（创建即提交、草稿转提交两条入口共用）。
+   *
+   * 三条护栏都对应真实风险：
+   *  1) 重复提交 —— 同人同类型同金额 24 小时内二次提交，一律拦下（重复报销/重复付款）；
+   *  2) 费用标准 —— `ExpenseStandard` 早已可配，但不消费就等于没配，超标只能靠审批人肉眼比对；
+   *  3) 大额无凭证 —— 金额达到阈值却一个附件都没有，审批与审计都无从核对。
+   */
+  private async assertSubmissionRules(ctx: {
+    applicantId: number;
+    typeId: number;
+    /** 明细合计（= 落库总额） */
+    itemsTotal: number;
+    items: ReadonlyArray<ReimbursementItemLike>;
+    attachmentCount: number;
+  }): Promise<void> {
+    // 1) 重复提交
+    const since = duplicateWindowStart();
+    const duplicated = await this.prisma.reimbursement.findFirst({
+      where: {
+        applicantId: ctx.applicantId,
+        typeId: ctx.typeId,
+        status: { in: [...DUPLICATE_STATUSES] as ('pending' | 'approving')[] },
+        createdAt: { gte: since },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, reimbursementNo: true, totalAmount: true },
+    });
+    if (duplicated && sameAmount(duplicated.totalAmount, ctx.itemsTotal)) {
+      throw new ConflictException({
+        code: ERROR_CODES.REIMBURSEMENT_DUPLICATE_SUBMIT,
+        message: `24 小时内已提交过金额相同的报销单（${duplicated.reimbursementNo ?? duplicated.id}），请勿重复提交`,
+      });
+    }
+
+    // 2) 费用标准限额（只查启用中的标准；限额为 0 视为未设限额）
+    const standards = (await this.prisma.expenseStandard.findMany({
+      where: { status: 'enabled' },
+    })) as ExpenseStandardLike[];
+    const violations = findStandardViolations(ctx.items, standards);
+    if (violations.length > 0) {
+      const detail = violations
+        .map((v) => `${v.itemName} ${v.amount} 元（标准「${v.standardName}」限额 ${v.limit} 元）`)
+        .join('；');
+      throw new BadRequestException({
+        code: ERROR_CODES.REIMBURSEMENT_OVER_STANDARD,
+        message: `以下明细超出费用标准：${detail}`,
+      });
+    }
+
+    // 3) 大额必须上传凭证
+    if (requiresAttachment(ctx.itemsTotal, ctx.attachmentCount)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.REIMBURSEMENT_ATTACHMENT_REQUIRED,
+        message: `报销金额达到或超过 1000 元，请上传发票等凭证附件后再提交`,
+      });
+    }
+  }
+
+  /** 写入报销单；单号在并发下命中唯一索引冲突（P2002）时重新生成并重试 */  private async createWithRetry(ctx: {
     type: any;
     user: any;
     params: any;
@@ -542,7 +623,10 @@ export class ReimbursementService {
 
   // ===== 发起审批 =====
   async submit(id: number, userId: number) {
-    const reim = await this.prisma.reimbursement.findUnique({ where: { id } });
+    const reim = await this.prisma.reimbursement.findUnique({
+      where: { id },
+      include: { items: true, attachments: true },
+    });
     if (!reim) {
       throw new NotFoundException({ code: ERROR_CODES.REIMBURSEMENT_NOT_FOUND, message: '报销单不存在' });
     }
@@ -559,6 +643,21 @@ export class ReimbursementService {
     if (reim.approvalInstanceId) {
       throw new BadRequestException({ code: ERROR_CODES.REIMBURSEMENT_ALREADY_SUBMITTED, message: '已在审批中' });
     }
+
+    // 草稿转提交时补跑单据规则：创建草稿时按设计跳过，否则「先存草稿再提交」会成为绕过通道
+    await this.assertSubmissionRules({
+      applicantId: userId,
+      typeId: reim.typeId,
+      itemsTotal: Number(reim.totalAmount),
+      items: (reim.items ?? []).map((item) => ({
+        itemType: item.itemType,
+        name: item.name,
+        amount: Number(item.amount),
+      })),
+      attachmentCount:
+        (reim.attachments?.length ?? 0) +
+        (reim.items ?? []).filter((item) => Boolean(item.attachmentUrl)).length,
+    });
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
 

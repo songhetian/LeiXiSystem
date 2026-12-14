@@ -33,9 +33,15 @@ function createMockPrisma() {
       count: jest.fn(),
       findUnique: jest.fn(),
       findMany: jest.fn(),
+      // 单据规则：重复提交判定默认查不到同额单据
+      findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
+    },
+    // 单据规则：费用标准限额默认未配置
+    expenseStandard: {
+      findMany: jest.fn().mockResolvedValue([]),
     },
   };
   return mockPrisma;

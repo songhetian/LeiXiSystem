@@ -1,5 +1,13 @@
-import { Injectable, NotFoundException, ForbiddenException, UnauthorizedException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  UnauthorizedException,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
+import { extname } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { DataScopeService, scopeIsEmpty } from '../common/data-scope.service';
@@ -8,6 +16,14 @@ import { LocalFallbackStore } from '../common/local-fallback-store';
 import { fromCents, sumCents } from '../common/money.util';
 import { ERROR_CODES } from '../common/error-codes';
 import { payslipPrivacyKey } from '../common/privacy-key';
+import { FilesService } from '../files/files.service';
+import {
+  SIGNATURE_STORAGE_BIZ_TYPE,
+  isValidSignatureMethod,
+  parseSignatureImageDataUrl,
+  signatureStorageName,
+  summarizeSignature,
+} from './payslip-signature';
 
 type TxClient = Prisma.TransactionClient | PrismaService;
 
@@ -23,6 +39,9 @@ export class PayslipService {
     // 进程内兜底通行证（S23 / D3）：Redis 已配置但不可达时 RedisService.set 静默失败，
     // 只靠 Redis 会让「密码验证通过 → 详情仍 403」死循环，所以本地始终同步写一份。
     @Optional() private readonly local?: LocalFallbackStore,
+    // 笔迹图片存储（local / OSS 由 files 模块按 FILE_STORAGE 决定）。
+    // 可选注入：点击确认不需要存储，历史单测也不带它。
+    @Optional() private readonly files?: FilesService,
   ) {}
 
   async generateFromRun(runId: number, tx?: TxClient) {
@@ -280,10 +299,13 @@ export class PayslipService {
     return { verified: true, expiresInSeconds: PRIVACY_TTL_SECONDS };
   }
 
-  async getMyPayslipDetail(userId: number, payslipId: number) {
-    // 二级密码门禁：薪资明细属高敏数据，未验证一律拒绝。
-    // Redis 故障时用进程内通行证，Redis 未配置同样要求二次验证（不再直通降级）。
-    // 读取顺序：Redis 可用则先读 Redis，未命中（含断连时返回 null）再回落本地。
+  /**
+   * 二级密码门禁（看明细与签字共用一把通行证）。
+   *
+   * Redis 故障时用进程内通行证，Redis 未配置同样要求二次验证（不再直通降级）。
+   * 读取顺序：Redis 可用则先读 Redis，未命中（含断连时返回 null）再回落本地。
+   */
+  private async assertPrivacyPassed(userId: number): Promise<void> {
     const key = this.privacyKey(userId);
     const redisOn = this.redis.isEnabled;
     const pass = (redisOn ? await this.redis.get(key) : null) ?? this.local?.get(key) ?? null;
@@ -293,6 +315,24 @@ export class PayslipService {
         message: '查看工资条需先完成二级密码验证',
       });
     }
+  }
+
+  /** 员工端「本人工资条」加载：档案缺失与他人工资条统一按 3011，避免探测 */
+  private async loadOwnedPayslip(userId: number, payslipId: number) {
+    const employee = await this.prisma.employee.findUnique({ where: { userId } });
+    if (!employee) {
+      throw new NotFoundException({ code: ERROR_CODES.PAYSLIP_NOT_FOUND, message: '工资条不存在' });
+    }
+    const payslip = await this.prisma.payslip.findUnique({ where: { id: payslipId } });
+    if (!payslip || payslip.employeeId !== employee.id) {
+      throw new NotFoundException({ code: ERROR_CODES.PAYSLIP_NOT_FOUND, message: '工资条不存在' });
+    }
+    return { employee, payslip };
+  }
+
+  async getMyPayslipDetail(userId: number, payslipId: number) {
+    // 二级密码门禁：薪资明细属高敏数据，未验证一律拒绝。
+    await this.assertPrivacyPassed(userId);
 
     const employee = await this.prisma.employee.findUnique({
       where: { userId },
@@ -350,6 +390,164 @@ export class PayslipService {
   }
 
   /**
+   * 读取本人工资条签字状态（含手写笔迹 dataURL）。
+   *
+   * 与详情同一把二级密码通行证：签字凭证本身含员工姓名/笔迹，不能免验证读取。
+   * 未签过一律返回「待签」摘要而不是抛错，页面直接渲染即可。
+   */
+  async getMySignature(userId: number, payslipId: number) {
+    await this.assertPrivacyPassed(userId);
+    await this.loadOwnedPayslip(userId, payslipId);
+
+    const record = await this.prisma.payslipSignature.findUnique({ where: { payslipId } });
+    const summary = summarizeSignature(record);
+    return { ...summary, imageDataUrl: await this.readSignatureDataUrl(summary.imageUrl) };
+  }
+
+  /**
+   * 签发工资条（员工本人）。
+   *
+   * 两档口径（见 payslip-signature.ts）：
+   * - click：只留状态 + 时间 + IP；
+   * - handwriting：先校验并落盘笔迹图片，再把入库 URL 写进凭证。
+   *
+   * 重签走 upsert（payslip_signatures 对 payslipId 唯一）：同一张工资条只有一份凭证，
+   * 且 click 重签必须把旧笔迹显式清空，否则会残留上一位的签名图。
+   */
+  async signMyPayslip(
+    userId: number,
+    payslipId: number,
+    input: { method?: unknown; image?: unknown },
+    meta: { ip?: string } = {},
+  ) {
+    await this.assertPrivacyPassed(userId);
+    const { employee } = await this.loadOwnedPayslip(userId, payslipId);
+
+    if (!isValidSignatureMethod(input?.method)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PAYSLIP_SIGNATURE_METHOD_INVALID,
+        message: '签字方式不合法，仅支持点击确认或手写签名',
+      });
+    }
+    const method = input.method;
+
+    let imageUrl: string | null = null;
+    if (method === 'handwriting') {
+      const parsed = parseSignatureImageDataUrl(input.image);
+      if (!parsed.ok) {
+        throw new BadRequestException(
+          parsed.reason === 'size'
+            ? {
+                code: ERROR_CODES.PAYSLIP_SIGNATURE_IMAGE_TOO_LARGE,
+                message: '手写签名图片过大，请重新签写',
+              }
+            : {
+                code: ERROR_CODES.PAYSLIP_SIGNATURE_IMAGE_INVALID,
+                message: '手写签名图片无效，请重新签写',
+              },
+        );
+      }
+      if (!this.files) {
+        // 存储不可用时报错而不是「签了但没凭证」：签收凭证不能静默丢图
+        throw new BadRequestException({
+          code: ERROR_CODES.PAYSLIP_SIGNATURE_IMAGE_INVALID,
+          message: '手写签名存储不可用，请改用点击确认',
+        });
+      }
+      const saved = await this.files.save(
+        parsed.image.buffer,
+        signatureStorageName(payslipId, parsed.image.ext),
+        SIGNATURE_STORAGE_BIZ_TYPE,
+      );
+      imageUrl = saved.url;
+    }
+
+    const signedAt = new Date();
+    const clientIp = meta?.ip?.trim() || null;
+    const data = {
+      employeeId: employee.id,
+      method,
+      status: 'signed',
+      signedAt,
+      clientIp,
+      signatureImage: imageUrl,
+    };
+
+    const record = await this.prisma.payslipSignature.upsert({
+      where: { payslipId },
+      create: { payslipId, ...data },
+      update: data,
+    });
+
+    return { ...summarizeSignature(record), imageDataUrl: null };
+  }
+
+  /**
+   * 管理端读取某人工资条的签字状态（HR 核对签收用，只读）。
+   * 权限口径与详情一致：数据权限（全量 / 部门 / 仅本人），越权统一 3011。
+   */
+  async getPayslipSignature(userId: number, payslipId: number) {
+    const payslip = await this.prisma.payslip.findUnique({
+      where: { id: payslipId },
+      include: { employee: { select: { id: true, department: { select: { id: true } } } } },
+    });
+    if (!payslip) {
+      throw new NotFoundException({ code: ERROR_CODES.PAYSLIP_NOT_FOUND, message: '工资条不存在' });
+    }
+    await this.assertPayslipAccess(userId, payslip);
+
+    const record = await this.prisma.payslipSignature.findUnique({ where: { payslipId } });
+    const summary = summarizeSignature(record);
+    return { ...summary, imageDataUrl: await this.readSignatureDataUrl(summary.imageUrl) };
+  }
+
+  /**
+   * 把入库笔迹地址回读成 dataURL。
+   *
+   * 打印稿在新窗口用 Blob 打开，**不继承登录态**，`/files/serve?path=...` 会 401；
+   * 且员工不一定有 file:view 权限。内嵌 dataURL 才能让「打印 / 另存 PDF」带上签字。
+   * 文件缺失或存储不可达时降级为 null —— 不能因为丢了张笔迹图就让工资条打不开。
+   */
+  private async readSignatureDataUrl(url: string | null): Promise<string | null> {
+    if (!url || !this.files) return null;
+    try {
+      const { stream } = await this.files.openStream(url);
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+      }
+      const buffer = Buffer.concat(chunks);
+      if (buffer.length === 0) return null;
+      const ext = extname(url).toLowerCase();
+      const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+      return `data:${mime};base64,${buffer.toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 管理端工资条访问权：数据权限（全量 / 部门范围 / 仅本人），
+   * 越权与不存在统一按 3011 处理，避免通过错误码探测他人工资条是否存在。
+   */
+  private async assertPayslipAccess(
+    userId: number,
+    payslip: { employeeId: number; employee?: { department?: { id: number } | null } | null },
+  ): Promise<void> {
+    const scope = await this.dataScope.visibleScope(userId);
+    const departmentId = payslip.employee?.department?.id ?? null;
+    const allowed = scopeIsEmpty(scope)
+      ? false
+      : scope.all ||
+        (scope.selfEmployeeId ? payslip.employeeId === scope.selfEmployeeId : false) ||
+        (departmentId !== null && scope.ids.includes(departmentId));
+
+    if (!allowed) {
+      throw new NotFoundException({ code: ERROR_CODES.PAYSLIP_NOT_FOUND, message: '工资条不存在' });
+    }
+  }
+
+  /**
    * 管理端工资条详情（HR 核对用）。
    *
    * 与员工端详情返回同一套派生金额与归属信息，但授权口径不同：
@@ -375,17 +573,7 @@ export class PayslipService {
       throw new NotFoundException({ code: ERROR_CODES.PAYSLIP_NOT_FOUND, message: '工资条不存在' });
     }
 
-    const scope = await this.dataScope.visibleScope(userId);
-    const departmentId = payslip.employee?.department?.id ?? null;
-    const allowed = scopeIsEmpty(scope)
-      ? false
-      : scope.all ||
-        (scope.selfEmployeeId ? payslip.employeeId === scope.selfEmployeeId : false) ||
-        (departmentId !== null && scope.ids.includes(departmentId));
-
-    if (!allowed) {
-      throw new NotFoundException({ code: ERROR_CODES.PAYSLIP_NOT_FOUND, message: '工资条不存在' });
-    }
+    await this.assertPayslipAccess(userId, payslip);
 
     const items = JSON.parse(payslip.itemsJson);
     const { employee, ...rest } = payslip;

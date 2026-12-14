@@ -1,6 +1,8 @@
 import {
   calculatePayroll,
   assertPayrollBalanced,
+  performanceBonusForRating,
+  RATING_BONUS_COEFFICIENT,
   PayrollItem,
   AttendanceSnapshot,
   PayrollConfig,
@@ -168,5 +170,76 @@ describe('calculatePayroll — 早退扣款逻辑', () => {
     );
     const earlyDeductItem = result.items.find((i: PayrollItem) => i.code === 'earlyDeduct');
     expect(earlyDeductItem).toBeUndefined();
+  });
+});
+
+describe('绩效奖金：等级 × 系数（正式规则）', () => {
+  const baseConfig: PayrollConfig = {
+    fullAttendanceBonus: 200,
+    mealAllowancePerDay: 10,
+    socialSecurity: 500,
+    performanceBonusBase: 800,
+  };
+  const snapshot: AttendanceSnapshot = {
+    workDays: 21,
+    scheduledDays: 21,
+    absentDays: 0,
+    lateCount: 0,
+    earlyCount: 0,
+    noLeave: true,
+    overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
+  };
+
+  it('系数表口径：S1.5 / A1.2 / B1.0 / C0.7 / D0.4', () => {
+    expect(RATING_BONUS_COEFFICIENT).toEqual({ S: 1.5, A: 1.2, B: 1.0, C: 0.7, D: 0.4 });
+  });
+
+  it('各等级按 基准 × 系数 定点计算', () => {
+    expect(performanceBonusForRating(800, 'S')).toBe(1200);
+    expect(performanceBonusForRating(800, 'A')).toBe(960);
+    expect(performanceBonusForRating(800, 'B')).toBe(800);
+    expect(performanceBonusForRating(800, 'C')).toBe(560);
+    expect(performanceBonusForRating(800, 'D')).toBe(320);
+  });
+
+  it('算薪时把绩效奖金作为独立薪资项写入（code=performanceBonus）', () => {
+    const result = calculatePayroll(
+      { name: '张三', basicSalary: 5000, performanceRating: 'A' },
+      snapshot,
+      baseConfig,
+    );
+    const item = result.items.find((i) => i.code === 'performanceBonus');
+    expect(item?.name).toBe('绩效奖金');
+    expect(item?.amount).toBe(960);
+  });
+
+  it('基准为 0 时不产生绩效奖金项（默认关闭，不破坏历史）', () => {
+    const result = calculatePayroll(
+      { name: '张三', basicSalary: 5000, performanceRating: 'A' },
+      snapshot,
+      { ...baseConfig, performanceBonusBase: 0 },
+    );
+    expect(result.items.find((i) => i.code === 'performanceBonus')).toBeUndefined();
+  });
+
+  it('无有效绩效等级时不发绩效奖（避免无数据也拿满额）', () => {
+    expect(performanceBonusForRating(800, null)).toBe(0);
+    expect(performanceBonusForRating(800, 'X' as any)).toBe(0);
+    const result = calculatePayroll(
+      { name: '张三', basicSalary: 5000, performanceRating: null },
+      snapshot,
+      baseConfig,
+    );
+    expect(result.items.find((i) => i.code === 'performanceBonus')).toBeUndefined();
+  });
+
+  it('绩效奖金参与定点合计，total 恒等于明细累加', () => {
+    const result = calculatePayroll(
+      { name: '张三', basicSalary: 5000, performanceRating: 'S' },
+      snapshot,
+      baseConfig,
+    );
+    // total 是元，明细累加也按元（float 相加在本例恰为整数，避免引入 fromCents）
+    expect(result.total).toBe(result.items.reduce((s, i) => s + i.amount, 0));
   });
 });

@@ -51,6 +51,13 @@ function createMockPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
     },
+    // ADR-0032：绩效奖金读取计薪月所属周期的评级；默认无周期/无评级
+    performanceCycle: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    performanceReview: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     payslip: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
@@ -367,6 +374,59 @@ describe('PayrollService', () => {
       // 写库边界为定点 Decimal（@db.Decimal(12,2)），非浮点 number
       expect(base.amount.toNumber()).toBe(10000);
       expect(base.amount.toFixed(2)).toBe('10000.00');
+    });
+
+    it('计薪月所属周期有绩效评级时，写入绩效奖金项（基准×系数）', async () => {
+      prisma.payrollRun.findUnique.mockResolvedValue(null);
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 21,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          overtimeWeekdayHours: 0,
+          overtimeWeekendHours: 0,
+          overtimeHolidayHours: 0,
+          employee: { id: 1, name: '张三', salary: 5000 },
+        },
+      ]);
+      prisma.performanceCycle.findFirst.mockResolvedValue({ id: 5 });
+      prisma.performanceReview.findMany.mockResolvedValue([
+        { employeeId: 1, rating: 'A' }, // A 系数 1.2 → 基准 800 × 1.2 = 960
+      ]);
+      prisma._mockTx.payrollRun.create.mockResolvedValue({ id: 1, month: '2025-09', status: 'draft' });
+      prisma._mockTx.payrollDetail.createMany.mockResolvedValue({ count: 1 });
+      prisma._mockTx.payrollRun.update.mockImplementation(async (args: any) => args.data);
+
+      await service.createRun('2025-09', 1);
+
+      const created = prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data;
+      const perf = created.find((d: any) => d.itemCode === 'performanceBonus');
+      expect(perf).toBeDefined();
+      expect(perf.amount.toNumber()).toBe(960);
+    });
+
+    it('无绩效周期时仍正常算薪，不产生绩效奖金项', async () => {
+      prisma.payrollRun.findUnique.mockResolvedValue(null);
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1, workDays: 21, absentDays: 0, lateCount: 0, earlyCount: 0,
+          unpaidLeaveMinutes: 0, overtimeWeekdayHours: 0, overtimeWeekendHours: 0,
+          overtimeHolidayHours: 0, employee: { id: 1, name: '张三', salary: 5000 },
+        },
+      ]);
+      prisma.performanceCycle.findFirst.mockResolvedValue(null);
+      prisma._mockTx.payrollRun.create.mockResolvedValue({ id: 1, month: '2025-09', status: 'draft' });
+      prisma._mockTx.payrollDetail.createMany.mockResolvedValue({ count: 1 });
+      prisma._mockTx.payrollRun.update.mockImplementation(async (args: any) => args.data);
+
+      await service.createRun('2025-09', 1);
+
+      const created = prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data;
+      expect(created.find((d: any) => d.itemCode === 'performanceBonus')).toBeUndefined();
+      expect(prisma.performanceReview.findMany).not.toHaveBeenCalled();
     });
   });
 

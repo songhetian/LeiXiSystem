@@ -21,4 +21,12 @@ describe('PayslipController — 端点权限矩阵', () => {
   it('管理列表保持 payroll:view（回归保护）', () => {
     expect(permOf('list')).toBe('payroll:view');
   });
+
+  // 签字是工资条凭证的写操作：员工端必须同 payroll:my:view，
+  // 管理端只读签字状态也必须受 payroll:view 约束（不能靠登录态裸奔）
+  it('签字端点与详情端点同权限口径', () => {
+    expect(permOf('mySignature')).toBe('payroll:my:view');
+    expect(permOf('signMyPayslip')).toBe('payroll:my:view');
+    expect(permOf('signature')).toBe('payroll:view');
+  });
 });

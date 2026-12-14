@@ -9,9 +9,29 @@
 
 import { toCents, fromCents, sumCents, round2 } from '../../common/money.util';
 
+/** 绩效等级（与 performance/engine/score.ts 的 Rating 同值域，此处本地声明避免跨域模块依赖） */
+export type PerformanceRating = 'S' | 'A' | 'B' | 'C' | 'D';
+
+/** 绩效等级 → 奖金系数（ADR-0032）：S1.5 / A1.2 / B1.0 / C0.7 / D0.4 */
+export const RATING_BONUS_COEFFICIENT: Record<PerformanceRating, number> = {
+  S: 1.5,
+  A: 1.2,
+  B: 1.0,
+  C: 0.7,
+  D: 0.4,
+};
+
+/** 无有效等级返回 0（不发绩效奖），避免未评级员工也拿满额 */
+export function performanceBonusForRating(base: number, rating: unknown): number {
+  if (typeof rating !== 'string' || !(rating in RATING_BONUS_COEFFICIENT)) return 0;
+  return round2(base * RATING_BONUS_COEFFICIENT[rating as PerformanceRating]);
+}
+
 export interface EmployeePayrollInput {
   name: string;
   basicSalary: number;
+  /** 员工当期绩效等级（由 service 从绩效周期读取注入；引擎不碰库） */
+  performanceRating?: PerformanceRating | string | null;
 }
 
 export interface OvertimeHours {
@@ -36,6 +56,8 @@ export interface PayrollConfig {
   socialSecurity: number;
   lateDeductionPerTime?: number;
   earlyDeductionPerTime?: number;
+  /** 绩效奖金基准（元）；缺省/为 0 时不产生绩效奖金项（默认关闭） */
+  performanceBonusBase?: number;
 }
 
 export interface PayrollItem {
@@ -105,6 +127,12 @@ export function calculatePayroll(
     snapshot.noLeave;
   if (fullAttendance && cfg.fullAttendanceBonus > 0) {
     items.push({ code: 'bonus', name: '全勤奖', amount: round2(cfg.fullAttendanceBonus) });
+  }
+
+  // 绩效奖金（ADR-0032）：基准 × 等级系数，默认关闭；无有效等级不发
+  const perfBonus = performanceBonusForRating(cfg.performanceBonusBase ?? 0, emp.performanceRating);
+  if (perfBonus > 0) {
+    items.push({ code: 'performanceBonus', name: '绩效奖金', amount: perfBonus });
   }
 
   if (cfg.mealAllowancePerDay > 0 && snapshot.workDays > 0) {
