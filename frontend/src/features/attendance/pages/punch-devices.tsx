@@ -132,6 +132,7 @@ export default function PunchDevicesPage() {
     { title: '最后同步', dataIndex: 'lastSyncTime', width: 180 },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 180,
       render: (_: any, record: PunchDevice) => (

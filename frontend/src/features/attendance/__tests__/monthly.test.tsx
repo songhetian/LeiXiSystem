@@ -207,10 +207,14 @@ describe('AttendanceMonthlyPage', () => {
       expect(screen.getByTestId('col-department')).toHaveTextContent('部门');
       expect(screen.getByTestId('col-month')).toHaveTextContent('月份');
       expect(screen.getByTestId('col-workDays')).toHaveTextContent('出勤天数');
-      expect(screen.getByTestId('col-lateCount')).toHaveTextContent('迟到次数');
+      // 钉钉对齐列：休息天数 / 工作时长 / 迟到分级 / 缺卡方向 / 请假按类型分桶
+      expect(screen.getByTestId('col-restDays')).toHaveTextContent('休息天数');
+      expect(screen.getByTestId('col-workMinutes')).toHaveTextContent('工作时长');
+      expect(screen.getByTestId('col-lateCount')).toHaveTextContent('迟到(严重/旷工)');
+      expect(screen.getByTestId('col-missingInCount')).toHaveTextContent('缺卡(上/下)');
       expect(screen.getByTestId('col-earlyCount')).toHaveTextContent('早退次数');
       expect(screen.getByTestId('col-absentDays')).toHaveTextContent('缺勤天数');
-      expect(screen.getByTestId('col-leaveMinutes')).toHaveTextContent('请假时长');
+      expect(screen.getByTestId('col-leaveDetails')).toHaveTextContent('请假明细');
       expect(screen.getByTestId('col-overtimeHours')).toHaveTextContent('加班时长');
       expect(screen.getByTestId('col-status')).toHaveTextContent('状态');
       expect(screen.getByTestId('col-operation')).toHaveTextContent('操作');
@@ -234,13 +238,13 @@ describe('AttendanceMonthlyPage', () => {
       expect(screen.getByTestId('cell-1-month')).toHaveTextContent('2026-08');
     });
 
-    it('renders leaveMinutes as hours and overtimeHours with h suffix', async () => {
+    it('renders leave details as days and overtimeHours with h suffix', async () => {
       render(<AttendanceMonthlyPage />);
       await waitFor(() => {
         expect(screen.getAllByTestId('table-row')).toHaveLength(2);
       });
-      // 240 分钟 => 4.0h
-      expect(screen.getByTestId('cell-1-leaveMinutes')).toHaveTextContent('4.0h');
+      // 没有分桶明细时回落成汇总小时数：240 分钟 => 4.0h
+      expect(screen.getByTestId('cell-1-leaveDetails')).toHaveTextContent('4.0h');
       expect(screen.getByTestId('cell-1-overtimeHours')).toHaveTextContent('8h');
     });
 

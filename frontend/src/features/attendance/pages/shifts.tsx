@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useState } from 'react';
 import { Message, Modal, Button } from '@arco-design/web-react';
@@ -271,7 +271,7 @@ export default function ShiftsPage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {data.map((shift) => {
-              const color = shift.color || '#2455D9';
+              const color = shift.color || '#2E6F8E';
               const isActive = shift.isActive !== false;
               return (
                 <div
@@ -389,7 +389,7 @@ export default function ShiftsPage() {
           useGlobalThreshold: editingShift.useGlobalThreshold !== false,
           description: editingShift.description || '',
           isActive: editingShift.isActive !== false,
-          color: editingShift.color || '#2455D9',
+          color: editingShift.color || '#2E6F8E',
         } : {
           name: '',
           departmentId: 'global',

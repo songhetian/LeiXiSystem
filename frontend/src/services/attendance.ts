@@ -148,10 +148,109 @@ export interface MonthlyRecord {
   leaveMinutes: number;
   /** 其中无薪假分钟数：只有无薪假会取消全勤奖 */
   unpaidLeaveMinutes?: number;
+  /** 休息天数（含法定节假日），钉钉月报同字段 */
+  restDays?: number;
+  /** 应出勤天数（含请假/旷工，不含休息日）与出勤率（百分比） */
+  shouldWorkDays?: number;
+  attendanceRate?: number;
+  /** 迟到累计折算的旷工天数（独立字段，不并入 absentDays） */
+  lateToAbsentDays?: number;
+  /** 当月累计工作时长（分钟） */
+  workMinutes?: number;
+  /** 严重迟到 / 旷工迟到：是 lateCount 的子集，不叠加计数 */
+  seriousLateCount?: number;
+  seriousLateMinutes?: number;
+  absentLateCount?: number;
+  /** 上班缺卡 / 下班缺卡次数（钉钉分两列） */
+  missingInCount?: number;
+  missingOutCount?: number;
+  /** 加班按「补偿方式 × 日类型」分桶（来自已批加班申请） */
+  compTimeWeekdayHours?: number;
+  compTimeWeekendHours?: number;
+  compTimeHolidayHours?: number;
+  overtimePayWeekdayHours?: number;
+  overtimePayWeekendHours?: number;
+  overtimePayHolidayHours?: number;
+  /** 请假按假期类型分桶的明细 */
+  leaveDetails?: MonthlyLeaveDetail[];
   status: string;
   confirmedBy?: number | null;
   confirmedAt?: string | null;
   employee?: MonthlyRecordEmployee;
+}
+
+/** 月报请假明细（按假期类型分桶） */
+export interface MonthlyLeaveDetail {
+  vacationTypeCode: string;
+  vacationTypeName: string;
+  minutes: number;
+  days: number;
+  unit: 'day' | 'hour' | string;
+  unpaidMinutes: number;
+}
+
+/** 逐日格视图：每人每天一格 + 当天事件（钉钉「考勤结果」列） */
+export interface DailyGridCell {
+  date: string;
+  status: string | null;
+  text: string;
+  lateMinutes?: number;
+  earlyMinutes?: number;
+  workMinutes?: number;
+  events: string[];
+}
+
+export interface DailyGridRow {
+  employeeId: number;
+  employeeNo: string;
+  name: string;
+  departmentName: string | null;
+  summary: {
+    workDays: number;
+    restDays: number;
+    workMinutes: number;
+    lateCount: number;
+    seriousLateCount: number;
+    absentLateCount: number;
+    absentDays: number;
+    missingInCount: number;
+    missingOutCount: number;
+    overtimeHours: number;
+  };
+  days: DailyGridCell[];
+}
+
+export interface DailyGridResult {
+  code: number;
+  message?: string;
+  data?: { month: string; dates: string[]; rows: DailyGridRow[] };
+}
+
+/** 调休余额（纯推导：已批转调休加班 − 已批调休请假） */
+export interface CompTimeBalance {
+  accruedHours: number;
+  usedHours: number;
+  balanceHours: number;
+  overtimeRecords: { date: string; hours: number }[];
+  leaveRecords: { date: string; typeName: string; hours: number }[];
+}
+
+/** 考勤组（钉钉式「一组共享默认班次的人」） */
+export interface AttendanceGroup {
+  id: number;
+  code: string;
+  name: string;
+  departmentId?: number | null;
+  department?: { id: number; name: string } | null;
+  shiftId?: number | null;
+  shift?: { id: number; name: string; startTime: string; endTime: string } | null;
+  leaderId?: number | null;
+  /** 轮转班次序列（钉钉「排班周期」）：按周期依次轮换，为空则整组用默认班次 */
+  rotationShiftIds?: number[] | null;
+  rotationCycleDays?: number;
+  status: string;
+  description?: string | null;
+  employeeCount?: number;
 }
 
 export interface MonthlyListParams {
@@ -316,7 +415,10 @@ export interface ScheduleMatrixResult {
 export interface ScheduleResult {
   code: number;
   message?: string;
-  data?: Schedule;
+  data?: Schedule & {
+    /** 保存成功但因月报已确认等原因未能重算日报的天数（>0 时前端需提示） */
+    recalcSkipped?: number;
+  };
 }
 
 export interface BatchResult {
@@ -324,6 +426,8 @@ export interface BatchResult {
   message?: string;
   data?: {
     count: number;
+    /** 批量写入成功但未重算日报的条数（月报已确认时后端跳过重算） */
+    recalcSkipped?: number;
   };
 }
 
@@ -622,6 +726,27 @@ export interface MakeupListResult {
 
 // ========== 打卡 ==========
 
+/**
+ * 打卡位置上报（ADR-0027）：全部可选。
+ * 浏览器拿不到定位时整包省略，由后端按内网 IP 兜底判定。
+ */
+export interface PunchLocationPayload {
+  latitude?: number;
+  longitude?: number;
+  accuracy?: number;
+  /** 位置异常时员工填写的原因（后端 2020 错误后补传） */
+  locationNote?: string;
+}
+
+/** 后端返回的位置判定结论（只展示，不参与迟到/早退计算） */
+export interface PunchLocationResult {
+  status: 'normal' | 'network' | 'suspicious' | 'outside' | 'unavailable' | 'home';
+  distanceMeters?: number | null;
+  accuracy?: number | null;
+  needsReview?: boolean;
+  message: string;
+}
+
 export interface PunchResult {
   status: string;
   clockInTime?: string;
@@ -630,6 +755,17 @@ export interface PunchResult {
   lateMinutes?: number;
   earlyMinutes?: number;
   workHours?: number;
+  location?: PunchLocationResult;
+}
+
+/** 启用中的打卡点（公司电子围栏） */
+export interface PunchFence {
+  id: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radius: number;
+  networkCidrs?: string | null;
 }
 
 export interface PunchTodayResult {
@@ -646,6 +782,9 @@ export interface PunchTodayResult {
     shift?: { id: number; name: string; startTime: string; endTime: string; isNextDay: boolean; color?: string; isRest?: boolean } | null;
     hasSchedule?: boolean;
     isRestDay?: boolean;
+    /** 位置策略：office 需在围栏内 / home 居家免检 / any 外勤免检 */
+    punchPolicy?: 'office' | 'home' | 'any';
+    locations?: PunchFence[];
     clockIn?: { allowed: boolean; message: string };
     clockOut?: { allowed: boolean; message: string };
   } | null;
@@ -663,6 +802,52 @@ export interface AttendanceSettings {
   earlyClockInMinutes: number;
   makeupDaysLimit: number;
   makeupMonthlyLimit: number;
+}
+
+// ========== 定位异常审核（ADR-0027 批次四） ==========
+
+/** 一条待审/已审的定位异常打卡（含员工姓名与部门，便于人事判断） */
+export interface LocationReviewRow {
+  id: number;
+  employeeNo: string;
+  employeeName: string | null;
+  departmentName: string | null;
+  punchTime: string;
+  punchType: string | null;
+  deviceNo: string;
+  /** 位置结论：suspicious / outside / unavailable 三种才进审核队列 */
+  locationStatus: string;
+  distanceMeters: number | null;
+  accuracy: number | null;
+  clientIp: string | null;
+  locationNote: string | null;
+  /** 审核态：pending 待审 / approved 已认可 / voided 已作废 */
+  locationReviewStatus: string | null;
+  locationReviewedBy: number | null;
+  locationReviewedAt: string | null;
+  locationReviewNote: string | null;
+}
+
+export interface LocationReviewListParams {
+  page?: number;
+  pageSize?: number;
+  employeeNo?: string;
+  locationStatus?: string;
+  /** pending（默认）/ approved / voided / all */
+  reviewStatus?: string;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface LocationReviewListResult {
+  code: number;
+  message?: string;
+  data?: {
+    list: LocationReviewRow[];
+    total: number;
+    page: number;
+    pageSize: number;
+  };
 }
 
 // ========== API ==========
@@ -703,6 +888,59 @@ export const attendanceApi = {
   exportMonthlyUrl(month: string): string {
     return `/api/v1/reports/attendance-monthly/export?month=${month}`;
   },
+  /** 逐日格视图（钉钉「考勤结果」列）：一次返回整月矩阵，不分页 */
+  getDailyGrid(params: {
+    month: string;
+    departmentId?: number;
+    employeeId?: number;
+  }): Promise<DailyGridResult> {
+    return request.get('/attendance/monthly/daily-grid', { params });
+  },
+  /** 调休余额（纯推导，不建余额表） */
+  getCompTimeBalance(employeeId: number): Promise<{ code: number; data?: CompTimeBalance }> {
+    return request.get('/attendance/monthly/comp-time-balance', { params: { employeeId } });
+  },
+  // 考勤组
+  getAttendanceGroups(params: {
+    departmentId?: number;
+    keyword?: string;
+    status?: string;
+  } = {}): Promise<{ code: number; data?: { list: AttendanceGroup[]; total: number } }> {
+    return request.get('/attendance/groups', { params });
+  },
+  createAttendanceGroup(data: Partial<AttendanceGroup>): Promise<{ code: number; data?: AttendanceGroup }> {
+    return request.post('/attendance/groups', data);
+  },
+  updateAttendanceGroup(
+    id: number,
+    data: Partial<AttendanceGroup>,
+  ): Promise<{ code: number; data?: AttendanceGroup }> {
+    return request.put(`/attendance/groups/${id}`, data);
+  },
+  removeAttendanceGroup(id: number): Promise<{ code: number }> {
+    return request.delete(`/attendance/groups/${id}`);
+  },
+  getAttendanceGroupMembers(
+    id: number,
+  ): Promise<{ code: number; data?: { employees: { id: number; name: string; employeeNo: string }[] } }> {
+    return request.get(`/attendance/groups/${id}/members`);
+  },
+  setAttendanceGroupMembers(
+    id: number,
+    employeeIds: number[],
+  ): Promise<{ code: number; data?: { count: number } }> {
+    return request.put(`/attendance/groups/${id}/members`, { employeeIds });
+  },
+  /** 按考勤组批量排班：选组 + 区间 + 星期，一次给整组排完 */
+  batchScheduleByGroup(data: {
+    groupId: number;
+    shiftId?: number;
+    startDate: string;
+    endDate: string;
+    weekdays?: number[];
+  }): Promise<{ code: number; data?: { count: number; employees: number; items: number } }> {
+    return request.post('/schedules/batch-by-group', data);
+  },
   // 班次
   getShiftList(): Promise<ShiftListResult> {
     return request.get('/shifts');
@@ -741,15 +979,15 @@ export const attendanceApi = {
   updateSchedule(id: number, data: ScheduleUpdateDto): Promise<ScheduleResult> {
     return request.put(`/schedules/${id}`, data);
   },
-  deleteSchedule(id: number): Promise<{ code: number; message?: string }> {
+  deleteSchedule(id: number): Promise<{ code: number; message?: string; data?: { recalcSkipped?: number } }> {
     return request.delete(`/schedules/${id}`);
   },
   // 打卡
-  clockIn(): Promise<{ code: number; message?: string; data?: PunchResult }> {
-    return request.post('/attendance/punch/clock-in');
+  clockIn(payload?: PunchLocationPayload): Promise<{ code: number; message?: string; data?: PunchResult }> {
+    return request.post('/attendance/punch/clock-in', payload ?? {});
   },
-  clockOut(): Promise<{ code: number; message?: string; data?: PunchResult }> {
-    return request.post('/attendance/punch/clock-out');
+  clockOut(payload?: PunchLocationPayload): Promise<{ code: number; message?: string; data?: PunchResult }> {
+    return request.post('/attendance/punch/clock-out', payload ?? {});
   },
   getTodayPunch(): Promise<PunchTodayResult> {
     return request.get('/attendance/punch/today');
@@ -836,6 +1074,16 @@ export const attendanceApi = {
   // 考勤申请聚合审计（批次六）
   getAuditList(params: AttendanceAuditParams): Promise<AttendanceAuditResult> {
     return request.get('/attendance/audit', { params });
+  },
+  // 定位异常审核（ADR-0027 批次四）
+  getLocationReviewList(params: LocationReviewListParams = {}): Promise<LocationReviewListResult> {
+    return request.get('/attendance/punch/location-review', { params });
+  },
+  approveLocationReview(id: number, note?: string): Promise<{ code: number; message?: string; data?: LocationReviewRow }> {
+    return request.post(`/attendance/punch/location-review/${id}/approve`, { note });
+  },
+  voidLocationReview(id: number, note: string): Promise<{ code: number; message?: string; data?: LocationReviewRow }> {
+    return request.post(`/attendance/punch/location-review/${id}/void`, { note });
   },
   // 补卡申请
   getMakeupList(params: MakeupListParams = {}): Promise<MakeupListResult> {

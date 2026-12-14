@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  Button, Message, Modal, Empty,
+  Button, Message, Modal, Empty, Input,
 } from '@arco-design/web-react';
 import {
   IconCalendar,
@@ -16,15 +16,17 @@ import {
   IconMoon,
   IconCheckCircleFill,
   IconExclamation,
+  IconLocation,
 } from '@arco-design/web-react/icon';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
 import DataState from '@/components/DataState';
-import { attendanceApi, type Shift } from '@/services/attendance';
+import { attendanceApi, type Shift, type PunchLocationResult } from '@/services/attendance';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { usePermission } from '@/hooks/use-permission';
 import { todayStr } from '@/lib/format';
+import { getCurrentPosition, type GeoResult } from '@/lib/geolocation';
 
 // 状态 → 中文徽标（对齐旧项目 getStatusBadge 语义）
 // 用语义色 token：-text 保证 WCAG AA 对比度、-bg 随明暗主题切换，
@@ -82,8 +84,18 @@ interface TodayPunchData {
   shift?: { id: number; name: string; startTime: string; endTime: string; isNextDay?: boolean; color?: string; isRest?: boolean } | null;
   hasSchedule?: boolean;
   isRestDay?: boolean;
+  /** 位置策略：office 需在公司围栏内 / home 居家免检 / any 外勤免检（ADR-0027） */
+  punchPolicy?: 'office' | 'home' | 'any';
+  locations?: Array<{ id: number; name: string; latitude: number; longitude: number; radius: number }>;
   clockIn?: { allowed: boolean; message: string };
   clockOut?: { allowed: boolean; message: string };
+}
+
+/** 后端业务码 2020：打卡位置异常且未填原因，需要补说明后重试 */
+const LOCATION_NOTE_REQUIRED = 2020;
+
+function isLocationNoteRequired(e: unknown): boolean {
+  return (e as { code?: number } | null)?.code === LOCATION_NOTE_REQUIRED;
 }
 
 /**
@@ -137,6 +149,31 @@ export default function PunchPage() {
     },
   );
 
+  // ── 定位（ADR-0027）：位置策略为 office 且配置了打卡点时才请求 GPS ──
+  const needsLocation =
+    todayData?.punchPolicy === 'office' && (todayData?.locations?.length ?? 0) > 0;
+  const [geo, setGeo] = useState<GeoResult | null>(null);
+  const [geoLoading, setGeoLoading] = useState(false);
+  // 本次打卡的位置结论（距离/是否待审），打卡后在页面上留痕，不靠一闪而过的 Toast
+  const [lastVerdict, setLastVerdict] = useState<PunchLocationResult | null>(null);
+  // 位置异常需要补说明时，记录是哪一侧的打卡在等说明
+  const [noteModal, setNoteModal] = useState<{ kind: 'in' | 'out' } | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
+  const refreshGeo = useCallback(async () => {
+    setGeoLoading(true);
+    try {
+      setGeo(await getCurrentPosition());
+    } finally {
+      setGeoLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!needsLocation || geo || geoLoading) return;
+    void refreshGeo();
+  }, [needsLocation, geo, geoLoading, refreshGeo]);
+
   const fetchAvailableShifts = async () => {
     try {
       const res = await attendanceApi.getAvailableShifts();
@@ -146,39 +183,62 @@ export default function PunchPage() {
     }
   };
 
-  const handleClockIn = async () => {
+  /**
+   * 执行打卡。位置入参：有可信坐标就带上，拿不到就整包省略走内网兜底
+   * （缺坐标不是错误，后端会用 IP 判定并在页面上标「网络校验」）。
+   */
+  const runPunch = async (kind: 'in' | 'out', note?: string) => {
     setPunching(true);
     try {
-      const res = await attendanceApi.clockIn();
+      const payload = {
+        ...(needsLocation && geo?.ok
+          ? {
+              latitude: geo.position.latitude,
+              longitude: geo.position.longitude,
+              accuracy: Math.round(geo.position.accuracy),
+            }
+          : {}),
+        ...(note ? { locationNote: note } : {}),
+      };
+      const res = kind === 'in'
+        ? await attendanceApi.clockIn(payload)
+        : await attendanceApi.clockOut(payload);
       if (res.code === 0 && res.data) {
-        Message.success(res.data.status === 'late' ? '打卡成功，但您迟到了' : '打卡成功');
+        const verdict = res.data.location ?? null;
+        setLastVerdict(verdict);
+        const suffix = verdict?.needsReview ? '，因打卡位置异常待人事确认' : '';
+        if (kind === 'in') {
+          Message.success(res.data.status === 'late' ? `打卡成功，但您迟到了${suffix}` : `打卡成功${suffix}`);
+        } else {
+          const early = res.data.earlyMinutes && res.data.earlyMinutes > 0;
+          Message.success(early ? `打卡成功，但您早退了${suffix}` : `打卡成功${suffix}`);
+        }
         await revalidate();
       } else {
         Message.error(res.message || '打卡失败');
       }
     } catch (e) {
+      // 位置异常且没填原因：不当作失败吞掉，改为弹出说明输入后重试
+      if (isLocationNoteRequired(e)) {
+        setNoteDraft('');
+        setNoteModal({ kind });
+        return;
+      }
       Message.error(getApiErrorMessage(e, '打卡失败'));
     } finally {
       setPunching(false);
     }
   };
 
-  const handleClockOut = async () => {
-    setPunching(true);
-    try {
-      const res = await attendanceApi.clockOut();
-      if (res.code === 0 && res.data) {
-        const early = res.data.earlyMinutes && res.data.earlyMinutes > 0;
-        Message.success(early ? '打卡成功，但您早退了' : '打卡成功');
-        await revalidate();
-      } else {
-        Message.error(res.message || '打卡失败');
-      }
-    } catch (e) {
-      Message.error(getApiErrorMessage(e, '打卡失败'));
-    } finally {
-      setPunching(false);
-    }
+  const handleClockIn = () => runPunch('in');
+  const handleClockOut = () => runPunch('out');
+
+  const submitNote = async () => {
+    const note = noteDraft.trim();
+    if (!note || !noteModal) return;
+    const { kind } = noteModal;
+    setNoteModal(null);
+    await runPunch(kind, note);
   };
 
   const openScheduleModal = async () => {
@@ -409,6 +469,50 @@ export default function PunchPage() {
               </div>
             )}
 
+            {/* 定位状态：拿不到定位也要说清「接下来会按公司网络校验」，而不是静默不带坐标 */}
+            {needsLocation && (
+              <div
+                className={`punch-alert mb-5 ${geo?.ok ? 'border-success bg-success-light' : 'border-warning bg-warning-light'}`}
+              >
+                <IconLocation
+                  className={geo?.ok ? 'text-success' : 'text-warning'}
+                  style={{ flexShrink: 0 }}
+                />
+                <span className="font-medium flex-1">
+                  {geoLoading || !geo
+                    ? '正在获取定位…'
+                    : geo.ok
+                      ? `定位已就绪（精度约 ±${Math.round(geo.position.accuracy)} 米）`
+                      : geo.message}
+                </span>
+                {!geoLoading && geo && !geo.ok && (
+                  <Button
+                    size="mini"
+                    onClick={() => {
+                      setGeo(null);
+                      void refreshGeo();
+                    }}
+                  >
+                    重新定位
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {/* 本次打卡的位置结论（距离/待审）：留在页面上，不靠一闪而过的 Toast */}
+            {lastVerdict && (
+              <div
+                className={`punch-alert mb-5 ${lastVerdict.needsReview ? 'border-warning bg-warning-light' : 'border-success bg-success-light'}`}
+              >
+                {lastVerdict.needsReview ? (
+                  <IconExclamationCircle className="text-warning" style={{ flexShrink: 0 }} />
+                ) : (
+                  <IconCheckCircleFill className="text-success" style={{ flexShrink: 0 }} />
+                )}
+                <span className="font-medium">{lastVerdict.message}</span>
+              </div>
+            )}
+
             {/* 打卡按钮区：每个上下文一枚大按钮，完成/禁用置灰并在下方说明原因 */}
             {!isRestDay && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -482,6 +586,40 @@ export default function PunchPage() {
           </div>
         </div>
       </DataState>
+
+      <Modal
+        title="本次打卡位置异常"
+        visible={!!noteModal}
+        onCancel={() => setNoteModal(null)}
+        autoFocus={false}
+        footer={null}
+      >
+        <div className="py-1">
+          <div className="mb-3 text-xs leading-5 text-text-4">
+            未能确认你在公司打卡范围内（定位不可用或距离过远）。本次打卡会先记录并交人事确认，
+            请说明原因，例如「外出拜访客户已报备」「手机定位服务异常」。
+          </div>
+          <Input.TextArea
+            value={noteDraft}
+            onChange={setNoteDraft}
+            placeholder="请填写原因（必填，最多 200 字）"
+            maxLength={200}
+            showWordLimit
+            autoSize={{ minRows: 3, maxRows: 5 }}
+          />
+          <div className="mt-4 flex justify-end gap-3">
+            <Button onClick={() => setNoteModal(null)}>取消</Button>
+            <Button
+              type="primary"
+              loading={punching}
+              disabled={!noteDraft.trim()}
+              onClick={submitNote}
+            >
+              提交并打卡
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         title="设置今日排班"

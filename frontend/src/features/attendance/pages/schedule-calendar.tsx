@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { memo, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   Table,
@@ -16,10 +16,11 @@ import {
   Typography,
   type TableColumnProps,
 } from '@arco-design/web-react';
-import { IconLeft, IconRight, IconRefresh, IconPlus, IconSearch } from '@arco-design/web-react/icon';
+import { IconLeft, IconRight, IconRefresh, IconPlus, IconSearch, IconExclamationCircleFill } from '@arco-design/web-react/icon';
 import PageContainer from '@/components/PageContainer';
 import { PermissionGate } from '@/components/PermissionGate';
 import { useThrottle } from '@/hooks/use-throttle';
+import { useStableCallback } from '@/hooks/use-stable-callback';
 import { useCachedData } from '@/hooks/use-cached-data';
 import EmployeeSelect from '@/components/EmployeeSelect';
 import {
@@ -41,9 +42,11 @@ import {
   mergeUpsertItems,
   type BatchPlan,
 } from '@/features/attendance/lib/schedule-plan';
+import { buildShiftLabels, shortShiftName } from '@/features/attendance/lib/shift-label';
+import { pruneOverrides, scheduleKeys } from '@/features/attendance/lib/schedule-overrides';
 import { usePermission } from '@/hooks/use-permission';
 import { exportToExcel } from '@/lib/excel';
-import { leaveDateKeys } from '@/lib/leave-days';
+import { fullDayLeaveKeys, leaveDateKeys } from '@/lib/leave-days';
 import { getContrastColor } from '@/lib/contrast';
 import * as XLSX from 'xlsx';
 import LoaderDots from '@/components/LoaderDots';
@@ -111,6 +114,13 @@ function batchResultMessage(plan: BatchPlan, stamp: StampValue): string {
 /** 弹窗来源 */
 type ModalSource = 'cell' | 'header' | 'create';
 
+/** 日报重算被跳过（当月月报已确认等）时明确提示，不能静默——用户会以为日报已同步 */
+function warnRecalcSkipped(n?: number) {
+  if (n && n > 0) {
+    Message.warning(`有 ${n} 天的日报未重算（当月月报已确认），请先撤销月报确认后再修改排班`);
+  }
+}
+
 interface CellModalState {
   visible: boolean;
   source: ModalSource;
@@ -150,12 +160,6 @@ function dateOnly(s?: string): string {
   const d = new Date(s);
   if (isNaN(d.getTime())) return s;
   return fmtDate(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
-/** 截取班次简称（最多 2 个字符） */
-function shortShiftName(name: string): string {
-  if (!name) return '-';
-  return name.length > 2 ? name.slice(0, 2) : name;
 }
 
 export default function ScheduleCalendarPage() {
@@ -293,6 +297,10 @@ export default function ScheduleCalendarPage() {
     return m;
   }, [shifts]);
 
+  // 班次短名必须整批算：8 个班次叫「演示-xx」时，单个 slice(0,2) 会让每格都显示「演示」
+  // （底色还可能重复，等于格子无信息）。规则与用例见 lib/shift-label.ts。
+  const shiftLabels = useMemo(() => buildShiftLabels(shifts), [shifts]);
+
   /** key = `${employeeId}_${workDate}`；叠加本地乐观写入（overrides）后再进日历 */
   const scheduleMap = useMemo(() => {
     const m = new Map<string, Schedule>();
@@ -313,7 +321,7 @@ export default function ScheduleCalendarPage() {
     return m;
   }, [schedules, shiftById, overrides]);
 
-  /** key = `${employeeId}_${dateStr}`，仅包含已审批通过的请假 */
+  /** key = `${employeeId}_${dateStr}`，仅包含已审批通过的请假（**展示用**，半天假也在此） */
   const leaveMap = useMemo(() => {
     const m = new Map<string, LeaveRecord>();
     leaves.forEach((l) => {
@@ -321,6 +329,22 @@ export default function ScheduleCalendarPage() {
       leaveDateKeys(l.employeeId, l.startDate, l.endDate).forEach((k) => m.set(k, l));
     });
     return m;
+  }, [leaves]);
+
+  /**
+   * 真正**禁止排班**的日期（只有整天假）。
+   *
+   * 展示与写入必须分开：半天假（days=0.5）当天员工下午照常上班，那天必须能排班，
+   * 否则 PunchService 查不到排班，迟到早退判定直接失效。旧的实现用 leaveMap
+   * 同时管展示与写入，半天假的人被整天跳过 —— 漏排比错排更难被发现。
+   */
+  const blockedLeaveKeys = useMemo(() => {
+    const set = new Set<string>();
+    leaves.forEach((l) => {
+      if (l.status !== 'approved') return;
+      fullDayLeaveKeys(l).forEach((k) => set.add(k));
+    });
+    return set;
   }, [leaves]);
 
   // 进入页面默认查看全部部门（selectedDeptId 为 undefined），
@@ -339,16 +363,27 @@ export default function ScheduleCalendarPage() {
     [],
   );
 
+  /**
+   * 刷新成功后裁剪乐观值：**只丢掉服务端这次已经能解释的那几条**。
+   * 旧写法 `setOverrides({})` 会连"尚未被这次查询看到"的写入一起清掉，
+   * 表现为连续点格时后点的格子闪回成空（判定逻辑见 lib/schedule-overrides.ts）。
+   */
+  const applyServerSchedules = useCallback(
+    (data: { schedules: Schedule[] } | null) => {
+      if (!data) return; // 拉取失败：全部保留，别把刚写入的排班抹掉
+      const confirmed = scheduleKeys(data.schedules, dateOnly);
+      setOverrides((prev) => pruneOverrides(prev, confirmed) as Record<string, Schedule | null>);
+    },
+    [],
+  );
+
   /** 强制刷新排班与请假：导入/批量/弹窗保存成功后调用（绕过缓存） */
   const refetch = useCallback(async () => {
-    // 与防抖刷新同一原则：拉取失败时保留乐观值，避免界面把刚写入的排班抹掉
     await Promise.all([
-      revalidateMatrix().then((data) => {
-        if (data) setOverrides({});
-      }),
+      revalidateMatrix().then((data) => applyServerSchedules(data)),
       revalidateLeaves(),
     ]);
-  }, [revalidateMatrix, revalidateLeaves]);
+  }, [revalidateMatrix, revalidateLeaves, applyServerSchedules]);
 
   /**
    * 单格写入成功后的延迟刷新：连续打多个格子时合并成一次请求。
@@ -357,12 +392,10 @@ export default function ScheduleCalendarPage() {
   const scheduleRevalidate = useCallback(() => {
     if (revalidateTimerRef.current) clearTimeout(revalidateTimerRef.current);
     revalidateTimerRef.current = setTimeout(() => {
-      // revalidate 失败时返回 null：此时不能清乐观值，否则用户刚点的格会凭空退回旧状态
-      void revalidateMatrix().then((data) => {
-        if (data) setOverrides({});
-      });
+      // revalidate 失败时返回 null：此时不能动乐观值，否则用户刚点的格会凭空退回旧状态
+      void revalidateMatrix().then((data) => applyServerSchedules(data));
     }, 800);
-  }, [revalidateMatrix]);
+  }, [revalidateMatrix, applyServerSchedules]);
 
   /** 错误横幅重试：三份数据一起重拉 */
   const retryAll = useCallback(async () => {
@@ -578,9 +611,9 @@ export default function ScheduleCalendarPage() {
     async (employeeId: number, dateStr: string, stamp: StampValue) => {
       const key = `${employeeId}_${dateStr}`;
       const existing = scheduleMap.get(key);
-      // 请假日不允许排班/清除（日历渲染请假优先，写入也看不见）
-      if (leaveMap.has(key)) {
-        Message.warning('该员工当日已请假，不能排班');
+      // 只有**整天假**不允许排班；半天假当天下午仍要上班，必须能排
+      if (blockedLeaveKeys.has(key)) {
+        Message.warning('该员工当日为整天假，不能排班');
         return;
       }
       // 无变化直接跳过：印章与已有排班相同班次时不必再打 update 接口
@@ -603,6 +636,7 @@ export default function ScheduleCalendarPage() {
             Message.error(res.message || '清除排班失败');
             return;
           }
+          warnRecalcSkipped(res.data?.recalcSkipped);
         } else {
           const dto: ScheduleCreateDto = { employeeId, shiftId: stamp, workDate: dateStr };
           if (existing) {
@@ -612,6 +646,7 @@ export default function ScheduleCalendarPage() {
               return;
             }
             savedId = res.data.id;
+            warnRecalcSkipped(res.data.recalcSkipped);
           } else {
             const res = await attendanceApi.createSchedule(dto);
             if (res.code !== 0 || !res.data) {
@@ -619,6 +654,7 @@ export default function ScheduleCalendarPage() {
               return;
             }
             savedId = res.data.id;
+            warnRecalcSkipped(res.data.recalcSkipped);
           }
         }
         // 本地乐观写入：立即反映到日历，稍后延迟刷新后端数据对齐
@@ -634,7 +670,7 @@ export default function ScheduleCalendarPage() {
         Message.error('操作失败，请重试');
       }
     },
-    [scheduleMap, leaveMap, scheduleRevalidate],
+    [scheduleMap, blockedLeaveKeys, scheduleRevalidate],
   );
 
   /** 批量操作：对某一天的全部（过滤后）员工应用印章 */
@@ -650,7 +686,7 @@ export default function ScheduleCalendarPage() {
         dateStr,
         stamp,
         scheduleMap,
-        new Set(leaveMap.keys()),
+        blockedLeaveKeys,
       );
 
       const changed = plan.itemsToCreate.length + plan.toUpdate.length + plan.toDelete.length;
@@ -672,7 +708,7 @@ export default function ScheduleCalendarPage() {
 
       setBatchLoading(true);
       try {
-        const tasks: { label: string; run: Promise<{ code: number; message?: string }> }[] = [];
+        const tasks: { label: string; run: Promise<{ code: number; message?: string; recalcSkipped?: number }> }[] = [];
         // 新建与覆盖合并成一次 batch（后端事务内 upsert）：100 人 1 次往返、整批原子
         const upsertItems = mergeUpsertItems(plan);
         if (upsertItems.length > 0) {
@@ -684,7 +720,7 @@ export default function ScheduleCalendarPage() {
                 : `新增 ${upsertItems.length} 人`,
             run: attendanceApi
               .batchCreateSchedule({ items: upsertItems })
-              .then((r) => ({ code: r.code, message: r.message })),
+              .then((r) => ({ code: r.code, message: r.message, recalcSkipped: r.data?.recalcSkipped })),
           });
         }
         if (plan.toDelete.length > 0) {
@@ -693,14 +729,17 @@ export default function ScheduleCalendarPage() {
             run: attendanceApi
               // 一次批量删除，避免「清除当日」按人数发 N 次 DELETE
               .batchDeleteSchedules(plan.toDelete)
-              .then((r) => ({ code: r.code, message: r.message })),
+              .then((r) => ({ code: r.code, message: r.message, recalcSkipped: r.data?.recalcSkipped })),
           });
         }
         const results = await Promise.allSettled(tasks.map((t) => t.run));
         const failedLabels: string[] = [];
+        let recalcSkippedTotal = 0;
         results.forEach((r, i) => {
           if (r.status === 'rejected' || (r.status === 'fulfilled' && r.value.code !== 0)) {
             failedLabels.push(tasks[i].label);
+          } else if (r.status === 'fulfilled') {
+            recalcSkippedTotal += r.value.recalcSkipped ?? 0;
           }
         });
         if (failedLabels.length > 0) {
@@ -708,6 +747,7 @@ export default function ScheduleCalendarPage() {
         } else {
           Message.success(batchResultMessage(plan, stamp));
         }
+        warnRecalcSkipped(recalcSkippedTotal);
         await refetch();
       } catch {
         Message.error('批量操作失败');
@@ -715,7 +755,7 @@ export default function ScheduleCalendarPage() {
         setBatchLoading(false);
       }
     },
-    [filteredEmployees, scheduleMap, leaveMap, refetch],
+    [filteredEmployees, scheduleMap, blockedLeaveKeys, refetch],
   );
 
   // ============ 交互 ============
@@ -728,9 +768,9 @@ export default function ScheduleCalendarPage() {
         return;
       }
       const key = `${employee.id}_${dateStr}`;
-      // 请假日日历显示「请假」，直接提示，避免打开弹窗后误排班
-      if (leaveMap.has(key)) {
-        Message.warning('该员工当日已请假，不能排班');
+      // 整天假直接提示（半天假允许排班，日历上仍会显示请假标记）
+      if (blockedLeaveKeys.has(key)) {
+        Message.warning('该员工当日为整天假，不能排班');
         return;
       }
       if (stampMode) {
@@ -752,7 +792,7 @@ export default function ScheduleCalendarPage() {
         });
       }
     },
-    [canManage, leaveMap, stampMode, stampValue, applyStamp, scheduleMap],
+    [canManage, blockedLeaveKeys, stampMode, stampValue, applyStamp, scheduleMap],
   );
 
   const handleHeaderClick = useCallback(
@@ -835,12 +875,14 @@ export default function ScheduleCalendarPage() {
           Message.error(res.message || '保存失败');
           return;
         }
+        warnRecalcSkipped(res.data?.recalcSkipped);
       } else {
         const res = await attendanceApi.createSchedule(dto);
         if (res.code !== 0) {
           Message.error(res.message || '保存失败');
           return;
         }
+        warnRecalcSkipped(res.data?.recalcSkipped);
       }
       Message.success('保存成功');
       closeModal();
@@ -867,6 +909,7 @@ export default function ScheduleCalendarPage() {
         Message.error(res.message || '删除失败');
         return;
       }
+      warnRecalcSkipped(res.data?.recalcSkipped);
       Message.success('已删除排班');
       closeModal();
       await refetch();
@@ -930,6 +973,31 @@ export default function ScheduleCalendarPage() {
       next?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     },
     [daysInMonth, filteredEmployees.length],
+  );
+
+  // 员工按 id 索引：单元格回调用 id 找 record，避免把 record 对象塞进 memo 的 props
+  const employeesById = useMemo(() => {
+    const m = new Map<number, ScheduleMatrixEmployee>();
+    employees.forEach((e) => m.set(e.id, e));
+    return m;
+  }, [employees]);
+
+  /**
+   * 传给单元格的三回调必须引用恒定（useStableCallback）：
+   * 单元格是 React.memo，回调每次换新引用 = 2604 个子树全部重渲染，
+   * memo 等于白加。三个回调内部读到的仍是最新闭包（employeesById/当前模式等）。
+   */
+  const activateCell = useStableCallback((employeeId: number, dateStr: string) => {
+    const employee = employeesById.get(employeeId);
+    if (employee) handleCellClick(employee, dateStr);
+  });
+  const focusCell = useStableCallback((row: number, col: number) => {
+    setActiveCell({ row, col });
+  });
+  const navigateCell = useStableCallback(
+    (e: ReactKeyboardEvent<HTMLButtonElement>, row: number, col: number) => {
+      handleCellKeyDown(e, row, col);
+    },
   );
 
   // ============ 表格 ============
@@ -1017,78 +1085,46 @@ export default function ScheduleCalendarPage() {
           style: { padding: '4px 0', cursor: canManage ? 'pointer' : 'default', userSelect: 'none' },
           title: canManage ? `对当日当前筛选的 ${filteredEmployees.length} 人批量排班` : '',
         }),
+        /**
+         * td 上**不挂 onClick**：整格已被内部的 `<button class="cal-cell">` 覆盖，
+         * button 自己 stopPropagation 后调用同一个处理函数。挂两处等于每格多一个
+         * 每次都换引用的函数 prop，2604 个 td 全部要重新 diff，却没有任何额外能力。
+         * 这里只留 cursor 与 title（都是原始值，稳定时才不引起 patch）。
+         */
         onCell: (record: ScheduleMatrixEmployee) => ({
           cursor: canManage ? (stampMode ? 'crosshair' : 'pointer') : 'default',
-          onClick: () => handleCellClick(record, dateStr),
           title: (() => {
             const schedule = scheduleMap.get(`${record.id}_${dateStr}`);
+            if (schedule?.shift) {
+              return `${schedule.shift.name} ${schedule.shift.startTime}-${schedule.shift.endTime}`;
+            }
             const leave = leaveMap.get(`${record.id}_${dateStr}`);
-            if (leave) return `已请假：${leave.vacationType?.name || ''}`;
-            return schedule?.shift
-              ? `${schedule.shift.name} ${schedule.shift.startTime}-${schedule.shift.endTime}`
-              : '';
+            return leave ? `已请假：${leave.vacationType?.name || ''}` : '';
           })(),
         }),
         render: (_v: unknown, record: ScheduleMatrixEmployee, rowIndex?: number) => {
           const schedule = scheduleMap.get(`${record.id}_${dateStr}`);
           const leave = leaveMap.get(`${record.id}_${dateStr}`);
           const row = rowIndex ?? 0;
-          const label = leave
-            ? `${record.name} ${dateStr} 已请假`
-            : schedule?.shift
-              ? `${record.name} ${dateStr} ${schedule.shift.name}`
-              : `${record.name} ${dateStr} 未排班`;
-
-          let content: JSX.Element;
-          if (leave) {
-            // 请假优先：请假日用浅橙底，避免与班次底色冲突
-            content = (
-              <div
-                className="w-full h-full flex items-center justify-center"
-                style={{ background: 'var(--lx-warning-light)' }}
-              >
-                <Tag color="orange" size="small" style={{ margin: 0, fontSize: 12 }}>
-                  请假
-                </Tag>
-              </div>
-            );
-          } else if (schedule?.shift) {
-            const color = schedule.shift.color || DEFAULT_SHIFT_COLOR;
-            const textColor = getContrastColor(schedule.shift.color);
-            content = (
-              <div
-                className="cal-sched w-full h-full flex items-center justify-center"
-                style={{ background: color, borderRadius: 4 }}
-              >
-                <span style={{ fontSize: 12, fontWeight: 500, color: textColor }}>
-                  {shortShiftName(schedule.shift.name)}
-                </span>
-              </div>
-            );
-          } else {
-            content = <span className="text-text-4 text-xs">-</span>;
-          }
-
-          // 整格是一个原生 button：可用 Tab 聚焦、指向键在格间移动、Enter/空格等同点击
+          // 只传原始值（不传 schedule/leave 对象）：对象每次重建都会让 memo 失效，
+          // 2604 个单元格就会在"打开弹窗"这种无关变更里全部重渲染（实测 115ms）。
           return (
-            <button
-              type="button"
-              data-cal-row={row}
-              data-cal-col={day - 1}
-              aria-label={label}
-              className="cal-cell"
-              // roving tabindex：只有活动格可 Tab 到达，其余靠方向键移动
-              tabIndex={row === focusRow && day - 1 === focusCol ? 0 : -1}
-              onFocus={() => setActiveCell({ row, col: day - 1 })}
-              onClick={(e) => {
-                // td 上还挂着 onClick，这里阻止冒泡避免一次点击触发两次操作
-                e.stopPropagation();
-                handleCellClick(record, dateStr);
-              }}
-              onKeyDown={(e) => handleCellKeyDown(e, row, day - 1)}
-            >
-              {content}
-            </button>
+            <ScheduleCell
+              employeeId={record.id}
+              employeeName={record.name}
+              dateStr={dateStr}
+              row={row}
+              col={day - 1}
+              focusable={row === focusRow && day - 1 === focusCol}
+              shiftName={schedule?.shift?.name}
+              shiftColor={schedule?.shift?.color}
+              shiftLabel={schedule ? shiftLabels.get(schedule.shiftId) : undefined}
+              leaveLabel={leave ? leave.vacationType?.name || '请假' : null}
+              leaveBlocksDay={blockedLeaveKeys.has(`${record.id}_${dateStr}`)}
+              onActivate={activateCell}
+              onFocusCell={focusCell}
+              onNavigate={navigateCell}
+            />
           );
         },
       });
@@ -1099,7 +1135,9 @@ export default function ScheduleCalendarPage() {
     viewYear,
     viewMonth,
     scheduleMap,
+    shiftLabels,
     leaveMap,
+    blockedLeaveKeys,
     stampMode,
     canManage,
     filteredEmployees.length,
@@ -1107,40 +1145,31 @@ export default function ScheduleCalendarPage() {
     focusCol,
     activeHeadDay,
     handleHeaderClick,
-    handleCellClick,
-    handleCellKeyDown,
+    activateCell,
+    focusCell,
+    navigateCell,
   ]);
 
   // ============ 渲染 ============
 
-  const monthLabel = `${viewYear} 年 ${viewMonth + 1} 月`;
-
   return (
       <PageContainer >
-        {/* 顶部工具栏（与全站 ProTable 工具栏一致的灰阶分区） */}
-        <div className="pro-toolbar pro-toolbar-wrap pro-toolbar-rounded mb-3">
-          <Space wrap>
+        {/* 顶部工具栏：期间 / 数据工具 / 筛选 / 主操作 四组，用分隔线分区、主操作居右。
+            月份显示与直选合并为一个 MonthPicker（原来粗体月份标签 + 选择器重复展示同一信息）。 */}
+        <div className="cal-toolbar mb-3">
+          <div className="cal-toolbar-group">
             <Button
               icon={<IconLeft />}
               onClick={goPrevMonth}
               disabled={matrixLoading}
               aria-label="上一月"
             />
-            <Text bold className="min-w-[110px] text-center inline-block">
-              {monthLabel}
-            </Text>
-            <Button
-              icon={<IconRight />}
-              onClick={goNextMonth}
-              disabled={matrixLoading}
-              aria-label="下一月"
-            />
             {/* 月份直选：翻十几个月时不用一格一格点箭头 */}
             <DatePicker.MonthPicker
               value={`${viewYear}-${pad2(viewMonth + 1)}`}
-              format="YYYY-MM"
+              format="YYYY年MM月"
               allowClear={false}
-              style={{ width: 120 }}
+              style={{ width: 132 }}
               onChange={(v: string) => {
                 if (!v) return;
                 const [y, m] = v.split('-').map(Number);
@@ -1148,6 +1177,12 @@ export default function ScheduleCalendarPage() {
                 setViewYear(y);
                 setViewMonth(m - 1);
               }}
+            />
+            <Button
+              icon={<IconRight />}
+              onClick={goNextMonth}
+              disabled={matrixLoading}
+              aria-label="下一月"
             />
             <Button
               onClick={() => {
@@ -1158,29 +1193,37 @@ export default function ScheduleCalendarPage() {
             >
               回到今天
             </Button>
+          </div>
+
+          <div className="cal-toolbar-sep" aria-hidden="true" />
+
+          {/* 数据工具：低频操作降级为文字按钮，与期间控件拉开视觉权重 */}
+          <div className="cal-toolbar-group">
             <Button
               icon={<IconRefresh />}
               onClick={retryAll}
               loading={matrixLoading || leavesLoading || shiftsLoading}
-            >
-              刷新
-            </Button>
+              aria-label="刷新"
+              title="刷新"
+            />
             {/* 导入排班是考勤管理写操作：无权限不渲染（下载模板/导出为查看类，不受限） */}
             <PermissionGate code="attendance:manage">
-              <Button onClick={handleImport} loading={importing}>
+              <Button type="text" onClick={handleImport} loading={importing}>
                 导入
               </Button>
             </PermissionGate>
-            <Button onClick={handleDownloadImportTemplate}>下载模板</Button>
-            <Button onClick={handleExport}>导出 Excel</Button>
-          </Space>
+            <Button type="text" onClick={handleDownloadImportTemplate}>下载模板</Button>
+            <Button type="text" onClick={handleExport}>导出 Excel</Button>
+          </div>
 
-          <Space wrap>
-            <Text className="text-text-3">部门</Text>
+          <div className="cal-toolbar-sep" aria-hidden="true" />
+
+          {/* 筛选：部门 + 员工搜索 */}
+          <div className="cal-toolbar-group">
             <Select
               value={selectedDeptId}
               onChange={(v: number | undefined) => setSelectedDeptId(v)}
-              style={{ width: 180 }}
+              style={{ width: 170 }}
               placeholder="全部部门"
               showSearch
               allowClear
@@ -1196,15 +1239,16 @@ export default function ScheduleCalendarPage() {
               value={keyword}
               onChange={setKeyword}
               placeholder="搜索员工姓名/工号"
-              style={{ width: 200 }}
+              style={{ width: 190 }}
               allowClear
             />
-          </Space>
+          </div>
 
-          <Space wrap>
+          {/* 主操作：印章模式 + 新增排班，推到最右形成视觉锚点 */}
+          <div className="cal-toolbar-group cal-toolbar-end">
             {/* 印章模式是批量写排班入口：无 attendance:manage 不渲染 */}
             <PermissionGate code="attendance:manage">
-              <Text className="text-text-3">印章模式</Text>
+              <span className="cal-toolbar-label">印章模式</span>
               <Switch checked={stampMode} onChange={setStampMode} />
             </PermissionGate>
             {stampMode && (
@@ -1251,11 +1295,11 @@ export default function ScheduleCalendarPage() {
                 </Button>
               )}
             </PermissionGate>
-          </Space>
+          </div>
         </div>
 
         {/* 模式提示 + 班次图例 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 mb-3 bg-bg-page rounded-md">
+        <div className="cal-legend mb-3">
           <Text className="text-xs text-text-3">
             {stampMode
               ? `印章模式：${stampValue === undefined ? '请选择班次印章' : stampValue === 'clear' ? '点击单元格清除排班，点击表头清除当日当前筛选的排班' : `点击单元格排班，点击表头对当日当前筛选的 ${filteredEmployees.length} 人批量排班`}`
@@ -1339,7 +1383,9 @@ export default function ScheduleCalendarPage() {
 
         {/* 固定底部横向滚动条：无需滚到表格底部即可切换日期 */}
         <HSyncBar
-          visible={hScroll.scrollWidth > hScroll.clientWidth + 2}
+          // 弹窗/批处理时隐藏：滚动条是 fixed 层，曾用 z-[1100] 浮在遮罩(1001)之上，
+          // 开着弹窗还能拖它改表格位置；而且那时本来就不该操作背后的表。
+          visible={!modal.visible && !batchLoading && hScroll.scrollWidth > hScroll.clientWidth + 2}
           scrollLeft={hScroll.scrollLeft}
           scrollWidth={hScroll.scrollWidth}
           clientWidth={hScroll.clientWidth}
@@ -1359,6 +1405,7 @@ export default function ScheduleCalendarPage() {
           monthStart={monthStart}
           monthEnd={monthEnd}
           modalLoading={modalLoading}
+          affectedCount={filteredEmployees.length}
           onShiftChange={(v) => setModal((m) => ({ ...m, shiftId: v }))}
           onEmployeeChange={(id, name) =>
             setModal((m) => ({ ...m, employeeId: id, employeeName: name }))
@@ -1397,6 +1444,8 @@ interface ScheduleEditModalProps {
   monthStart: string;
   monthEnd: string;
   modalLoading: boolean;
+  /** 批量排班的影响范围（当前筛选的员工数），横幅里直接展示 */
+  affectedCount: number;
   onShiftChange: (v: number | undefined) => void;
   onEmployeeChange: (id: number | undefined, name?: string) => void;
   onDateChange: (date: string) => void;
@@ -1412,6 +1461,7 @@ function ScheduleEditModal({
   monthStart,
   monthEnd,
   modalLoading,
+  affectedCount,
   onShiftChange,
   onEmployeeChange,
   onDateChange,
@@ -1425,10 +1475,10 @@ function ScheduleEditModal({
   const isCreate = modal.source === 'create';
 
   const title = isHeader
-    ? `批量排班 - ${modal.workDate}`
+    ? `批量排班 · ${modal.workDate}`
     : isCreate
       ? '新增排班'
-      : `编辑排班 - ${modal.workDate}`;
+      : `编辑排班 · ${modal.workDate}`;
 
   return (
     <Modal
@@ -1440,95 +1490,98 @@ function ScheduleEditModal({
       okText={isHeader ? '批量排班' : '保存'}
       cancelText="取消"
       maskClosable={false}
-      style={{ width: 460 }}
+      style={{ width: 520 }}
     >
       <div className="flex flex-col gap-4 pt-1">
+        {/* 影响范围横幅：批量写操作的语义色提示，替代原来的灰色说明墙 */}
         {isHeader && (
-          <div className="p-2.5 px-3 bg-bg-page rounded-md text-xs text-text-2">
-            将对当前筛选范围内所有员工在 <b>{modal.workDate}</b> 批量排班；已有排班会被覆盖。          </div>
+          <div className="cal-modal-banner">
+            <IconExclamationCircleFill />
+            <span>
+              将在 <b>{modal.workDate}</b> 对当前筛选的 <b>{affectedCount}</b> 名员工批量排班
+              {affectedCount === 0 && '（当前没有可排班员工）'}，已有排班会被覆盖。
+            </span>
+          </div>
         )}
 
-        {/* 员工 */}
-        {isCreate ? (
-          <FieldRow label="员工">
-            <EmployeeSelect
-              value={modal.employeeId}
-              onChange={(v) => onEmployeeChange(v as number, undefined)}
-              placeholder="搜索并选择员工"
-            />
-          </FieldRow>
-        ) : (
-          <FieldRow label="员工">
-            <Input value={isCell ? modal.employeeName || '' : '当前筛选人员'} disabled />
-          </FieldRow>
+        {/* 单人排班上下文：姓名 + 日期，替代原来的两个禁用输入框 */}
+        {isCell && (
+          <div className="cal-modal-context">
+            <span className="cal-modal-context-name">{modal.employeeName || '员工'}</span>
+            <span className="cal-modal-context-date">{modal.workDate}</span>
+          </div>
         )}
 
-        {/* 日期 */}
-        {isCreate ? (
-          <FieldRow label="日期">
-            <DatePicker
-              style={{ width: '100%' }}
-              value={modal.workDate}
-              format="YYYY-MM-DD"
-              disabledDate={(current) => {
-                const d = current.format('YYYY-MM-DD');
-                return d < monthStart || d > monthEnd;
-              }}
-              onChange={(dateString: string) => onDateChange(dateString)}
-            />
-          </FieldRow>
-        ) : (
-          <FieldRow label="日期">
-            <Input value={modal.workDate} disabled />
-          </FieldRow>
+        {isCreate && (
+          <>
+            <FieldRow label="员工">
+              <EmployeeSelect
+                value={modal.employeeId}
+                onChange={(v) => onEmployeeChange(v as number, undefined)}
+                placeholder="搜索并选择员工"
+              />
+            </FieldRow>
+            <FieldRow label="日期">
+              <DatePicker
+                style={{ width: '100%' }}
+                value={modal.workDate}
+                format="YYYY-MM-DD"
+                disabledDate={(current) => {
+                  const d = current.format('YYYY-MM-DD');
+                  return d < monthStart || d > monthEnd;
+                }}
+                onChange={(dateString: string) => onDateChange(dateString)}
+              />
+            </FieldRow>
+          </>
         )}
 
-        {/* 班次 */}
-        <FieldRow label="班次" required>
-          <Select
-            value={modal.shiftId}
-            onChange={(v: number) => onShiftChange(v)}
-            style={{ width: '100%' }}
-            placeholder="搜索并选择班次"
-            allowClear
-            showSearch
-            filterOption={(input: string, option: any) =>
-              String(option?.children ?? option?.label ?? '')
-                .toLowerCase()
-                .includes(String(input).toLowerCase())
-            }
-          >
-            {shifts.map((s) => (
-              <Select.Option key={s.id} value={s.id}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        {/* 班次：色块卡片网格替代下拉 —— 颜色 / 名称 / 时段直接可见，点选即定 */}
+        <div className="flex flex-col gap-2">
+          <span className="cal-shift-label">
+            班次<span className="text-danger ml-0.5">*</span>
+          </span>
+          <div className="cal-shift-grid" aria-label="选择班次">
+            {shifts.map((s) => {
+              const active = modal.shiftId === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`cal-shift-chip${active ? ' cal-shift-chip--active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => onShiftChange(s.id)}
+                >
                   <span
-                    style={{
-                      display: 'inline-block',
-                      width: 10,
-                      height: 10,
-                      borderRadius: 2,
-                      background: s.color || DEFAULT_SHIFT_COLOR,
-                      border: '1px solid var(--lx-border-2)',
-                    }}
+                    className="cal-shift-dot"
+                    style={{ background: s.color || DEFAULT_SHIFT_COLOR }}
                   />
-                  {s.name}（{s.startTime}-{s.endTime}{s.isNextDay ? ' 次日' : ''}）                </span>
-              </Select.Option>
-            ))}
-          </Select>
-        </FieldRow>
-
-        {/* 操作按钮 */}
-        <div className="flex justify-end gap-2 mt-1">
-          {isCell && modal.existingId && (
-            <Button status="danger" loading={modalLoading} onClick={onDelete}>
-              删除该排班            </Button>
-          )}
-          {isHeader && (
-            <Button status="danger" loading={modalLoading} onClick={onBatchClear}>
-              清除当日排班
-            </Button>
-          )}
+                  <span className="cal-shift-name">{s.name}</span>
+                  <span className="cal-shift-time">
+                    {s.startTime}-{s.endTime}
+                    {s.isNextDay ? ' 次日' : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
+
+        {/* 危险操作与主流程隔离：分隔线 + 左下角，右下角留给 取消/保存 */}
+        {((isCell && modal.existingId) || isHeader) && (
+          <div className="cal-modal-danger">
+            {isCell && modal.existingId && (
+              <Button type="text" status="danger" loading={modalLoading} onClick={onDelete}>
+                删除该排班
+              </Button>
+            )}
+            {isHeader && (
+              <Button type="text" status="danger" loading={modalLoading} onClick={onBatchClear}>
+                清除当日排班
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -1536,17 +1589,14 @@ function ScheduleEditModal({
 
 function FieldRow({
   label,
-  required,
   children,
 }: {
   label: string;
-  required?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <div className="flex items-center gap-3">
       <label className="w-14 flex-shrink-0 text-right text-sm text-text-2">
-        {required && <span className="text-danger mr-0.5">*</span>}
         {label}
       </label>
       <div className="flex-1">{children}</div>
@@ -1584,7 +1634,9 @@ function HSyncBar({ visible, scrollLeft, scrollWidth, clientWidth, onSeek }: HSy
   return (
     <div
       ref={barRef}
-      className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[1100]"
+      className="fixed bottom-3 left-1/2 -translate-x-1/2"
+      // z-index 必须低于 Arco 遮罩(1001)，否则弹窗打开时这条浮在遮罩之上
+      style={{ zIndex: 'var(--lx-z-dropdown)' } as React.CSSProperties}
       aria-hidden="true"
       onPointerDown={(e) => {
         // setPointerCapture：快速拖动时指针移出长条不再中断拖拽，
@@ -1608,7 +1660,7 @@ function HSyncBar({ visible, scrollLeft, scrollWidth, clientWidth, onSeek }: HSy
       }}
     >
       <div
-        className="h-2 rounded-full bg-overlay-strong backdrop-blur border border-border-1 shadow-md flex items-center"
+        className="h-2 rounded-full bg-overlay-strong border border-border-1 shadow-md flex items-center"
         style={{ width: 422, cursor: 'pointer' }}
       >
         <div
@@ -1627,3 +1679,113 @@ function HSyncBar({ visible, scrollLeft, scrollWidth, clientWidth, onSeek }: HSy
 function clamp(n: number): number {
   return Math.max(0, n);
 }
+
+// ============ 单元格 ============
+
+interface ScheduleCellProps {
+  employeeId: number;
+  employeeName: string;
+  dateStr: string;
+  row: number;
+  col: number;
+  /** 是否 roving tabindex 的当前停靠格（同一时刻只有一格为 true） */
+  focusable: boolean;
+  shiftName?: string;
+  shiftColor?: string;
+  /** 已算好的短名（见 lib/shift-label.ts），避免格子里再算一次 */
+  shiftLabel?: string;
+  /** 请假类型名；null 表示未请假（半天假也在此，仅作标记） */
+  leaveLabel: string | null;
+  /** 当天是否为**整天假**：只有这种情况才把格子画成"请假"、不允许排班 */
+  leaveBlocksDay?: boolean;
+  onActivate: (employeeId: number, dateStr: string) => void;
+  onFocusCell: (row: number, col: number) => void;
+  onNavigate: (
+    e: ReactKeyboardEvent<HTMLButtonElement>,
+    row: number,
+    col: number,
+  ) => void;
+}
+
+/**
+ * 排班日历的一格。
+ *
+ * 抽成 memo 子组件是为了让「与某格无关的变更」不再重渲染它：整表 84 人 × 31 天
+ * = 2604 格，之前打开编辑弹窗（只改 modal 状态）也要把全部格子重新 reconcile，
+ * 实测一次点击到下一帧 115ms。props 全是原始值，memo 的浅比较才有效。
+ */
+const ScheduleCell = memo(function ScheduleCell({
+  employeeId,
+  employeeName,
+  dateStr,
+  row,
+  col,
+  focusable,
+  shiftName,
+  shiftColor,
+  shiftLabel,
+  leaveLabel,
+  leaveBlocksDay,
+  onActivate,
+  onFocusCell,
+  onNavigate,
+}: ScheduleCellProps) {
+  // 半天假不算"整天被占"：那天可能已排班，画成请假会把排班盖掉
+  const showLeave = !!leaveLabel && (leaveBlocksDay || !shiftName);
+  const label = leaveBlocksDay
+    ? `${employeeName} ${dateStr} 整天请假`
+    : shiftName
+      ? `${employeeName} ${dateStr} ${shiftName}`
+      : leaveLabel
+        ? `${employeeName} ${dateStr} ${leaveLabel}（半天）`
+        : `${employeeName} ${dateStr} 未排班`;
+
+  let content: JSX.Element;
+  if (showLeave) {
+    // 请假优先：请假日用浅橙底，避免与班次底色冲突
+    content = (
+      <div
+        className="w-full h-full flex items-center justify-center"
+        style={{ background: 'var(--lx-warning-light)' }}
+      >
+        <Tag color="orange" size="small" style={{ margin: 0, fontSize: 12 }}>
+          请假
+        </Tag>
+      </div>
+    );
+  } else if (shiftName) {
+    content = (
+      <div
+        className="cal-sched w-full h-full flex items-center justify-center"
+        style={{ background: shiftColor || DEFAULT_SHIFT_COLOR, borderRadius: 4 }}
+      >
+        <span style={{ fontSize: 12, fontWeight: 500, color: getContrastColor(shiftColor) }}>
+          {shiftLabel ?? (shiftName ? shortShiftName(shiftName) : '-')}
+        </span>
+      </div>
+    );
+  } else {
+    content = <span className="text-text-4 text-xs">-</span>;
+  }
+
+  // 整格是一个原生 button：可用 Tab 聚焦、方向键在格间移动、Enter/空格等同点击
+  return (
+    <button
+      type="button"
+      data-cal-row={row}
+      data-cal-col={col}
+      aria-label={label}
+      className="cal-cell"
+      tabIndex={focusable ? 0 : -1}
+      onFocus={() => onFocusCell(row, col)}
+      onClick={(e) => {
+        // td 上还挂着 onClick，这里阻止冒泡避免一次点击触发两次操作
+        e.stopPropagation();
+        onActivate(employeeId, dateStr);
+      }}
+      onKeyDown={(e) => onNavigate(e, row, col)}
+    >
+      {content}
+    </button>
+  );
+});

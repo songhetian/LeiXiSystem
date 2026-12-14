@@ -180,6 +180,7 @@ export default function DeductionRulesPage() {
     { title: '描述', dataIndex: 'description', ellipsis: true },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 140,
       render: (_: any, record: DeductionRule) => (

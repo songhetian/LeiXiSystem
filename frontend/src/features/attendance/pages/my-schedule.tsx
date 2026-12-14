@@ -154,13 +154,12 @@ export default function MySchedulePage() {
       </div>
 
       <div className="pro-card my-schedule-card">
-        <DataState
-          loading={loading}
-          error={error}
-          onRetry={revalidate}
-          isEmpty={schedules.length === 0}
-          emptyText="本月暂无排班"
-        >
+        {/*
+          不要用 isEmpty 换掉整个日历：本月没有任何排班时，用户恰恰最需要看到
+          "这个月的格子是空的"（比如确认自己确实没被排班），而空状态会把日历
+          整块换成一行"本月暂无排班"，看着像页面坏了。空提示放到日历下方。
+        */}
+        <DataState loading={loading} error={error} onRetry={revalidate}>
           <div className="my-schedule-grid">
             {WEEKDAY_LABELS.map((w) => (
               <div key={w} className="my-schedule-weekday">
@@ -213,6 +212,9 @@ export default function MySchedulePage() {
             })}
           </div>
         </DataState>
+        {!loading && !error && schedules.length === 0 && (
+          <div className="my-schedule-empty text-text-3 text-sm">本月暂无排班</div>
+        )}
       </div>
     </PageContainer>
   );

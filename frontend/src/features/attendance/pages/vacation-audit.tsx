@@ -220,6 +220,7 @@ export default function VacationAuditPage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 100,
       render: (_: any, record: AttendanceAuditRow) => (

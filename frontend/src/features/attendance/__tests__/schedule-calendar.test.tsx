@@ -136,6 +136,7 @@ jest.mock('@arco-design/web-react/icon', () => ({
   IconRefresh: () => <span />,
   IconPlus: () => <span />,
   IconSearch: () => <span />,
+  IconExclamationCircleFill: () => <span />,
 }));
 
 jest.mock('@/components/PageContainer', () => ({
@@ -382,6 +383,27 @@ describe('ScheduleCalendarPage（排班日历）', () => {
     expect(screen.getByTestId('modal')).toBeInTheDocument();
   });
 
+  it('批量排班弹窗展示影响人数横幅，班次以卡片网格呈现（替代下拉）', async () => {
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText(new RegExp(`${D1} 对当前筛选`)));
+    expect(screen.getByTestId('modal')).toBeInTheDocument();
+
+    // 横幅写明影响范围：当前筛选 1 名员工（张三）。横幅内文案被 <b> 打散，
+    // 无法用 getByText 直接命中，这里对横幅整体 textContent 断言
+    const banner = document.querySelector('.cal-modal-banner');
+    expect(banner?.textContent).toContain('1 名员工');
+    // 班次不再是下拉：色块卡片（含名称与时段）直接可见、可点选
+    const chip = screen.getByRole('button', { name: /早班 08:00-16:00/ });
+    expect(chip).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(chip);
+    expect(screen.getByRole('button', { name: /早班 08:00-16:00/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
   it('表头方向键在日期列之间移动焦点', async () => {
     render(<ScheduleCalendarPage />);
     await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
@@ -575,5 +597,86 @@ describe('ScheduleCalendarPage（排班日历）', () => {
       ),
     );
     expect(attendanceApi.batchCreateSchedule).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================================
+// 半天假 vs 整天假：只有整天假才禁止排班
+// ============================================================
+
+describe('ScheduleCalendarPage — 请假与排班的边界', () => {
+  const leaveOf = (days: number) => ({
+    code: 0,
+    data: {
+      list: [
+        {
+          id: 900,
+          employeeId: 1,
+          vacationTypeId: 1,
+          startDate: D1,
+          endDate: D1,
+          days,
+          reason: '事假',
+          status: 'approved',
+          vacationType: { id: 1, name: '事假' },
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    },
+  });
+
+  beforeEach(() => {
+    clearDataCache();
+    jest.clearAllMocks();
+    mockCan.mockReturnValue(true);
+    (attendanceApi.getShiftList as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: { list: [{ id: 1, name: '早班', startTime: '08:00', endTime: '16:00', color: '#4ECDC4' }] },
+    });
+    (attendanceApi.getScheduleMatrix as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        employees: [{ id: 1, name: '张三', employeeNo: 'E001', departmentId: 1 }],
+        schedules: [],
+      },
+    });
+    (attendanceApi.createSchedule as jest.Mock).mockResolvedValue({ code: 0, data: { id: 55 } });
+    (Message.warning as jest.Mock).mockClear();
+    (Message.info as jest.Mock).mockClear();
+  });
+
+  it('整天假（days=1）点格子被拦住，不发排班请求', async () => {
+    (attendanceApi.getLeaveList as jest.Mock).mockResolvedValue(leaveOf(1));
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('stamp-switch'));
+    const selects = await waitFor(() => screen.getAllByRole('combobox'));
+    fireEvent.change(selects[selects.length - 1], { target: { value: '1' } });
+    fireEvent.click(screen.getByLabelText(`${'张三'} ${D1} 整天请假`));
+
+    await waitFor(() => expect(Message.warning).toHaveBeenCalledWith('该员工当日为整天假，不能排班'));
+    expect(attendanceApi.createSchedule).not.toHaveBeenCalled();
+  });
+
+  it('半天假（days=0.5）仍可排班：下午要上班，漏排会让打卡判定失效', async () => {
+    (attendanceApi.getLeaveList as jest.Mock).mockResolvedValue(leaveOf(0.5));
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('stamp-switch'));
+    const selects = await waitFor(() => screen.getAllByRole('combobox'));
+    fireEvent.change(selects[selects.length - 1], { target: { value: '1' } });
+    // 半天假的格子可访问名带「（半天）」，不是「整天请假」
+    fireEvent.click(screen.getByLabelText('张三 ' + D1 + ' 事假（半天）'));
+
+    await waitFor(() => expect(attendanceApi.createSchedule).toHaveBeenCalledTimes(1));
+    expect((attendanceApi.createSchedule as jest.Mock).mock.calls[0][0]).toEqual({
+      employeeId: 1,
+      shiftId: 1,
+      workDate: D1,
+    });
   });
 });

@@ -373,6 +373,7 @@ export default function ExceptionRulesPage() {
     { title: '处理人', dataIndex: 'handledBy', width: 100, render: (v) => v ?? '--' },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 160,
       render: (_: any, record: ExceptionRecord) => (
@@ -408,6 +409,7 @@ export default function ExceptionRulesPage() {
     { title: '描述', dataIndex: 'description', ellipsis: true },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 200,
       render: (_: any, record: ExceptionRule) => (

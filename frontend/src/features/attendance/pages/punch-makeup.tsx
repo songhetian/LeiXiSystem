@@ -216,6 +216,7 @@ export default function PunchMakeupPage() {
     { title: '创建时间', dataIndex: 'createdAt', width: 170, render: (v: unknown) => formatDateTime(v) },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 220,
       render: (_: any, record: PunchMakeupRecord) => (

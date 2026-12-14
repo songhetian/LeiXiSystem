@@ -211,6 +211,7 @@ export default function VacationLeavePage() {
     },
     {
       title: '操作',
+      fixed: 'right',
       dataIndex: 'actions',
       width: 140,
       render: (_: any, record: LeaveRecord) => (

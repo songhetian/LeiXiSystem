@@ -1,4 +1,4 @@
-import { leaveDateKeys, toDateOnly } from '@/lib/leave-days';
+import { fullDayLeaveKeys, leaveDateKeys, toDateOnly } from '@/lib/leave-days';
 
 describe('toDateOnly', () => {
   it('已归一化的 YYYY-MM-DD 原样返回', () => {
@@ -38,5 +38,40 @@ describe('leaveDateKeys', () => {
     expect(leaveDateKeys(7, '2026-08-13', '2026-08-12')).toEqual([]);
     expect(leaveDateKeys(7, undefined, '2026-08-12')).toEqual([]);
     expect(leaveDateKeys(7, '2026-08-10', undefined)).toEqual([]);
+  });
+});
+
+describe('fullDayLeaveKeys — 只有整天假才禁止排班', () => {
+  it('单日请 1 天：整天占用，禁止排班', () => {
+    expect(
+      fullDayLeaveKeys({ employeeId: 5, startDate: '2026-12-15', endDate: '2026-12-15', days: 1 }),
+    ).toEqual(['5_2026-12-15']);
+  });
+
+  it('单日请半天（0.5 天）：不占用，仍然要能排班（下午照常上班）', () => {
+    expect(
+      fullDayLeaveKeys({ employeeId: 5, startDate: '2026-12-15', endDate: '2026-12-15', days: 0.5 }),
+    ).toEqual([]);
+  });
+
+  it('连续 3 天请 3 天：三天都占用', () => {
+    expect(
+      fullDayLeaveKeys({ employeeId: 5, startDate: '2026-12-15', endDate: '2026-12-17', days: 3 }),
+    ).toHaveLength(3);
+  });
+
+  it('3 天区间只请了 2.5 天：含半天，一律不占用（无法定位是哪半天）', () => {
+    expect(
+      fullDayLeaveKeys({ employeeId: 5, startDate: '2026-12-15', endDate: '2026-12-17', days: 2.5 }),
+    ).toEqual([]);
+  });
+
+  it('days 缺失或非法：按不占用处理，不阻断排班', () => {
+    expect(
+      fullDayLeaveKeys({ employeeId: 5, startDate: '2026-12-15', endDate: '2026-12-15' }),
+    ).toEqual([]);
+    expect(
+      fullDayLeaveKeys({ employeeId: 5, startDate: '2026-12-15', endDate: '2026-12-15', days: NaN }),
+    ).toEqual([]);
   });
 });

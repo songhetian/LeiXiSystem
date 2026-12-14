@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Form, Input, Select, InputNumber, Switch } from '@arco-design/web-react';
@@ -55,7 +55,7 @@ export default function ShiftForm({
     initialValues.useGlobalThreshold ?? true,
   );
   // 颜色字段的响应式值（Form.getFieldValue 不会触发重渲染）
-  const colorValue = Form.useWatch('color', form) ?? (initialValues.color ?? '#2455D9');
+  const colorValue = Form.useWatch('color', form) ?? (initialValues.color ?? '#2E6F8E');
   const startTimeValue = Form.useWatch('startTime', form);
   const endTimeValue = Form.useWatch('endTime', form);
   const restDurationValue = Form.useWatch('restDuration', form);
@@ -131,7 +131,7 @@ export default function ShiftForm({
       useGlobalThreshold: !!useGlobalThreshold,
       description: (values.description || '').trim(),
       isActive: values.isActive !== false,
-      color: values.color || '#2455D9',
+      color: values.color || '#2E6F8E',
     };
     if (!useGlobalThreshold && (payload.lateThreshold < 0 || payload.earlyThreshold < 0)) return;
     setInternalLoading(true);
@@ -257,17 +257,17 @@ export default function ShiftForm({
               style={{ width: 110 }}
               placeholder="颜色代码，如 3B82F6"
             />
-            {/* 兜底色用品牌主色 hex（#2455D9 = --lx-primary-600），而非 Tailwind 默认蓝 #3B82F6；
+            {/* 兜底色用品牌主色 hex（#2E6F8E = --lx-primary-600），而非 Tailwind 默认蓝 #3B82F6；
                 getContrastColor 需要具体 hex 才能算相对亮度，故此处保留与 token 同值的字面量 */}
             <button
               type="button"
               className="lx-clickable flex items-center justify-center h-9 w-11 rounded cursor-pointer transition-colors"
-              style={{ border: '1px solid var(--lx-border-2)', background: colorValue || '#2455D9' }}
+              style={{ border: '1px solid var(--lx-border-2)', background: colorValue || '#2E6F8E' }}
               onClick={randomColor}
               aria-label="随机取色"
               title="随机取色"
             >
-              <IconRefresh style={{ color: getContrastColor(colorValue || '#2455D9') }} />
+              <IconRefresh style={{ color: getContrastColor(colorValue || '#2E6F8E') }} />
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5 mt-3 shift-color-swatches">
