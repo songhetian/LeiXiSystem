@@ -11,6 +11,8 @@
     "migrate": "dotenv -e ../.env -- prisma migrate deploy",
     "migrate:dev": "dotenv -e ../.env -- prisma migrate dev",
     "db:seed": "dotenv -e ../.env -- prisma db seed",
+    "seed:demo": "dotenv -e ../.env -- tsx prisma/seed-demo-attendance.ts",
+    "replay:attendance": "jest tests/attendance-sample-replay.unit.test.ts --runInBand",
     "db:reset": "dotenv -e ../.env -- prisma migrate reset --force",
     "test:e2e": "jest --config jest.e2e.config.js --runInBand"
   },
