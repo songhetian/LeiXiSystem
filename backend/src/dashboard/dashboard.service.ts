@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { beijingBusinessDate, beijingNow, monthRangeUtc } from '../common/date.util';
 import { PermissionCacheService } from '../common/permission-cache.service';
+import { DataScopeService } from '../common/data-scope.service';
 import { ApprovalClientInterface } from '../approval/approval-client.interface';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -45,6 +46,25 @@ export interface DashboardTodoItem {
   createdAt: Date;
 }
 
+/**
+ * 部门筛选上下文（工作台「整页跟随部门」）。
+ * 前端拿它限定部门下拉的可选范围，并显示当前口径是「全公司」还是某个部门。
+ */
+export interface DashboardDepartmentScope {
+  /** 当前用户是否可见全量部门（admin/hr） */
+  all: boolean;
+  /** 可见部门 ID（all=true 时为空数组，表示不限） */
+  visibleIds: number[];
+  /** 本次实际生效的部门集合（null = 全公司口径） */
+  appliedIds: number[] | null;
+}
+
+/** 工作台按部门取数的入参 */
+export interface DashboardQuery {
+  /** 选定部门；不传 = 全公司（admin/hr）或该用户的全部可见部门 */
+  departmentId?: number;
+}
+
 /** 首页「本周考勤概览」 */
 export interface DashboardMyWeek {
   /** 正常出勤天数（含迟到/早退/补卡后正常，不含请假/周末/缺勤） */
@@ -61,28 +81,76 @@ export class DashboardService {
     private prisma: PrismaService,
     @Inject('APPROVAL_CLIENT') private approvalClient: ApprovalClientInterface,
     private permCache: PermissionCacheService,
+    private dataScope: DataScopeService,
   ) {}
 
-  async getStats(userId: number) {
+  /**
+   * 「按部门看」的生效部门集合。
+   *
+   * 铁律（ADR-0010）：显式部门筛选与可见范围**取交集**，不能覆盖。
+   *   - 未指定部门 → 返回可见范围（all 用户为 null = 不加部门条件）
+   *   - 指定部门 → 先展开「本部门 + 子部门」，再与可见范围求交集
+   *   - 交集为空 → 返回空数组，查询 `in: []` 恒为 0（fail-closed，
+   *     不能退化成「查不到就返回全公司」，那等于越权）
+   */
+  private async resolveAppliedDeptIds(
+    userId: number,
+    query: DashboardQuery,
+  ): Promise<{ appliedIds: number[] | null; scope: DashboardDepartmentScope }> {
+    const visible = await this.dataScope.visibleScope(userId);
+    const visibleIds = visible.all ? [] : visible.ids;
+
+    if (!query.departmentId) {
+      return {
+        appliedIds: visible.all ? null : visibleIds,
+        scope: { all: visible.all, visibleIds, appliedIds: visible.all ? null : visibleIds },
+      };
+    }
+
+    const withChildren = await this.dataScope.descendantsOf([query.departmentId]);
+    const appliedIds = visible.all
+      ? withChildren
+      : withChildren.filter((id) => visibleIds.includes(id));
+
+    return { appliedIds, scope: { all: visible.all, visibleIds, appliedIds } };
+  }
+
+  /** 部门集合 → Prisma 员工部门条件（null 表示不加条件） */
+  private deptWhere(appliedIds: number[] | null) {
+    return appliedIds ? { departmentId: { in: appliedIds } } : {};
+  }
+
+  async getStats(userId: number, query: DashboardQuery = {}) {
     const employee = await this.prisma.employee.findFirst({
       where: { userId },
       select: { id: true, departmentId: true },
     });
 
+    const { appliedIds, scope: departmentScope } = await this.resolveAppliedDeptIds(userId, query);
+    const deptWhere = this.deptWhere(appliedIds);
+
     const employeeCount = await this.prisma.employee.count({
-      where: { status: 'active' },
+      where: { status: 'active', ...deptWhere },
     });
 
     // 考勤「今天」是北京业务日（生产容器 TZ=UTC，用服务器本地日期会在北京 00:00~08:00 退回前一天）
     const todayWorkDate = beijingBusinessDate();
 
     const attendanceCount = await this.prisma.attendanceDaily.count({
-      where: { workDate: todayWorkDate, status: { not: 'absent' } },
+      where: {
+        workDate: todayWorkDate,
+        status: { not: 'absent' },
+        ...(appliedIds ? { employee: deptWhere } : {}),
+      },
     });
 
     // 今日迟到：今日 attendanceDaily 中状态为迟到/迟到早退的条数
     const todayLateCount = await this.prisma.attendanceDaily.count({
-      where: { workDate: todayWorkDate, status: { in: ['late', 'late_early'] } },
+      where: {
+        workDate: todayWorkDate,
+        status: { in: ['late', 'late_early'] },
+        ...(appliedIds ? { employee: deptWhere } : {}),
+      },
     });
 
     // 本月加班：当月 overtimeMinutes 总和换算为小时（保留 1 位小数）；月份同样以北京时间为准
@@ -91,7 +159,10 @@ export class DashboardService {
       `${year}-${String(month).padStart(2, '0')}`,
     );
     const overtimeAgg = await this.prisma.attendanceDaily.aggregate({
-      where: { workDate: { gte: monthStart, lt: monthEnd } },
+      where: {
+        workDate: { gte: monthStart, lt: monthEnd },
+        ...(appliedIds ? { employee: deptWhere } : {}),
+      },
       _sum: { overtimeMinutes: true },
     });
     const monthOvertimeHours = Math.round((((overtimeAgg._sum.overtimeMinutes ?? 0) / 60) * 10)) / 10;
@@ -129,6 +200,7 @@ export class DashboardService {
       mySubmissionsTop,
       todoTop,
       myWeek,
+      departmentScope,
     };
   }
 
@@ -221,15 +293,19 @@ export class DashboardService {
     return { workDays, lateDays, absentDays, avgWorkHours };
   }
 
-  async getAttendanceTrend(days: number = 7) {
+  async getAttendanceTrend(userId: number, days: number = 7, query: DashboardQuery = {}) {
     const result: { date: string; present: number; absent: number; late: number; leave: number }[] = [];
+    const { appliedIds } = await this.resolveAppliedDeptIds(userId, query);
     const today = beijingBusinessDate();
     const start = new Date(today.getTime() - (days - 1) * DAY_MS);
 
     // 一次范围查询取回整段日报，按天在内存聚合：
     // 旧实现按天循环 findMany，30 天就是 30 次串行查询，工作台每次加载都要付这个往返
     const records = await this.prisma.attendanceDaily.findMany({
-      where: { workDate: { gte: start, lte: today } },
+      where: {
+        workDate: { gte: start, lte: today },
+        ...(appliedIds ? { employee: this.deptWhere(appliedIds) } : {}),
+      },
       select: { workDate: true, status: true },
     });
     const byDate = new Map<string, { present: number; absent: number; late: number; leave: number }>();
@@ -251,8 +327,10 @@ export class DashboardService {
     return result;
   }
 
-  async getDepartmentStats() {
+  async getDepartmentStats(userId: number, query: DashboardQuery = {}) {
+    const { appliedIds } = await this.resolveAppliedDeptIds(userId, query);
     const depts = await this.prisma.department.findMany({
+      ...(appliedIds ? { where: { id: { in: appliedIds } } } : {}),
       select: {
         id: true,
         name: true,

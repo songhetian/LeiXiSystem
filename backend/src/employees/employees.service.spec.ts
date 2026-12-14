@@ -25,6 +25,10 @@ const mockPrisma: any = {
   },
   salaryAdjustment: {
     create: jest.fn(),
+    findFirst: jest.fn(),
+  },
+  payslip: {
+    findFirst: jest.fn(),
   },
   department: {
     findMany: jest.fn(),
@@ -821,6 +825,76 @@ describe('EmployeesService (敏感字段)', () => {
 
       expect(payload.code).toBe(ERROR_CODES.EMPLOYEE_NOT_FOUND);
       expect(messageOf(payload.code)).toBe('员工不存在');
+    });
+  });
+
+  describe('salaryPreview（改薪前构成与前后对比）', () => {
+    const emp = {
+      id: 42,
+      employeeNo: 'E042',
+      name: '张三',
+      salary: 5000,
+      departmentId: 3,
+      status: 'active',
+    };
+
+    beforeEach(() => {
+      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [], selfEmployeeId: null });
+      mockPrisma.employee.findUnique.mockResolvedValue(emp);
+      mockPrisma.salaryAdjustment.findFirst.mockResolvedValue(null);
+      mockPrisma.payslip.findFirst.mockResolvedValue(null);
+    });
+
+    it('返回当前构成 + 改后预估：生效工资优先，其它薪资项保持不变', async () => {
+      mockPrisma.salaryAdjustment.findFirst.mockResolvedValue({ amount: 4800 }); // 计薪月生效 4800
+      mockPrisma.payslip.findFirst.mockResolvedValue({
+        itemsJson: JSON.stringify({
+          items: [
+            { itemCode: 'base', itemName: '基本工资', amount: 4800 },
+            { itemCode: 'meal', itemName: '餐补', amount: 220 },
+          ],
+        }),
+      });
+
+      const result = await service.salaryPreview(999, 42, { newSalary: 6000, effectiveMonth: '2027-01' });
+
+      expect(result.baseBefore).toBe(4800);
+      expect(result.baseAfter).toBe(6000);
+      expect(result.delta).toBe(1200); // 餐补 220 两边不变，差额 = 6000 - 4800
+      expect(result.effectiveMonth).toBe('2027-01');
+      expect(result.currentItems.find((i: any) => i.itemCode === 'meal')?.amount).toBe(220);
+    });
+
+    it('无薪资调整、无工资条时回退员工当前 salary，构造纯 base 对比', async () => {
+      const result = await service.salaryPreview(999, 42, { newSalary: 5500 });
+
+      expect(result.baseBefore).toBe(5000);
+      expect(result.projectedTotal).toBe(5500);
+      expect(result.delta).toBe(500);
+      // 生效月未传时按次月（与 update 口径一致），格式 YYYY-MM
+      expect(result.effectiveMonth).toMatch(/^\d{4}-\d{2}$/);
+    });
+
+    it('越权访问其他员工数据时抛 5003，不泄露薪资构成', async () => {
+      mockDataScope.visibleScope.mockResolvedValue({ all: false, ids: [], selfEmployeeId: 7 });
+      let payload: any;
+      try {
+        await service.salaryPreview(7, 42, { newSalary: 6000 });
+      } catch (e: any) {
+        payload = e.getResponse?.() ?? e.response;
+      }
+      expect(payload.code).toBe(5003);
+      expect(mockPrisma.payslip.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('itemsJson 损坏时降级为空构成，不阻断预览', async () => {
+      mockPrisma.payslip.findFirst.mockResolvedValue({ itemsJson: '{bad json' });
+
+      const result = await service.salaryPreview(999, 42, { newSalary: 6000 });
+
+      expect(result.currentTotal).toBe(5000);
+      expect(result.projectedTotal).toBe(6000);
+      expect(result.delta).toBe(1000);
     });
   });
 });

@@ -5,6 +5,7 @@
  * @jest-environment ./jest-utc-environment
  */
 import { DashboardService } from './dashboard.service';
+import type { DataScope } from '../common/data-scope.service';
 
 function createMockPrisma() {
   return {
@@ -34,6 +35,17 @@ function createMockPermCache(permissions: string[] = []) {
   return { getUserPermissions: jest.fn().mockResolvedValue(new Set(permissions)) };
 }
 
+/**
+ * 部门可见范围是「跨模块统一口径」（ADR-0010），工作台的部门筛选必须与它取交集。
+ * descendantsOf 默认恒等（不做树展开），需要展开的用例单独给实现。
+ */
+function createMockDataScope(scope: DataScope = { all: true, ids: [] }) {
+  return {
+    visibleScope: jest.fn().mockResolvedValue(scope),
+    descendantsOf: jest.fn(async (ids: number[]) => ids),
+  };
+}
+
 describe('DashboardService — getStats 补真数据（替换前端 mock）', () => {
   let service: DashboardService;
   let prisma: ReturnType<typeof createMockPrisma>;
@@ -44,7 +56,12 @@ describe('DashboardService — getStats 补真数据（替换前端 mock）', ()
     prisma = createMockPrisma();
     approvalClient = createMockApprovalClient();
     permCache = createMockPermCache();
-    service = new DashboardService(prisma as any, approvalClient as any, permCache as any);
+    service = new DashboardService(
+      prisma as any,
+      approvalClient as any,
+      permCache as any,
+      createMockDataScope() as any,
+    );
     prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
     prisma.notification.findMany.mockResolvedValue([]);
     prisma.attendanceDaily.findMany.mockResolvedValue([]);
@@ -152,6 +169,7 @@ describe('DashboardService — 业务日/月口径按北京时间（生产容器
       prisma as any,
       createMockApprovalClient() as any,
       createMockPermCache() as any,
+      createMockDataScope() as any,
     );
     prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
     prisma.employee.count.mockResolvedValue(12);
@@ -239,7 +257,12 @@ describe('DashboardService — 工作台四区块（notificationTop / mySubmissi
     prisma = createMockPrisma();
     approvalClient = createMockApprovalClient();
     permCache = createMockPermCache();
-    service = new DashboardService(prisma as any, approvalClient as any, permCache as any);
+    service = new DashboardService(
+      prisma as any,
+      approvalClient as any,
+      permCache as any,
+      createMockDataScope() as any,
+    );
     prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
@@ -454,6 +477,7 @@ describe('DashboardService — myWeek 本周边界（北京时间周一 00:00 = 
       prisma as any,
       createMockApprovalClient() as any,
       createMockPermCache() as any,
+      createMockDataScope() as any,
     );
   }
 
@@ -489,5 +513,127 @@ describe('DashboardService — myWeek 本周边界（北京时间周一 00:00 = 
         }),
       }),
     );
+  });
+});
+
+// ============================================================
+// 工作台「整页跟随部门」：KPI / 出勤趋势 / 部门分布都按所选部门重算
+// ============================================================
+describe('DashboardService — 按部门取数（部门筛选 × 数据隔离）', () => {
+  let prisma: ReturnType<typeof createMockPrisma>;
+  let dataScope: ReturnType<typeof createMockDataScope>;
+
+  const NOW = new Date('2026-10-01T03:00:00.000Z'); // 北京 2026-10-01 11:00
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+    prisma = createMockPrisma();
+    dataScope = createMockDataScope();
+    prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
+    prisma.employee.count.mockResolvedValue(12);
+    prisma.attendanceDaily.count.mockResolvedValue(0);
+    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.attendanceDaily.findMany.mockResolvedValue([]);
+    prisma.notification.findMany.mockResolvedValue([]);
+    prisma.department.findMany.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function createService(scope: DataScope = { all: true, ids: [] }): DashboardService {
+    dataScope.visibleScope.mockResolvedValue(scope);
+    return new DashboardService(
+      prisma as any,
+      createMockApprovalClient() as any,
+      createMockPermCache() as any,
+      dataScope as any,
+    );
+  }
+
+  it('不传部门：沿用全公司口径，查询不带部门条件（既有行为不变）', async () => {
+    await createService().getStats(1);
+
+    expect(prisma.employee.count).toHaveBeenCalledWith({ where: { status: 'active' } });
+    expect(prisma.attendanceDaily.count).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.not.objectContaining({ employee: expect.anything() }) }),
+    );
+  });
+
+  it('传部门：员工数 / 今日出勤 / 迟到 / 本月加班都按「该部门 + 子部门」过滤', async () => {
+    dataScope.descendantsOf.mockResolvedValue([2, 7, 8]);
+
+    await createService().getStats(1, { departmentId: 2 });
+
+    expect(prisma.employee.count).toHaveBeenCalledWith({
+      where: { status: 'active', departmentId: { in: [2, 7, 8] } },
+    });
+    expect(prisma.attendanceDaily.count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ employee: { departmentId: { in: [2, 7, 8] } } }),
+      }),
+    );
+    expect(prisma.attendanceDaily.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ employee: { departmentId: { in: [2, 7, 8] } } }),
+      }),
+    );
+  });
+
+  it('数据隔离：所选部门的子部门与可见范围取交集（不可见的子部门不计入）', async () => {
+    dataScope.descendantsOf.mockResolvedValue([2, 7, 8]);
+
+    await createService({ all: false, ids: [2, 7] }).getStats(1, { departmentId: 2 });
+
+    expect(prisma.employee.count).toHaveBeenCalledWith({
+      where: { status: 'active', departmentId: { in: [2, 7] } },
+    });
+  });
+
+  it('所选部门不在可见范围内：fail-closed 成空集（in: []），不返回别的部门数字', async () => {
+    dataScope.descendantsOf.mockResolvedValue([9, 10]);
+
+    const result = await createService({ all: false, ids: [2] }).getStats(1, { departmentId: 9 });
+
+    expect(prisma.employee.count).toHaveBeenCalledWith({
+      where: { status: 'active', departmentId: { in: [] } },
+    });
+    expect(result.departmentScope.appliedIds).toEqual([]);
+  });
+
+  it('返回 departmentScope：前端据此限定部门下拉的可选范围与当前口径', async () => {
+    const allScoped = await createService({ all: true, ids: [] }).getStats(1);
+    expect(allScoped.departmentScope).toEqual({ all: true, visibleIds: [], appliedIds: null });
+
+    const limited = await createService({ all: false, ids: [2, 5] }).getStats(1, { departmentId: 5 });
+    expect(limited.departmentScope).toEqual({ all: false, visibleIds: [2, 5], appliedIds: [5] });
+  });
+
+  it('趋势图传部门：范围查询带部门过滤，日期轴仍补齐（含 0 值日）', async () => {
+    dataScope.descendantsOf.mockResolvedValue([3]);
+
+    const trend = await createService().getAttendanceTrend(1, 30, { departmentId: 3 });
+
+    expect(trend).toHaveLength(30);
+    expect(prisma.attendanceDaily.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ employee: { departmentId: { in: [3] } } }),
+      }),
+    );
+  });
+
+  it('部门分布传部门：只统计所选部门集合内的人数', async () => {
+    dataScope.descendantsOf.mockResolvedValue([4, 5]);
+    prisma.department.findMany.mockResolvedValue([
+      { id: 4, name: '研发部', _count: { employees: 6 } },
+    ]);
+
+    const stats = await createService().getDepartmentStats(1, { departmentId: 4 });
+
+    expect(prisma.department.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: [4, 5] } } }),
+    );
+    expect(stats).toEqual([{ id: 4, name: '研发部', count: 6 }]);
   });
 });

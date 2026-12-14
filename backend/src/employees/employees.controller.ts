@@ -161,6 +161,29 @@ export class EmployeesController {
     return { code: 0, message: 'ok', data: logs };
   }
 
+  // 改薪前预览：返回当前工资构成 + 改后预估对比，供 HR 提交前弹窗确认（只读）
+  @Get(':id/salary-preview')
+  @RequirePermission('employee:view')
+  async salaryPreview(
+    @Req() req: RequestContext,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('newSalary') newSalaryRaw: string,
+    @Query('effectiveMonth') effectiveMonth?: string,
+  ) {
+    const newSalary = Number(newSalaryRaw);
+    if (!Number.isFinite(newSalary) || newSalary < 0) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: 'newSalary 必须是非负数值' });
+    }
+    if (effectiveMonth !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(effectiveMonth)) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: 'effectiveMonth 格式应为 YYYY-MM' });
+    }
+    const data = await this.employeesService.salaryPreview(req.user.id, id, {
+      newSalary,
+      effectiveMonth,
+    });
+    return { code: 0, message: 'ok', data };
+  }
+
   @Patch(':id')
   @RequirePermission('employee:manage')
   async update(@Param('id', ParseIntPipe) id: number, @Body() body: unknown, @Req() req: RequestContext) {

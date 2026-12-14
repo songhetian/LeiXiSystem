@@ -122,4 +122,30 @@ describe('CsrfGuard - 写请求必须带有效的 X-CSRF-Token', () => {
     ).resolves.toBe(true);
     expect(csrf.validateToken).not.toHaveBeenCalled();
   });
+
+  /**
+   * 续期接口必须豁免：access token 过期后页面刷新，内存里的 CSRF token 已随页面丢失，
+   * 若要求 CSRF 头，「记住我」的静默续期会在最需要它的场景下必然失败。
+   */
+  it('续期接口豁免：页面刷新后无 CSRF 头也能续期', async () => {
+    await expect(
+      guard.canActivate(
+        createContext({ method: 'POST', cookie: 'access_token=old-session', url: '/api/v1/auth/refresh' }),
+      ),
+    ).resolves.toBe(true);
+    expect(csrf.validateToken).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 退出必须永远成功：被其他设备顶下线后，前端既拿不到新 CSRF token
+   * （GET /auth/csrf-token 要过 JwtAuthGuard），又只剩这一条路清 HttpOnly 续期凭据。
+   */
+  it('退出接口豁免：没有 CSRF 头也要能清掉会话 Cookie', async () => {
+    await expect(
+      guard.canActivate(
+        createContext({ method: 'POST', cookie: 'access_token=old-session', url: '/api/v1/auth/logout' }),
+      ),
+    ).resolves.toBe(true);
+    expect(csrf.validateToken).not.toHaveBeenCalled();
+  });
 });

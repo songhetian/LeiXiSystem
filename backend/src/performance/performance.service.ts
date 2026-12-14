@@ -2,8 +2,24 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService, DataScope } from '../common/data-scope.service';
 import { ERROR_CODES } from '../common/error-codes';
-import { $Enums } from '@prisma/client';
+import { $Enums, Prisma } from '@prisma/client';
 import { errorCode } from '../common/error.util';
+import {
+  GOAL_WEIGHT_TOTAL_LIMIT,
+  RATINGS,
+  canTransitionReview,
+  exceedsWeightTotal,
+  isReviewStatus,
+  isValidScore,
+  isValidWeight,
+  mapRating,
+  nextReviewStatus,
+  resolveScore,
+  sumWeights,
+  weightedGoalScore,
+  checkRatingDistribution,
+  type RatingRatios,
+} from './engine/score';
 
 // 绩效周期状态类型
 type CycleStatus = $Enums.PerformanceCycleStatus;
@@ -19,6 +35,12 @@ export interface PerformanceCycleCreateDto {
   managerReviewDeadline?: string;
   calibrationDeadline?: string;
   status?: CycleStatus;
+  /** 是否启用等级强制分布校验（只校验/报告，不自动改写等级） */
+  distributionEnabled?: boolean;
+  /** 等级比例配置，如 { S: 10, A: 20, B: 50, C: 15, D: 5 }（百分比） */
+  distributionRatios?: RatingRatios | null;
+  /** 评分模式：hybrid(默认)/manual(只认人工分)/auto(只认目标进度) */
+  scoreMode?: string;
 }
 
 export interface PerformanceCycleUpdateDto extends Partial<PerformanceCycleCreateDto> {}
@@ -77,9 +99,17 @@ export class PerformanceService {
       });
     }
     const status = dto.status ?? 'draft';
+    // 等级比例是 JSON 列：显式传 null 用 Prisma.DbNull 表示「清空」，直接传 null 类型不通过
+    const { distributionRatios, ...rest } = dto;
     try {
       return await this.prisma.performanceCycle.create({
-        data: { ...dto, status: status as CycleStatus },
+        data: {
+          ...rest,
+          status: status as CycleStatus,
+          ...(distributionRatios !== undefined
+            ? { distributionRatios: distributionRatios ?? Prisma.DbNull }
+            : {}),
+        },
       });
     } catch (e) {
       if (errorCode(e) === 'P2002') {
@@ -102,6 +132,42 @@ export class PerformanceService {
       },
     });
     return { list, total: list.length };
+  }
+
+  /**
+   * 等级分布校验（钉钉「等级比例」/ 校准会口径）：只出报告，不自动改等级。
+   *
+   * 为什么不做强制改写：强制分布是否必须刷掉「末位」是管理决策，
+   * 让算法直接踩人改等级，配置一错或人数太少就会把稳定输出的人批量打成 D。
+   * 因此这里只统计「实际 vs 目标 + 偏差」，由校准会决定是否调整。
+   */
+  async checkDistribution(cycleId: number) {
+    const cycle = await this.prisma.performanceCycle.findUnique({ where: { id: cycleId } });
+    if (!cycle) {
+      throw new NotFoundException({
+        code: ERROR_CODES.PERFORMANCE_CYCLE_NOT_FOUND,
+        message: '绩效周期不存在',
+      });
+    }
+    const reviews = await this.prisma.performanceReview.findMany({
+      where: { cycleId },
+      select: { rating: true, finalScore: true },
+    });
+    const ratios = (cycle.distributionRatios ?? {}) as RatingRatios;
+    const check = checkRatingDistribution(
+      reviews.map((r) => r.rating),
+      ratios,
+    );
+    return {
+      cycleId,
+      cycleName: cycle.name,
+      distributionEnabled: cycle.distributionEnabled,
+      ratios,
+      // 未达标率：已定级占比，便于判断「还没评完」还是「真的超标」
+      ratedCount: check.total,
+      reviewCount: reviews.length,
+      ...check,
+    };
   }
 
   async updateCycle(id: number, dto: PerformanceCycleUpdateDto) {
@@ -139,6 +205,10 @@ export class PerformanceService {
     }
     if (data.status) {
       data.status = data.status as CycleStatus;
+    }
+    // JSON 列清空必须用 Prisma.DbNull，传裸 null 会被 Prisma 判为「未提供」
+    if (data.distributionRatios === null) {
+      data.distributionRatios = Prisma.DbNull;
     }
     if (Object.keys(data).length === 0) {
       return cycle;
@@ -186,6 +256,8 @@ export class PerformanceService {
         message: '绩效周期不存在',
       });
     }
+    // 权重合计 ≤ 100：权重是奖金/评级摊分的分母，合计越界会让分摊结果失真
+    await this.assertGoalWeightTotal(dto.cycleId, dto.employeeId, dto.weight ?? 0);
     return this.prisma.performanceGoal.create({
       data: {
         cycleId: dto.cycleId,
@@ -247,10 +319,46 @@ export class PerformanceService {
         data[key] = dto[key];
       }
     }
+    if (data.weight !== undefined) {
+      await this.assertGoalWeightTotal(goal.cycleId, goal.employeeId, data.weight, id);
+    }
     if (Object.keys(data).length === 0) {
       return goal;
     }
     return this.prisma.performanceGoal.update({ where: { id }, data });
+  }
+
+  /**
+   * 目标权重合计校验：同一员工同一周期内的权重之和不得超过 100%。
+   * excludeGoalId 用于编辑场景（把自己从旧合计里剔除后再加新权重）。
+   */
+  private async assertGoalWeightTotal(
+    cycleId: number,
+    employeeId: number,
+    weight: unknown,
+    excludeGoalId?: number,
+  ): Promise<void> {
+    if (!isValidWeight(weight)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PERFORMANCE_GOAL_WEIGHT_INVALID,
+        message: '绩效目标权重必须是 0~100 的数值',
+      });
+    }
+    const others = await this.prisma.performanceGoal.findMany({
+      where: {
+        cycleId,
+        employeeId,
+        ...(excludeGoalId ? { id: { not: excludeGoalId } } : {}),
+      },
+      select: { weight: true },
+    });
+    const otherTotal = sumWeights(others);
+    if (exceedsWeightTotal(otherTotal, Number(weight))) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PERFORMANCE_GOAL_WEIGHT_EXCEEDED,
+        message: `该员工本周期已有目标权重 ${otherTotal}%，再加 ${Number(weight)}% 将超过 ${GOAL_WEIGHT_TOTAL_LIMIT}%`,
+      });
+    }
   }
 
   async removeGoal(id: number) {
@@ -273,6 +381,13 @@ export class PerformanceService {
       throw new BadRequestException({
         code: ERROR_CODES.PERFORMANCE_CYCLE_NOT_FOUND,
         message: '绩效周期不存在',
+      });
+    }
+    // status 只能取评估状态机的合法值：客户端注入任意字符串会让后续流转校验失效
+    if (dto.status !== undefined && !isReviewStatus(dto.status)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PERFORMANCE_REVIEW_STATUS_INVALID,
+        message: '绩效评估状态非法，仅支持 pending/self_reviewed/manager_reviewed/finalized',
       });
     }
     return this.prisma.performanceReview.create({
@@ -335,6 +450,71 @@ export class PerformanceService {
     if (Object.keys(data).length === 0) {
       return review;
     }
+
+    // 评分范围：越界分数会让等级映射与奖金摊分同时失真，写库前就拦住
+    for (const key of ['selfScore', 'managerScore', 'finalScore'] as const) {
+      if (data[key] !== undefined && !isValidScore(data[key])) {
+        throw new BadRequestException({
+          code: ERROR_CODES.PERFORMANCE_SCORE_INVALID,
+          message: `${key} 必须是 0~100 的数值`,
+        });
+      }
+    }
+    // 状态流转：pending → self_reviewed → manager_reviewed → finalized，不可回退
+    if (data.status !== undefined && !canTransitionReview(review.status, data.status)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PERFORMANCE_REVIEW_STATUS_INVALID,
+        message: `评估状态不能从「${review.status}」变更为「${data.status}」`,
+      });
+    }
+    if (data.rating !== undefined && !RATINGS.includes(data.rating)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '绩效等级仅支持 S/A/B/C/D',
+      });
+    }
+
+    // 总分自动推导：按周期的 scoreMode 决定口径（engine/score.ts#resolveScore 单一来源）
+    //   hybrid（默认/历史）：人工分优先，无人工分回退目标完成度
+    //   manual：只认人工分，无分保持 null，不回退目标（避免「没打分却自动出分」）
+    //   auto：只认目标完成度，忽略人工填的分
+    if (data.finalScore === undefined) {
+      const cycle = await this.prisma.performanceCycle.findUnique({
+        where: { id: review.cycleId },
+        select: { scoreMode: true },
+      });
+      const mode = cycle?.scoreMode;
+      // manual 模式完全不读目标；auto/hybrid 在需要时才查目标完成度
+      let goalScore: number | null = null;
+      if (mode !== 'manual') {
+        const goals = await this.prisma.performanceGoal.findMany({
+          where: { cycleId: review.cycleId, employeeId: review.employeeId },
+          select: { weight: true, progress: true },
+        });
+        goalScore = weightedGoalScore(goals);
+      }
+      const resolved = resolveScore({
+        mode,
+        selfScore: data.selfScore ?? review.selfScore,
+        managerScore: data.managerScore ?? review.managerScore,
+        goalScore,
+      });
+      if (resolved !== null) data.finalScore = resolved;
+    }
+    // 等级跟随总分推导（显式传 rating 时以人工判定为准）
+    if (data.rating === undefined) {
+      const rating = mapRating(data.finalScore ?? review.finalScore);
+      if (rating) data.rating = rating;
+    }
+    // 状态自动推进：填了自评分 → self_reviewed，填了主管分 → manager_reviewed
+    if (data.status === undefined) {
+      const next = nextReviewStatus(review.status, {
+        selfScore: data.selfScore ?? review.selfScore,
+        managerScore: data.managerScore ?? review.managerScore,
+      });
+      if (next && next !== review.status) data.status = next;
+    }
+
     return this.prisma.performanceReview.update({ where: { id }, data });
   }
 

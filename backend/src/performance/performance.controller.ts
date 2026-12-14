@@ -9,6 +9,8 @@ import type { RequestContext } from '../types/fastify';
 
 // 绩效周期状态校验
 const cycleStatusSchema = z.enum(['draft', 'active', 'closed']);
+// 评分模式：hybrid=人工优先无分回退目标（默认/历史）/ manual=只认人工分 / auto=只认目标进度
+const scoreModeSchema = z.enum(['hybrid', 'manual', 'auto']);
 const cycleSchema = z.object({
   name: z.string().min(1, '周期名称必填'),
   type: z.string().min(1, '周期类型必填'),
@@ -18,6 +20,20 @@ const cycleSchema = z.object({
   managerReviewDeadline: z.string().optional(),
   calibrationDeadline: z.string().optional(),
   status: cycleStatusSchema.optional(),
+  // 评分模式（见 engine/score.ts resolveScore）
+  scoreMode: scoreModeSchema.optional(),
+  // 等级强制分布：比例按百分比配，缺项按 0 处理（见 engine/score.ts checkRatingDistribution）
+  distributionEnabled: z.boolean().optional(),
+  distributionRatios: z
+    .object({
+      S: z.number().min(0).max(100).optional(),
+      A: z.number().min(0).max(100).optional(),
+      B: z.number().min(0).max(100).optional(),
+      C: z.number().min(0).max(100).optional(),
+      D: z.number().min(0).max(100).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 const updateCycleSchema = cycleSchema.partial();
 
@@ -103,6 +119,17 @@ export class PerformanceController {
   async removeCycle(@Param('id', ParseIntPipe) id: number) {
     const result = await this.performanceService.removeCycle(id);
     return { code: 0, message: 'ok', data: result };
+  }
+
+  /**
+   * 等级分布校验（钉钉「等级比例」）：实际 vs 目标 + 偏差说明。
+   * 只读，供校准会使用；不改写任何人已定的等级。
+   */
+  @Get('cycles/:id/distribution')
+  @RequirePermission('performance:view')
+  async checkDistribution(@Param('id', ParseIntPipe) id: number) {
+    const data = await this.performanceService.checkDistribution(id);
+    return { code: 0, message: 'ok', data };
   }
 
   // ===== 绩效目标 =====

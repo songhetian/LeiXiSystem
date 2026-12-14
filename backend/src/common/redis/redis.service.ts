@@ -148,6 +148,32 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  /**
+   * 原子读删：返回旧值并删除。
+   * 供「续期 token 轮换」这类必须「只能被消费一次」的场景做占票闸门——
+   * 先 get 后 del 的两步写法在并发下会让两个请求都读到归属、各自放行。
+   * 用 Lua 脚本而非 GETDEL 命令：脚本自 Redis 2.6 起可用且执行原子，
+   * 不受 GETDEL（6.2+）的版本门槛限制。
+   * 连接不可用时返回 null（调用方自行降级，不 fail-open）。
+   */
+  async getdel(key: string): Promise<string | null> {
+    const client = this.client;
+    if (!client || !this.healthy) return null;
+    try {
+      const raw = (await (client as unknown as { call(cmd: string, ...args: string[]): Promise<string | null> }).call(
+        'EVAL',
+        // KEYS[1] = key：读到值则删除并返回，读不到返回 false → null
+        "local v = redis.call('GET', KEYS[1]) if v then redis.call('DEL', KEYS[1]) end return v",
+        '1',
+        key,
+      )) ?? null;
+      return raw;
+    } catch (err) {
+      this.logger.warn(`Redis getdel 失败 [${key}]: ${errorMessage(err)}`);
+      return null;
+    }
+  }
+
   async onModuleDestroy() {
     if (this.client) {
       try {

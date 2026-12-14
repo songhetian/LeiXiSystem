@@ -1,7 +1,7 @@
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { LocalFallbackStore } from '../common/local-fallback-store';
-import { UnauthorizedException, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { UnauthorizedException, ForbiddenException, BadRequestException, NotFoundException } from '@nestjs/common';
 import { ERROR_CODES } from '../common/error-codes';
 import { messageOf } from '../common/error-messages';
 import * as bcrypt from 'bcryptjs';
@@ -40,6 +40,8 @@ function createMockRedis() {
     get: jest.fn(),
     set: jest.fn().mockResolvedValue(undefined),
     del: jest.fn().mockResolvedValue(undefined),
+    // GETDEL：原子读删（轮换占票闸门），默认「key 不存在」
+    getdel: jest.fn().mockResolvedValue(null),
   } as any;
 }
 
@@ -417,6 +419,328 @@ describe('AuthService - changePassword 密码强度校验', () => {
       'brand-new-token',
       expect.any(Number),
     );
+  });
+});
+
+/**
+ * 「记住我 30 天免登录」：前端不存密码，续期能力由服务端续期 token 承担。
+ * access token Cookie 仍只有 2 小时，过期后由 /auth/refresh 静默换发。
+ */
+describe('AuthService - 记住我（续期 token）', () => {
+  let service: AuthService;
+  let prisma: ReturnType<typeof createMockPrisma>;
+  let jwt: ReturnType<typeof createMockJwt>;
+  let redis: ReturnType<typeof createMockRedis>;
+  let eventEmitter: ReturnType<typeof createMockEventEmitter>;
+
+  const mockUser = {
+    id: 1,
+    username: 'admin',
+    passwordHash: bcrypt.hashSync('123456', 10),
+    realName: '管理员',
+    status: 'active',
+    deletedAt: null,
+    roles: [{ role: { permissions: [{ permission: { code: 'dashboard:view' } }] } }],
+  };
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    jwt = createMockJwt();
+    redis = createMockRedis();
+    eventEmitter = createMockEventEmitter();
+    service = new AuthService(
+      prisma,
+      jwt,
+      createMockRateLimit(),
+      redis,
+      eventEmitter,
+      createMockSettingsService('medium') as any,
+      createMockPermCache() as any,
+    );
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('勾选记住我：登录会签发续期 token，并按 30 天 TTL 落 Redis', async () => {
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt.signAsync.mockResolvedValue('access-token-1');
+    redis.get.mockResolvedValue(null);
+
+    const result = await service.login('admin', '123456', undefined, true);
+
+    expect(result.refreshToken).toEqual(expect.any(String));
+    expect(result.refreshToken!.length).toBeGreaterThanOrEqual(64);
+    expect(redis.set).toHaveBeenCalledWith(
+      `auth:refresh:${result.refreshToken}`,
+      '1',
+      30 * 24 * 60 * 60,
+    );
+  });
+
+  it('未勾选记住我：不签发续期 token（仍是 2 小时后重新登录）', async () => {
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt.signAsync.mockResolvedValue('access-token-2');
+    redis.get.mockResolvedValue(null);
+
+    const result = await service.login('admin', '123456');
+
+    expect(result.refreshToken).toBeUndefined();
+    expect(
+      (redis.set as jest.Mock).mock.calls.some((c) => String(c[0]).startsWith('auth:refresh:')),
+    ).toBe(false);
+  });
+
+  it('有效续期 token：换发新 access token，旧续期 token 立即作废（轮换）', async () => {
+    redis.getdel.mockResolvedValue('1');
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt.signAsync.mockResolvedValue('access-token-new');
+
+    const result = await service.refresh('old-refresh');
+
+    expect(result.accessToken).toBe('access-token-new');
+    expect(redis.del).toHaveBeenCalledWith('auth:refresh:old-refresh');
+    // 新 access token 覆盖会话 key：旧 token 在守卫处以「会话不一致」被拒
+    expect(redis.set).toHaveBeenCalledWith(
+      'user:session:1',
+      'access-token-new',
+      expect.any(Number),
+    );
+    expect(result.refreshToken).not.toBe('old-refresh');
+  });
+
+  it('续期不是「被顶下线」：不广播 auth.session_replaced', async () => {
+    redis.getdel.mockResolvedValue('1');
+    // 设备清单读到脏数据 → 按「无设备」处理
+    redis.get.mockResolvedValue('old-access-token');
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt.signAsync.mockResolvedValue('access-token-new');
+
+    await service.refresh('r1');
+
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+      'auth.session_replaced',
+      expect.anything(),
+    );
+  });
+
+  it('续期 token 不存在/已吊销 → 401 AUTH_TOKEN_INVALID', async () => {
+    redis.getdel.mockResolvedValue(null);
+
+    const err = await service.refresh('nope').catch((e) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect(err.getResponse().code).toBe(ERROR_CODES.AUTH_TOKEN_INVALID);
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('账号已停用 → 403 并吊销续期 token（不能反复续期）', async () => {
+    redis.getdel.mockResolvedValue('1');
+    prisma.user.findUnique.mockResolvedValue({ ...mockUser, status: 'disabled' });
+
+    const err = await service.refresh('r2').catch((e) => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse().code).toBe(ERROR_CODES.AUTH_ACCOUNT_DISABLED);
+    expect(redis.del).toHaveBeenCalledWith('auth:refresh:r2');
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('并发续期：旧 token 原子占票，只能被消费一次（第二个请求 401，不放大凭据）', async () => {
+    // 模拟竞态：两个请求在任一方删除前都读得到 owner（get 恒返回 '1'），
+    // 但 GETDEL 闸门只放行第一个
+    redis.get.mockResolvedValue('1');
+    let claimed = 0;
+    redis.getdel.mockImplementation(() => Promise.resolve(++claimed === 1 ? '1' : null));
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt.signAsync.mockResolvedValue('access-token-new');
+
+    const first = await service.refresh('old-refresh');
+    expect(first.refreshToken).not.toBe('old-refresh');
+
+    const second = await service.refresh('old-refresh').catch((e) => e);
+    expect(second).toBeInstanceOf(UnauthorizedException);
+    expect(second.getResponse().code).toBe(ERROR_CODES.AUTH_TOKEN_INVALID);
+    // 只签发了一次：失败的续期请求没有产生任何新凭据
+    expect(jwt.signAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('Redis 不可用：本地镜像同样只能占票一次（降级不 fail-open）', async () => {
+    redis.isEnabled = false;
+    const local = new LocalFallbackStore();
+    local.set('auth:refresh:old-refresh', '1', 3600);
+    const localService = new AuthService(
+      prisma,
+      jwt,
+      createMockRateLimit(),
+      redis,
+      createMockEventEmitter(),
+      createMockSettingsService('medium') as any,
+      createMockPermCache() as any,
+      local,
+    );
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt.signAsync.mockResolvedValue('access-token-new');
+
+    const first = await localService.refresh('old-refresh');
+    expect(first.refreshToken).not.toBe('old-refresh');
+
+    const second = await localService.refresh('old-refresh').catch((e) => e);
+    expect(second).toBeInstanceOf(UnauthorizedException);
+    expect(jwt.signAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('登出吊销续期 token：删除对应 Redis key', async () => {
+    await service.revokeRefreshToken('to-revoke');
+    expect(redis.del).toHaveBeenCalledWith('auth:refresh:to-revoke');
+  });
+});
+
+/**
+ * 登录设备管理：每个「记住我」的续期 token 都对应一台设备，
+ * 用户需要能看见「哪些浏览器还登着」，并把不是自己的踢掉。
+ */
+describe('AuthService - 登录设备管理', () => {
+  let service: AuthService;
+  let prisma: ReturnType<typeof createMockPrisma>;
+  let jwt: ReturnType<typeof createMockJwt>;
+  let redis: any;
+
+  /** 带真实读写语义的 Redis 假实现：设备清单是「读-改-写」的 JSON 文档，纯 jest.fn 测不出来 */
+  function createMemoryRedis() {
+    const map = new Map<string, string>();
+    return {
+      isEnabled: true,
+      get: jest.fn((k: string) => Promise.resolve(map.has(k) ? map.get(k)! : null)),
+      set: jest.fn((k: string, v: string) => {
+        map.set(k, v);
+        return Promise.resolve();
+      }),
+      del: jest.fn((k: string) => {
+        map.delete(k);
+        return Promise.resolve();
+      }),
+      // GETDEL：返回旧值并删除（原子）
+      getdel: jest.fn((k: string) => {
+        const v = map.has(k) ? map.get(k)! : null;
+        map.delete(k);
+        return Promise.resolve(v);
+      }),
+    };
+  }
+
+  const mockUser = {
+    id: 1,
+    username: 'admin',
+    passwordHash: bcrypt.hashSync('123456', 10),
+    realName: '管理员',
+    status: 'active',
+    deletedAt: null,
+    roles: [],
+  };
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    prisma.user.findUnique.mockResolvedValue(mockUser);
+    jwt = createMockJwt();
+    jwt.signAsync.mockResolvedValue('access-token-x');
+    redis = createMemoryRedis();
+    service = new AuthService(
+      prisma,
+      jwt,
+      createMockRateLimit(),
+      redis,
+      createMockEventEmitter(),
+      createMockSettingsService('medium') as any,
+      createMockPermCache() as any,
+    );
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('设备清单返回可读设备名、IP 与时间，且不含 token 原文', async () => {
+    const token = await service.issueRefreshToken(1, {
+      ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
+      ip: '10.0.0.8',
+    });
+
+    const list = await service.listRefreshDevices(1, token);
+
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      device: 'Chrome · Windows',
+      ip: '10.0.0.8',
+      current: true,
+    });
+    expect(list[0].id).toHaveLength(16);
+    expect(JSON.stringify(list)).not.toContain(token);
+  });
+
+  it('轮换续期后仍是同一台设备（登录时间不变，只刷新最近活跃）', async () => {
+    const first = await service.issueRefreshToken(1, { ua: 'UA-Chrome', ip: '1.1.1.1' });
+    const before = (await service.listRefreshDevices(1, first))[0];
+
+    const result = await service.refresh(first, { ip: '2.2.2.2' });
+    const list = await service.listRefreshDevices(1, result.refreshToken);
+
+    expect(list).toHaveLength(1);
+    expect(list[0].createdAt).toBe(before.createdAt);
+    // 没带新 UA 时沿用旧设备信息，IP 用本次请求的
+    expect(list[0].ip).toBe('2.2.2.2');
+    expect(list[0].current).toBe(true);
+  });
+
+  it('下线指定设备：只移除那一条，当前设备仍在', async () => {
+    const current = await service.issueRefreshToken(1, { ua: 'Mozilla/5.0 Chrome/120.0', ip: '1.1.1.1' });
+    const other = await service.issueRefreshToken(1, { ua: 'Mozilla/5.0 Firefox/121.0', ip: '3.3.3.3' });
+    const otherId = (await service.listRefreshDevices(1, current)).find((d) => !d.current)!.id;
+
+    await service.revokeDevice(1, otherId, current);
+
+    const list = await service.listRefreshDevices(1, current);
+    expect(list).toHaveLength(1);
+    expect(list[0].current).toBe(true);
+    // 被下线设备的续期 token 必须真的失效，而不只是从清单里消失
+    await expect(service.refresh(other)).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('下线的设备 id 不存在 → 404 AUTH_DEVICE_NOT_FOUND', async () => {
+    await service.issueRefreshToken(1, { ua: 'UA', ip: '1.1.1.1' });
+
+    const err = await service.revokeDevice(1, 'deadbeefdeadbeef').catch((e) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.getResponse().code).toBe(ERROR_CODES.AUTH_DEVICE_NOT_FOUND);
+  });
+
+  it('不允许下线当前设备（避免「能用到 8 小时却无法续期」的中间态）', async () => {
+    const current = await service.issueRefreshToken(1, { ua: 'UA', ip: '1.1.1.1' });
+    const currentId = (await service.listRefreshDevices(1, current))[0].id;
+
+    const err = await service.revokeDevice(1, currentId, current).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse().message).toContain('退出登录');
+  });
+
+  it('退出其他设备：保留当前设备并返回下线数量', async () => {
+    const current = await service.issueRefreshToken(1, { ua: 'UA-A', ip: '1.1.1.1' });
+    const second = await service.issueRefreshToken(1, { ua: 'UA-B', ip: '2.2.2.2' });
+    const third = await service.issueRefreshToken(1, { ua: 'UA-C', ip: '3.3.3.3' });
+
+    const count = await service.revokeOtherDevices(1, current);
+
+    expect(count).toBe(2);
+    const list = await service.listRefreshDevices(1, current);
+    expect(list).toHaveLength(1);
+    expect(list[0].current).toBe(true);
+    await expect(service.refresh(second)).rejects.toThrow(UnauthorizedException);
+    await expect(service.refresh(third)).rejects.toThrow(UnauthorizedException);
+    // 当前设备仍可正常续期
+    await expect(service.refresh(current)).resolves.toMatchObject({ accessToken: 'access-token-x' });
+  });
+
+  it('设备清单最多保留 20 台，超出时丢弃最早登录的', async () => {
+    for (let i = 0; i < 23; i++) {
+      await service.issueRefreshToken(1, { ua: `UA-${i}`, ip: `10.0.0.${i}` });
+    }
+    const list = await service.listRefreshDevices(1);
+    expect(list).toHaveLength(20);
   });
 });
 

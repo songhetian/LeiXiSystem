@@ -133,6 +133,17 @@ export class DataScopeService {
     return Array.from(result);
   }
 
+  /**
+   * 给定部门 → 该部门及其全部后代部门 ID（含自身）。
+   *
+   * 用于「按部门看统计」：用户选「研发部」时，期望的是研发部**连同下面的子部门**，
+   * 而不是只有直挂在该部门下的人。授范围（visibleScope）与它取交集后才可用于查询。
+   */
+  async descendantsOf(deptIds: number[]): Promise<number[]> {
+    if (deptIds.length === 0) return [];
+    return this.getAllChildDepartments(deptIds);
+  }
+
   async invalidateCache(userId: number) {
     if (!this.redis.isEnabled) return;
     try {

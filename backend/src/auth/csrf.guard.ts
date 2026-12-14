@@ -11,13 +11,25 @@ import { ERROR_CODES } from '../common/error-codes';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
- * 登录接口豁免。登录请求校验的是账号密码本身，CSRF 头不提供额外信息；
- * 而且「已登录状态下换账号重新登录」这条路径上，旧 Cookie 还在，
- * 若也要求 CSRF 头，前端在登录页反而拿不到（登录页不保证已补取过 token）。
+ * 无需 CSRF 头的路径：
+ * - `/auth/login`：校验的是账号密码本身，CSRF 头不提供额外信息；而且「已登录状态下换账号
+ *   重新登录」这条路径上旧 Cookie 还在，前端在登录页不保证已补取过 token。
+ * - `/auth/refresh`：续期是「用 HttpOnly 续期 token 换新 token」，凭据本身不可被跨站读取；
+ *   且它恰恰是 access token 已失效时唯一的恢复路径，要求 CSRF 头会让页面刷新后的
+ *   首次续期必然失败（此时内存里的 token 已随页面丢失）。
+ * - `/auth/logout`：退出必须永远成功。access token 被其他设备顶掉后，前端既拿不到
+ *   新的 CSRF token（GET /auth/csrf-token 要过 JwtAuthGuard），又只剩这一条路清理
+ *   HttpOnly 的续期凭据；挡在这里的后果是「点退出登录没反应，下次打开又自动登录」。
+ *   退出不改变任何业务状态，且 SameSite=Lax 下跨站 POST 不带 Cookie，无 CSRF 风险面。
  */
-function isLoginPath(url: unknown): boolean {
+function isCsrfExemptPath(url: unknown): boolean {
   if (typeof url !== 'string') return false;
-  return url.split('?')[0].endsWith('/auth/login');
+  const path = url.split('?')[0];
+  return (
+    path.endsWith('/auth/login') ||
+    path.endsWith('/auth/refresh') ||
+    path.endsWith('/auth/logout')
+  );
 }
 
 /** 从 Cookie 头取指定键；@fastify/cookie 的 req.cookies 在 Nest FastifyAdapter 下不可靠 */
@@ -55,7 +67,7 @@ export class CsrfGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
     if (SAFE_METHODS.has(String(req.method ?? '').toUpperCase())) return true;
-    if (isLoginPath(req.url)) return true;
+    if (isCsrfExemptPath(req.url)) return true;
 
     const userId = req.user?.id ?? (await this.userIdFromCookie(req));
     if (!userId) return true;

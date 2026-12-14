@@ -6,6 +6,7 @@ import { ERROR_CODES } from '../common/error-codes';
 import { beijingNow } from '../common/date.util';
 import * as ExcelJS from 'exceljs';
 import { errorCode, errorMessage } from '../common/error.util';
+import { buildSalaryPreview, type SalaryItemLike } from './salary-preview';
 
 // 员工聚合根服务（S03）：CRUD + 离职状态机 + 部门数据隔离（ADR-0010，经 DataScopeService 统一注入）
 @Injectable()
@@ -274,6 +275,73 @@ export class EmployeesService {
       throw new ForbiddenException({ code: 5003, message: '无权限访问该数据' });
     }
     return { ...employee, tags: employee.tagRelations?.map((r) => r.tag) ?? [] };
+  }
+
+  /**
+   * 改薪前预览：返回当前工资构成 + 改后预估对比（HR 提交前弹窗确认用）。
+   * 只读、不写库；越权校验与 detail 同口径（ADR-0010）。
+   * 「改动前」口径优先取最近一条生效薪资调整（计薪月生效值），无则回退员工当前 salary。
+   */
+  async salaryPreview(
+    userId: number,
+    id: number,
+    dto: { newSalary: number; effectiveMonth?: string },
+  ) {
+    const scope = await this.visibleScope(userId);
+    const employee = await this.prisma.employee.findUnique({ where: { id } });
+    if (!employee) throw new NotFoundException({ code: 1002, message: '员工不存在' });
+    if (scope.selfEmployeeId) {
+      if (employee.id !== scope.selfEmployeeId) {
+        throw new ForbiddenException({ code: 5003, message: '无权限访问该数据' });
+      }
+    } else if (!scope.all && !scope.ids.includes((employee as any).departmentId)) {
+      throw new ForbiddenException({ code: 5003, message: '无权限访问该数据' });
+    }
+    if (!Number.isFinite(Number(dto.newSalary)) || Number(dto.newSalary) < 0) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '新薪资必须是非负数值' });
+    }
+
+    // 最近一条生效薪资调整作为「改动前」基本工资口径
+    const adjustment = await this.prisma.salaryAdjustment.findFirst({
+      where: { employeeId: id },
+      orderBy: [{ effectiveMonth: 'desc' }, { createdAt: 'desc' }],
+      select: { amount: true },
+    });
+    const effectiveSalary = adjustment ? Number(adjustment.amount) : null;
+
+    // 最近一期工资条构成：只取 itemsJson，本地解析（{items, meta} 或直接数组）
+    const payslip = await this.prisma.payslip.findFirst({
+      where: { employeeId: id },
+      orderBy: { month: 'desc' },
+      select: { itemsJson: true },
+    });
+    let items: SalaryItemLike[] = [];
+    if (payslip?.itemsJson) {
+      try {
+        const parsed = JSON.parse(payslip.itemsJson);
+        const raw = Array.isArray(parsed) ? parsed : parsed?.items;
+        if (Array.isArray(raw)) {
+          items = raw
+            .filter((i: any) => i && typeof i.itemCode === 'string')
+            .map((i: any) => ({
+              itemCode: String(i.itemCode),
+              itemName: String(i.itemName ?? i.itemCode),
+              amount: Number(i.amount) || 0,
+            }));
+        }
+      } catch {
+        // items_json 损坏时降级为空构成，由纯函数补 base 项，不阻断预览
+        items = [];
+      }
+    }
+
+    return buildSalaryPreview({
+      currentSalary: Number((employee as any).salary) || 0,
+      effectiveSalary,
+      items,
+      newSalary: Number(dto.newSalary),
+      effectiveMonth: dto.effectiveMonth || this.nextEffectiveMonth(),
+    });
   }
 
   async update(id: number, dto: any, userId: number) {
