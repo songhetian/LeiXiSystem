@@ -161,7 +161,6 @@ describe('3 人对账样例回归基线（step-4 §4.3 上线验收门槛）', (
   const cfg: PayrollConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
     lateDeductionPerTime: 50,
     earlyDeductionPerTime: 50,
   };
@@ -170,19 +169,19 @@ describe('3 人对账样例回归基线（step-4 §4.3 上线验收门槛）', (
   const empA: EmployeePayrollInput = { name: '员工A', basicSalary: 5000 };
   const snapA: AttendanceSnapshot = {
     workDays: 22, scheduledDays: 22, absentDays: 0, lateCount: 0, earlyCount: 0,
-    noLeave: true, overtimeHours: { weekday: 10, weekend: 0, holiday: 0 },
+    noLeave: true, socialInsurance: 500, overtimeHours: { weekday: 10, weekend: 0, holiday: 0 },
   };
 
   const empB: EmployeePayrollInput = { name: '员工B', basicSalary: 6000 };
   const snapB: AttendanceSnapshot = {
     workDays: 20, scheduledDays: 22, absentDays: 2, lateCount: 3, earlyCount: 0,
-    noLeave: true, overtimeHours: { weekday: 0, weekend: 8, holiday: 0 },
+    noLeave: true, socialInsurance: 500, overtimeHours: { weekday: 0, weekend: 8, holiday: 0 },
   };
 
   const empC: EmployeePayrollInput = { name: '员工C', basicSalary: 4000 };
   const snapC: AttendanceSnapshot = {
     workDays: 11, scheduledDays: 14, absentDays: 3, lateCount: 0, earlyCount: 1,
-    noLeave: false, overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
+    noLeave: false, socialInsurance: 500, overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
   };
 
   const machineResults: PayrollResult[] = [

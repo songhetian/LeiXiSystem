@@ -7,7 +7,6 @@ describe('S10 · 算薪引擎（纯函数）— 3人对账样例回归基线', (
   const cfg: PayrollConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
   };
 
   describe('员工A：满勤 + 平日加班10h', () => {
@@ -19,6 +18,7 @@ describe('S10 · 算薪引擎（纯函数）— 3人对账样例回归基线', (
       lateCount: 0,
       earlyCount: 0,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 10, weekend: 0, holiday: 0 },
     };
 
@@ -55,6 +55,7 @@ describe('S10 · 算薪引擎（纯函数）— 3人对账样例回归基线', (
       lateCount: 3,
       earlyCount: 0,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 8, holiday: 0 },
     };
 
@@ -90,7 +91,7 @@ describe('S10 · 算薪引擎（纯函数）— 3人对账样例回归基线', (
       absentDays: 3,
       lateCount: 0,
       earlyCount: 0,
-      noLeave: false,
+      noLeave: false, socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
     };
 
@@ -123,7 +124,6 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
   const cfg: PayrollConfig = {
     fullAttendanceBonus: 200,
     mealAllowancePerDay: 10,
-    socialSecurity: 500,
     lateDeductionPerTime: 50,
     earlyDeductionPerTime: 50,
   };
@@ -137,6 +137,7 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
       lateCount: 2,
       earlyCount: 0,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
     };
 
@@ -162,6 +163,7 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
       lateCount: 3,
       earlyCount: 0,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
     };
 
@@ -181,6 +183,7 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
       lateCount: 0,
       earlyCount: 3,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
     };
 
@@ -206,6 +209,7 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
       lateCount: 1,
       earlyCount: 1,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
     };
 
@@ -222,7 +226,6 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
     const cfgDisabled: PayrollConfig = {
       fullAttendanceBonus: 200,
       mealAllowancePerDay: 10,
-      socialSecurity: 500,
     };
     const emp: EmployeePayrollInput = { name: '员工H', basicSalary: 4800 };
     const snapshot: AttendanceSnapshot = {
@@ -232,6 +235,7 @@ describe('S10 · 算薪引擎 — 迟到/早退按次扣款', () => {
       lateCount: 2,
       earlyCount: 0,
       noLeave: true,
+      socialInsurance: 500,
       overtimeHours: { weekday: 0, weekend: 0, holiday: 0 },
     };
 
