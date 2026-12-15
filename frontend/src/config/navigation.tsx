@@ -2,10 +2,10 @@
 
 import type { ReactNode } from 'react';
 import {
-  IconApps,
   IconCalendar,
-  IconCalendarClock,
+  IconCheckCircle,
   IconFile,
+  IconHome,
   IconSafe,
   IconSettings,
   IconUser,
@@ -27,7 +27,8 @@ import {
  * 于是侧栏里出现了 9 个图标却只有 6 个业务域。
  *
  * 现在层级固定、含义唯一：
- * - **一级 = 业务域**（常用 / 人员 / 考勤 / 排班 / 报销 / 系统）：可折叠，带图标；
+ * - **一级 = 业务域**（工作台 / 审批 / 人事 / 考勤 / 报销 / 系统）：可折叠，带图标；
+ *   工作台是单项域，域头即直达链接；
  * - **二级 = 域内分组**（如「员工档案」「规则与设备」）：不可点击的小字标题；
  * - **三级 = 页面**：只有页面能跳转，不再有"既是分组又是入口"的混合节点。
  *
@@ -61,25 +62,45 @@ export interface NavDomain {
 /**
  * 侧栏导航（顺序即展示顺序）。
  *
+ * 2026-12-15 按内容重新合并拆分（用户拍板「根据内容合并和拆分」）：
+ * - 工作台是唯一的首页，提为单项域，点击域头直达（不再折叠展开）；
+ * - 审批从「常用」里拆出独立成域：个人审批流（待办/已办/我的申请）与管理员
+ *   流程配置（流程设置/审批人/适用角色）是两类完全不同的使用者；
+ * - 组织 + 人员合并为「人事」：组织架构/岗位本来就是人员域的源头数据，
+ *   两个小域各挂两三个页面反而要展开两次；
+ * - 排班并入考勤：排班是考勤的输入（班次 → 日报），员工侧「我的排班」
+ *   和打卡本来就是一件事。
+ *
  * 知识库 / 工单客服 / 财务预算 / OKR / 公告（公开浏览页）/ 我的通知页 / 通知设置 /
  * 报表中心 已从导航下线，页面与服务层暂留（连根删见 ADR-0026 第 3 条），
  * 不要再往这里加回入口。
  */
 export const NAV_DOMAINS: NavDomain[] = [
   {
+    // 单项域：AppSider 把域头渲染成直达链接，不折叠
     key: 'common',
-    label: '常用',
-    icon: <IconApps />,
+    label: '工作台',
+    icon: <IconHome />,
     sections: [
       { items: [{ key: 'dashboard', label: '工作台', path: '/', keywords: '首页 工作台 dashboard' }] },
+    ],
+  },
+  {
+    key: 'approval',
+    label: '审批',
+    icon: <IconCheckCircle />,
+    sections: [
       {
-        // 审批是跨域中转站（请假/加班/报销/补卡都汇在这里），挂在任一业务域下都会让
-        // 其它域的人找不到，因此保持为顶部的独立分组（ADR-0026）。
-        title: '审批',
+        title: '我的审批',
         items: [
           { key: 'approval-todo', label: '待办审批', path: '/approval/todo', permission: 'approval:todo:view', keywords: '审批 待办 todo' },
           { key: 'approval-approved', label: '已办审批', path: '/approval/approved', permission: 'approval:todo:view', keywords: '已办 approved' },
           { key: 'approval-submissions', label: '我的申请', path: '/approval/submissions', permission: 'approval:submitted:view', keywords: '申请 submissions' },
+        ],
+      },
+      {
+        title: '流程配置',
+        items: [
           { key: 'approval-settings', label: '流程设置', path: '/approval/settings', permission: 'approval:workflow:manage', keywords: '流程 工作流 workflow' },
           { key: 'approval-approvers', label: '审批人管理', path: '/approval/approvers', permission: 'approval:manage', keywords: '审批人 管理人 approver' },
           { key: 'approval-role-workflow', label: '流程适用角色', path: '/approval/role-workflow', permission: 'approval:workflow:manage', keywords: '职责 授权 适用 角色 role 流程' },
@@ -88,10 +109,17 @@ export const NAV_DOMAINS: NavDomain[] = [
     ],
   },
   {
-    key: 'people',
-    label: '人员',
+    key: 'hr',
+    label: '人事',
     icon: <IconUser />,
     sections: [
+      {
+        title: '组织',
+        items: [
+          { key: 'system-departments', label: '组织架构', path: '/system/departments', permission: 'department:manage', keywords: '部门 组织架构 department' },
+          { key: 'system-positions', label: '岗位管理', path: '/system/positions', permission: 'position:manage', keywords: '岗位 position' },
+        ],
+      },
       {
         title: '员工档案',
         items: [
@@ -123,53 +151,47 @@ export const NAV_DOMAINS: NavDomain[] = [
     icon: <IconCalendar />,
     sections: [
       {
-        title: '日常考勤',
+        title: '我的考勤',
         items: [
           { key: 'attendance-punch', label: '打卡', path: '/attendance/punch', permission: 'attendance:view', keywords: '签到 打卡 clock' },
-          { key: 'attendance-daily', label: '考勤日报', path: '/attendance/daily', permission: 'attendance:view', keywords: '日报 daily' },
-          { key: 'attendance-monthly', label: '考勤月报', path: '/attendance/monthly', permission: 'attendance:view', keywords: '月报 monthly' },
-          { key: 'attendance-statistics', label: '考勤统计', path: '/attendance/statistics', permission: 'attendance:view', keywords: '统计 应休 已休 加班 statistics' },
-        ],
-      },
-      {
-        title: '假期与加班',
-        items: [
+          { key: 'attendance-my-schedule', label: '我的排班', path: '/attendance/my-schedule', permission: 'attendance:view', keywords: '排班 我的 schedule my' },
           { key: 'attendance-vacation-balance', label: '休假额度', path: '/attendance/vacation/balance', permission: 'attendance:view', keywords: '休假 额度 年假 balance' },
           { key: 'attendance-vacation-leave', label: '请假记录', path: '/attendance/vacation/leave', permission: 'attendance:view', keywords: '请假 休假 leave' },
           { key: 'attendance-vacation-overtime', label: '加班记录', path: '/attendance/vacation/overtime', permission: 'attendance:view', keywords: '加班 overtime' },
           { key: 'attendance-punch-makeup', label: '补卡申请', path: '/attendance/punch-makeup', permission: 'attendance:view', keywords: '补卡 补签 makeup' },
-          { key: 'attendance-vacation-type-settings', label: '假期设置', path: '/attendance/vacation/settings', permission: 'vacation:manage', keywords: '假期 设置 类型' },
+        ],
+      },
+      {
+        title: '考勤管理',
+        items: [
+          { key: 'attendance-daily', label: '考勤日报', path: '/attendance/daily', permission: 'attendance:view', keywords: '日报 daily' },
+          { key: 'attendance-monthly', label: '考勤月报', path: '/attendance/monthly', permission: 'attendance:view', keywords: '月报 monthly' },
+          { key: 'attendance-statistics', label: '考勤统计', path: '/attendance/statistics', permission: 'attendance:view', keywords: '统计 应休 已休 加班 statistics' },
+          { key: 'attendance-exception-rules', label: '考勤异常', path: '/attendance/exception-rules', permission: 'attendance:exception:view', keywords: '异常 exception' },
           { key: 'attendance-vacation-audit', label: '考勤申请审计', path: '/attendance/vacation/audit', permission: 'attendance:view', keywords: '审计 审批 audit' },
+        ],
+      },
+      {
+        // 排班管理员每天都要进：从独立域降回考勤域内的分组，
+        // 与「我的排班」同域，员工看自己的、管理员排大家的
+        title: '排班与班组',
+        items: [
+          { key: 'attendance-schedules', label: '排班管理', path: '/attendance/schedules', permission: 'attendance:view', keywords: '排班 schedule' },
+          { key: 'attendance-shifts', label: '班次管理', path: '/attendance/shifts', permission: 'attendance:view', keywords: '班次 shift' },
+          // 考勤组（ADR-0030）：一组共享默认班次的人，支持整组批量排班
+          { key: 'attendance-groups', label: '考勤组', path: '/attendance/groups', permission: 'attendance:manage', keywords: '考勤组 分组 group 批量排班' },
         ],
       },
       {
         title: '规则与设备',
         items: [
-          { key: 'attendance-exception-rules', label: '考勤异常', path: '/attendance/exception-rules', permission: 'attendance:exception:view', keywords: '异常 exception' },
           { key: 'attendance-deduction-rules', label: '扣款规则', path: '/attendance/deduction-rules', permission: 'attendance:deduction:view', keywords: '扣款 deduction' },
+          { key: 'attendance-vacation-type-settings', label: '假期设置', path: '/attendance/vacation/settings', permission: 'vacation:manage', keywords: '假期 设置 类型' },
           // 打卡定位列表端点（GET /attendance-locations）要求 employee:view，写操作才要求 attendance:location:manage
           { key: 'attendance-locations', label: '打卡定位', path: '/attendance/locations', permission: 'employee:view', keywords: '打卡 定位 location' },
           { key: 'attendance-location-review', label: '定位异常审核', path: '/attendance/location-review', permission: 'attendance:view', keywords: '定位 异常 审核 围栏 location review' },
           { key: 'attendance-devices', label: '打卡设备', path: '/attendance/devices', permission: 'attendance:manage', keywords: '设备 打卡机 device' },
           { key: 'attendance-settings', label: '考勤设置', path: '/attendance/settings', permission: 'attendance:manage', keywords: '考勤 设置 attendance settings' },
-        ],
-      },
-    ],
-  },
-  {
-    // 排班从「考勤管理」子层提为独立域：排班管理员每天都要进，藏在第四层没人点得到
-    key: 'scheduling',
-    label: '排班',
-    icon: <IconCalendarClock />,
-    sections: [
-      {
-        title: '排班',
-        items: [
-          { key: 'attendance-my-schedule', label: '我的排班', path: '/attendance/my-schedule', permission: 'attendance:view', keywords: '排班 我的 schedule my' },
-          { key: 'attendance-schedules', label: '排班管理', path: '/attendance/schedules', permission: 'attendance:view', keywords: '排班 schedule' },
-          { key: 'attendance-shifts', label: '班次管理', path: '/attendance/shifts', permission: 'attendance:view', keywords: '班次 shift' },
-          // 考勤组（ADR-0030）：一组共享默认班次的人，支持整组批量排班
-          { key: 'attendance-groups', label: '考勤组', path: '/attendance/groups', permission: 'attendance:manage', keywords: '考勤组 分组 group 批量排班' },
         ],
       },
     ],
@@ -193,13 +215,6 @@ export const NAV_DOMAINS: NavDomain[] = [
     label: '系统',
     icon: <IconSettings />,
     sections: [
-      {
-        title: '组织',
-        items: [
-          { key: 'system-departments', label: '组织架构', path: '/system/departments', permission: 'department:manage', keywords: '部门 department' },
-          { key: 'system-positions', label: '岗位管理', path: '/system/positions', permission: 'position:manage', keywords: '岗位 position' },
-        ],
-      },
       {
         title: '账号与权限',
         items: [
@@ -410,7 +425,10 @@ function findKeyChain(nodes: NavNode[], key: string): string[] | null {
  */
 export function breadcrumbFor(path: string): string[] {
   const chain = findLabelChain(NAV_TREE, path);
-  if (chain) return chain;
+  if (chain) {
+    // 单项域的域标签与叶子同名（工作台/工作台），连续重名折叠为一层
+    return chain.filter((label, index) => index === 0 || label !== chain[index - 1]);
+  }
   if (path === PROFILE_NODE.path) return [PROFILE_NODE.label];
   if (path === PROFILE_DEVICES_NODE.path) return [PROFILE_DEVICES_NODE.label];
   const title = tabTitleFor(path);
@@ -514,10 +532,10 @@ const BRAND_TONE: DomainTone = { fg: 'var(--lx-primary)', bg: 'var(--lx-primary-
 const NEUTRAL_TONE: DomainTone = { fg: 'var(--lx-neutral-text)', bg: 'var(--lx-neutral-tag-bg)' };
 
 export const GROUP_TONE: Record<string, DomainTone> = {
-  常用: BRAND_TONE,
-  人员: BRAND_TONE,
+  工作台: BRAND_TONE,
+  审批: BRAND_TONE,
+  人事: BRAND_TONE,
   考勤: BRAND_TONE,
-  排班: BRAND_TONE,
   报销: BRAND_TONE,
   系统: NEUTRAL_TONE,
 };

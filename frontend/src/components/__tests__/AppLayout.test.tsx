@@ -150,23 +150,31 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
   });
 
   /**
-   * 层级口径（2026-12-14 二级重构，ADR-0035）：
-   * 一级 = 业务域（可折叠、带图标、右侧显页面数）；二级 = 域内分组小标题（不可点击）；
-   * 三级 = 页面（只有它能跳转）。旧结构里「员工管理」这类节点既是分组又是入口，
-   * 点击行为无法预判，已整层去掉。
+   * 层级口径（2026-12-15 按内容合并拆分）：一级 = 业务域（可折叠、带图标）；
+   * 工作台是单项域，域头即直达链接；二级 = 域内分组小标题（不可点击）；
+   * 三级 = 页面（只有它能跳转）。
    */
-  it('渲染六个业务域，且只有「常用 + 当前页所在域」默认展开', () => {
+  it('渲染六个业务域，默认全收起（当前页所在域强制展开）', () => {
     render(<AppSider activeKey="dashboard" />);
 
-    for (const domain of ['常用', '人员', '考勤', '排班', '报销', '系统']) {
+    for (const domain of ['工作台', '审批', '人事', '考勤', '报销', '系统']) {
       expect(screen.getByRole('button', { name: domain })).toBeInTheDocument();
     }
     expect(screen.queryByText('考核')).not.toBeInTheDocument();
 
-    // 常用展开：工作台可见；考勤收起：域内页面不在 DOM
-    expect(screen.getByText('工作台')).toBeInTheDocument();
+    // 工作台是单项域：域头直达，没有展开/收起两态
+    const dash = screen.getByRole('button', { name: '工作台' });
+    expect(dash).not.toHaveAttribute('aria-expanded');
+    // 考勤收起：域内页面不在 DOM
     expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('点工作台域头直达首页（单项域不折叠）', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+    await user.click(screen.getByRole('button', { name: '工作台' }));
+    expect(mockPush).toHaveBeenCalledWith('/');
   });
 
   it('点域头展开该域，再次点击收起（aria-expanded 同步）', async () => {
@@ -195,21 +203,54 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
     const user = userEvent.setup();
     render(<AppSider activeKey="dashboard" />);
 
-    await user.click(screen.getByRole('button', { name: '人员' }));
+    await user.click(screen.getByRole('button', { name: '人事' }));
     expect(screen.getByText('员工档案')).toHaveClass('side-section-title');
     expect(screen.getByText('薪酬与绩效')).toHaveClass('side-section-title');
     // 分组标题不是按钮：点不到、也不出现在可访问名里
     expect(screen.queryByRole('button', { name: '员工档案' })).not.toBeInTheDocument();
   });
 
-  it('绩效管理挂在人员域的「薪酬与绩效」分组，而不是自成一组或塞进薪资', async () => {
+  it('组织架构/岗位挂在人事域「组织」分组下（不再压在系统或独立小域）', async () => {
     const user = userEvent.setup();
     render(<AppSider activeKey="dashboard" />);
 
-    await user.click(screen.getByRole('button', { name: '人员' }));
+    await user.click(screen.getByRole('button', { name: '人事' }));
+    const section = screen.getByText('组织').closest('.side-section')!;
+    const labels = Array.from(section.querySelectorAll('.side-item')).map((el) => el.textContent);
+    expect(labels).toEqual(['组织架构', '岗位管理']);
+  });
+
+  it('绩效管理挂在人事域的「薪酬与绩效」分组，而不是自成一组或塞进薪资', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '人事' }));
     const section = screen.getByText('薪酬与绩效').closest('.side-section')!;
     const labels = Array.from(section.querySelectorAll('.side-item')).map((el) => el.textContent);
     expect(labels).toEqual(['算薪批次', '参保管理', '工资条管理', '我的工资条', '绩效管理']);
+  });
+
+  it('审批从常用拆出独立域：个人审批流与流程配置分两组', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '审批' }));
+    expect(screen.getByText('我的审批')).toHaveClass('side-section-title');
+    expect(screen.getByText('流程配置')).toHaveClass('side-section-title');
+    const mine = screen.getByText('我的审批').closest('.side-section')!;
+    const labels = Array.from(mine.querySelectorAll('.side-item')).map((el) => el.textContent);
+    expect(labels).toEqual(['待办审批', '已办审批', '我的申请']);
+  });
+
+  it('排班并入考勤域：排班管理/班次/考勤组挂在「排班与班组」分组', async () => {
+    const user = userEvent.setup();
+    render(<AppSider activeKey="dashboard" />);
+
+    await user.click(screen.getByRole('button', { name: '考勤' }));
+    expect(screen.getByText('我的考勤')).toHaveClass('side-section-title');
+    expect(screen.getByText('排班与班组')).toHaveClass('side-section-title');
+    // 旧「排班」一级域不复存在
+    expect(screen.queryByRole('button', { name: '排班' })).not.toBeInTheDocument();
   });
 
   it('点击页面触发 onMenuClick（叶子 key 不变，页签/KeepAlive 上游逻辑不受影响）', async () => {
@@ -234,14 +275,14 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
   it('按权限裁剪：无权限的页面不渲染，整域为空时连域头也不出现', () => {
     render(<AppSider permissions={['employee:view', 'attendance:view']} activeKey="dashboard" />);
 
-    expect(screen.getByRole('button', { name: '人员' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '人事' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
     // staff 只有 payroll:my:view，薪资页面需要 payroll:view → 该分组内相关页面全部消失
     expect(screen.queryByRole('button', { name: '系统' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '报销' })).not.toBeInTheDocument();
   });
 
-  it('没有权限时只剩不受限的域（常用里的工作台）', () => {
+  it('没有权限时只剩不受限的域（工作台单项域）', () => {
     render(<AppSider permissions={[]} activeKey="dashboard" />);
     expect(screen.getByText('工作台')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '人员' })).not.toBeInTheDocument();
@@ -257,7 +298,7 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
     const user = userEvent.setup();
     render(<AppSider />);
     // 全展开后再断言，避免"因为折叠才看不到"的假绿
-    for (const domain of ['人员', '考勤', '排班', '报销', '系统']) {
+    for (const domain of ['审批', '人事', '考勤', '报销', '系统']) {
       await user.click(screen.getByRole('button', { name: domain }));
     }
     for (const gone of ['知识库', '工单客服', '财务预算', '绩效 OKR', 'OKR 目标', '公告', '我的通知', '通知设置', '考勤报表', '假期与出勤']) {
@@ -303,7 +344,7 @@ describe('AppHeader', () => {
     mockPathname.current = '/attendance/statistics';
     render(<AppHeader title="考勤统计" />);
     expect(screen.getByText('考勤')).toBeInTheDocument();
-    expect(screen.getByText('日常考勤')).toBeInTheDocument();
+    expect(screen.getByText('考勤管理')).toBeInTheDocument();
     expect(screen.getAllByText('考勤统计').length).toBeGreaterThan(0);
   });
 

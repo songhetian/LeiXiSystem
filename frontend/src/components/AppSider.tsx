@@ -21,11 +21,11 @@ import {
  * 侧栏（一级业务域可折叠 + 二级分组 + 页面平铺）。
  *
  * 与旧实现的区别：
- * - 一级（常用/人员/考勤/排班/报销/系统）是**可折叠的域**，不再是不可点击的标题；
- *   折叠态只显示域图标，点一下跳到该域第一个页面。
+ * - 一级（工作台/审批/人事/考勤/报销/系统）是**可折叠的域**，不再是不可点击的标题；
+ *   工作台是单项域，域头直达不折叠；折叠态只显示域图标，点一下跳到该域第一个页面。
  * - 域内不再有「既是分组又是入口」的枝干：分组只是小字标题，只有页面能点击。
- * - 默认只展开「常用 + 当前页面所在域」，其余收起；用户手动开合后记住（localStorage，
- *   本机偏好）。这样一屏内约 15 行，20+ 入口不再需要滚动查找。
+ * - 默认全部收起，当前页面所在域自动展开；用户手动开合后记住（localStorage，
+ *   本机偏好）。
  * - 当前页面所在域**永远强制展开**：从命令面板/通知跳转过来时，高亮项不能被折叠藏住。
  */
 
@@ -87,10 +87,11 @@ function AppSider({
 
   const activeDomain = domainKeyOf(activeKey);
 
-  // 默认展开「常用 + 当前域」；用户开合过就以本机记录为准（active 所在域仍强制补上）
+  // 默认全收起；用户开合过就以本机记录为准（active 所在域仍强制补上）。
+  // 工作台是单项域（域头直达），不受开合状态影响。
   const [openDomains, setOpenDomains] = useState<string[]>(() => {
     const stored = readStoredDomains();
-    const base = stored ?? ['common'];
+    const base = stored ?? [];
     const withActive = activeDomain && !base.includes(activeDomain) ? [...base, activeDomain] : base;
     return withActive;
   });
@@ -158,26 +159,50 @@ function AppSider({
       <div className="side-menu">
         {domains.map(({ domain, sections }) => {
           const open = openDomains.includes(domain.key);
-          const count = sections.reduce((sum, s) => sum + s.items.length, 0);
           const firstPath = sections[0]?.items[0]?.path;
+          // 单项域（无分组标题且只有一个页面）：域头即直达链接，不折叠。
+          // 「工作台」这类唯一首页不需要展开/收起两层交互。
+          const singleItem =
+            sections.length === 1 && sections[0].items.length === 1 && !sections[0].title
+              ? sections[0].items[0]
+              : null;
+          const tone = toneOfGroup(domain.label);
+
+          if (singleItem) {
+            const isActive = singleItem.key === activeKey;
+            return (
+              <div key={domain.key} className="side-domain">
+                <button
+                  type="button"
+                  className={`side-domain-head is-link ${isActive ? 'active' : ''}`}
+                  onClick={() => go(singleItem.path, singleItem.key)}
+                  aria-current={isActive ? 'page' : undefined}
+                  aria-label={domain.label}
+                  style={{ '--domain-tone': tone.fg, '--domain-tone-bg': tone.bg } as React.CSSProperties}
+                >
+                  <span className="sd-icon">{domain.icon}</span>
+                  {!collapsed && <span className="sd-label">{domain.label}</span>}
+                </button>
+              </div>
+            );
+          }
 
           return (
             <div key={domain.key} className="side-domain">
               <button
                 type="button"
-                className={`side-domain-head ${open ? 'open' : ''}`}
+                className={`side-domain-head ${open ? 'open' : ''} ${domain.key === activeDomain ? 'in-active-domain' : ''}`}
                 // 折叠态只剩图标：点击等于"进这个域"，直接去第一个页面
                 onClick={() => (collapsed ? firstPath && go(firstPath, sections[0].items[0].key) : toggleDomain(domain.key))}
                 aria-expanded={collapsed ? undefined : open}
                 aria-label={domain.label}
                 title={collapsed ? domain.label : undefined}
-                style={{ '--domain-tone': toneOfGroup(domain.label).fg } as React.CSSProperties}
+                style={{ '--domain-tone': tone.fg, '--domain-tone-bg': tone.bg } as React.CSSProperties}
               >
                 <span className="sd-icon">{domain.icon}</span>
                 {!collapsed && (
                   <>
                     <span className="sd-label">{domain.label}</span>
-                    <span className="sd-count">{count}</span>
                     <span className={`sd-arrow ${open ? 'open' : ''}`}>
                       <IconDown />
                     </span>
