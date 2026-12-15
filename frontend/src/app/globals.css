@@ -117,6 +117,12 @@
   --lx-bg-soft: #fafbfc;
   --lx-bg-gradient: linear-gradient(135deg, #f8faff 0%, #f1f3f8 100%);
 
+  /* ---- 表面分层（DESIGN.md：深度靠底色分层，不靠阴影）----
+     L1 卡面 / L2 嵌底，别名指向既有背景 token：
+     暗色主题只覆盖底层 token，这里的别名随之自动翻转，不需要各写一份。 */
+  --lx-surface: var(--lx-bg-card);
+  --lx-surface-muted: var(--lx-bg-tertiary);
+
   /* ---- 边框色 ---- */
   --lx-border-1: #e2e8f0;
   --lx-border-2: #f1f5f9;
@@ -153,17 +159,19 @@
      用中性纸底 + 实色卡片：原先的浅蓝渐变底、88% 半透明玻璃卡与深靛→紫的品牌渐
      都是纯装饰，与「考勤/算薪」这件实事无关，且半透明卡在暗色下出过对比度事故。 */
   --lx-login-bg: #f6f7f9;
-  --lx-login-card-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
   --lx-login-card-bg: #ffffff;
 
-  /* ---- 阴影（更精致的分层阴影） ---- */
-  --lx-shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
-  --lx-shadow-md: 0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.04);
-  --lx-shadow-lg: 0 4px 12px rgba(15, 23, 42, 0.06);
-  --lx-shadow-xl: 0 8px 24px rgba(15, 23, 42, 0.08);
-  --lx-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
-  --lx-shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.06);
+  /* ---- 阴影（DESIGN.md：阴影只属于浮层）----
+     全站唯一阴影 token：下拉 / 弹窗 / 命令面板 / 抽屉 / Toast 这类
+     真正压在内容上的浮层。卡面深度一律走底色分层（--lx-surface）。
+     sm/md/lg/xl/card/card-hover/login-card-shadow 七档已废弃删除。 */
+  /* ---- 阴影 ----
+     卡面零阴影（分层出深度）；唯一的浮层阴影 dropdown + modal 两档。
+     modal 取 Notion「五层低透明度堆叠」：每层都很淡，叠出环境光遮蔽式的自然浮起，
+     不是贴纸式的硬投影（DESIGN.md 弹窗节）。 */
   --lx-shadow-dropdown: 0 8px 24px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --lx-shadow-modal: 0 1px 3px rgba(0, 0, 0, 0.03), 0 3px 7px rgba(0, 0, 0, 0.03),
+    0 7px 15px rgba(0, 0, 0, 0.03), 0 14px 28px rgba(0, 0, 0, 0.05), 0 23px 52px rgba(0, 0, 0, 0.06);
 
   /* ---- 间距 ---- */
   --lx-space-1: 4px;
@@ -197,7 +205,10 @@
   --lx-leading-normal: 1.5;
   --lx-leading-relaxed: 1.6;
 
-  /* ---- 圆角 ---- */
+  /* ---- 圆角（Carbon：面 0px，微型件 2px，药丸 full —— DESIGN.md 修订清单 #1）----
+     xs/sm/md/lg/xl 五档**已废弃**：值收敛为 0。token 本身暂时保留，是为了
+     tailwind rounded-* 映射与存量引用不炸；新代码不得引用这五档（面用 0，
+     微型内嵌件用 2xs，标签徽章用 full），五步迁移收尾时整组删除。 */
   --lx-radius-2xs: 2px;
   --lx-radius-xs: 4px;
   --lx-radius-sm: 6px;
@@ -227,9 +238,15 @@
      混用会被 animation 简写解析成 delay —— 见 .dsh-* 入场动画） */
   --lx-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
 
-  /* ---- 焦点环（WCAG 2.2 SC 2.4.13 Focus Appearance：≥3:1 可见度）----
-     品牌色 #2E6F8E 的 35% 环在浅底上实测 ≥3.5:1；原实现用的是 Arco 默认蓝 #165DFF 的 10%（仅 1.15:1） */
-  --lx-focus-ring: 0 0 0 3px rgba(46, 111, 142, 0.35);
+  /* ---- 焦点环（Carbon 双环，DESIGN.md 修订清单 #6）----
+     外环 = 聚焦时边框变品牌色（各控件自己声明 border-color，见 arco-overrides.css）；
+     内衬 = 本 token，1px 反色 inset 细线，锐化外环边缘。
+     原「3px 品牌光晕」废弃：它是大表格页面上每次聚焦都触发的 box-shadow 重绘源，
+     且与 outline 2px 叠加过重。可见性等级不降：品牌描边对卡面 ≥3:1（WCAG 2.2
+     SC 2.4.13），非输入类控件另有 outline: 2px solid var(--lx-focus-outline)。
+     内衬色必须与外环强对比：浅色主题白内衬、暗色主题深底内衬（见 dark 块）。 */
+  --lx-focus-inner: #ffffff;
+  --lx-focus-ring: inset 0 0 0 1px var(--lx-focus-inner);
   /* 键盘焦点轮廓色。必须与 --lx-focus-ring 同处定义：`outline: 2px solid var(--lx-focus-outline)`
      在变量缺失时会「整条声明非法」→ outline-style 回落 none → 焦点轮廓彻底消失，
      而 var() 不写兜底值时不会有任何编译期报错。 */
@@ -334,7 +351,6 @@
 
   /* 登录页：暗色下同样保持中性，不再用深蓝→紫渐变 */
   --lx-login-bg: #0f1013;
-  --lx-login-card-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   /* 暗色卡片底色为实色面（原为 86% 半透明，靠背景光斑透出层次） */
   --lx-login-card-bg: #191b20;
 
@@ -386,17 +402,14 @@
   --lx-sider-group-text: #64748b;
   --lx-sider-gradient: linear-gradient(180deg, #101527 0%, #0d1220 100%);
 
-  /* 阴影：深色动作黑色，降低泛白 */
-  --lx-shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
-  --lx-shadow-md: 0 1px 3px 0 rgba(0, 0, 0, 0.45), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
-  --lx-shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.5);
-  --lx-shadow-xl: 0 8px 24px rgba(0, 0, 0, 0.55);
-  --lx-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.35);
-  --lx-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.5);
+  /* 阴影：深色动黑色，只保留浮层档（同浅色主题口径） */
+  /* 阴影：深色动作黑色，降低泛白；modal 按 Linear 思路靠深投影 + 描边亮度分层 */
   --lx-shadow-dropdown: 0 8px 24px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.45);
+  --lx-shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.5), 0 20px 48px rgba(0, 0, 0, 0.45);
 
-  /* 焦点环：深色底改用提亮后的品牌蓝，保证与深色卡片 ≥3:1 */
-  --lx-focus-ring: 0 0 0 3px rgba(125, 154, 224, 0.5);
+  /* 焦点环：内衬反转（深底内衬，与提亮后的品牌蓝外环强对比），结构同浅色主题 */
+  --lx-focus-inner: #0b0f1a;
+  --lx-focus-ring: inset 0 0 0 1px var(--lx-focus-inner);
   --lx-focus-outline: var(--lx-primary-600);
 }
 
@@ -934,7 +947,6 @@ html, body {
   border-radius: var(--lx-radius-xl);
   background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
-  box-shadow: var(--lx-shadow-card);
 }
 .kb-hero-left {
   display: flex;
@@ -981,7 +993,6 @@ html, body {
 .kb-tabs-wrap {
   background: var(--lx-bg-card);
   border-radius: var(--lx-radius-xl);
-  box-shadow: var(--lx-shadow-card);
   padding: 6px 20px 20px;
 }
 
@@ -1006,7 +1017,6 @@ html, body {
   transition: box-shadow var(--lx-transition-fast), border-color var(--lx-transition-fast);
 }
 .kb-card:hover {
-  box-shadow: var(--lx-shadow-card);
   border-color: var(--lx-border-2);
 }
 .kb-card--folder {
@@ -1255,7 +1265,6 @@ html, body {
   border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-lg);
   overflow: hidden;
-  box-shadow: var(--lx-shadow-card);
 }
 /* 带内容内边距的 Pro 卡片（Tabs / 表单 / 卡片网格类页面） */
 .pro-card--tabs {
@@ -1713,7 +1722,6 @@ html, body {
 .lx-search-card {
   margin-bottom: 16px;
   border: 1px solid var(--lx-border-1);
-  box-shadow: var(--lx-shadow-md);
 }
 .lx-search-card .arco-card-body {
   padding: 14px 18px 16px;
@@ -1948,7 +1956,6 @@ html, body {
   justify-content: center;
   flex-shrink: 0;
   overflow: hidden;
-  box-shadow: var(--lx-shadow-md);
 }
 .lx-brand-logo-img {
   width: 100%;
@@ -1986,8 +1993,7 @@ html, body {
 }
 .lx-login-card {
   border: none;
-  /* 阴影与底色都走 token：浅色为中性投影、暗色为深黑投影 */
-  box-shadow: var(--lx-login-card-shadow);
+  /* Carbon：卡面靠底色分层（白卡 vs #f6f7f9 纸底），无阴影 */
   background: var(--lx-login-card-bg);
   animation: lx-slideUp 0.36s var(--lx-ease-standard);
 }
@@ -2000,7 +2006,7 @@ html, body {
  *
  * 现约定：
  *  1. 输入控件沿用全站统一焦点环（`--lx-focus-ring`，与 InputTag / Mentions /
- *     Picker 同款 3px 品牌色光晕），视觉上仍是「描边 + 柔光」，与设计意图一致；
+ *     Picker 同款 Carbon 双环内衬），视觉上是「品牌描边 + 1px 反色内衬」；
  *     Arco 2.x 的 Input DOM 是 `.arco-input-inner-wrapper > input.arco-input`
  *     （焦点态由 JS 打 `-focus` 类），故描边必须落在 wrapper 上 ——
  *     写成 `.arco-input-wrapper` 是不存在的类名，等于没有规则；
@@ -2019,7 +2025,6 @@ html, body {
 }
 .lx-login-logo {
   background: var(--lx-primary);
-  box-shadow: var(--lx-shadow-md);
 }
 
 /* ---- 登录区（单栏居中） ---- */
@@ -2459,7 +2464,6 @@ html, body {
   border-radius: var(--lx-radius-lg);
   background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
-  box-shadow: var(--lx-shadow-card);
   position: relative;
   overflow: hidden;
 }
@@ -2568,7 +2572,6 @@ html, body {
   background: var(--lx-bg-card);
   border-radius: var(--lx-radius-lg);
   /* 与工作台 KPI 卡同一套「去框感」投影，不用描边 */
-  box-shadow: var(--lx-shadow-card);
 }
 .lx-payslip-year-head {
   display: flex;
@@ -2825,14 +2828,14 @@ html, body {
   transition: box-shadow var(--lx-transition-base);
   border: none;
   border-radius: var(--lx-radius-lg);
-  box-shadow: var(--lx-shadow-card);
 }
 /* 可点 KPI 卡（button 元素，同上宽度规则） */
 .dsh-stat.is-clickable {
   cursor: pointer;
 }
 .dsh-stat:hover {
-  box-shadow: var(--lx-shadow-card-hover);
+  /* Carbon：hover 不加阴影，底色微变 */
+  background: var(--lx-bg-hover);
 }
 .dsh-stat-top {
   display: flex;
@@ -3169,7 +3172,6 @@ html, body {
   background: var(--lx-bg-card);
   border: none;
   border-radius: var(--lx-radius-lg);
-  box-shadow: var(--lx-shadow-card);
   padding: 16px;
 }
 .dsh-panel-head {
@@ -3325,7 +3327,6 @@ html, body {
   border: 1px solid var(--lx-border-2);
   border-radius: var(--lx-radius-xl);
   padding: 20px;
-  box-shadow: var(--lx-shadow-sm);
 }
 /* 上/下班/工时/次数统计格 */
 .punch-stat {
@@ -3447,7 +3448,7 @@ html, body {
   min-width: 20px;
   height: 20px;
   padding: 0 4px;
-  border-radius: 6px;
+  border-radius: var(--lx-radius-2xs); /* 微型徽标（DESIGN.md）*/
   background: var(--lx-primary);
   color: #ffffff;
 }
@@ -3483,6 +3484,19 @@ html, body {
   outline: 2px solid var(--lx-primary);
   outline-offset: -2px;
 }
+/* ---- 财务数字排版（DESIGN.md 修订清单 #15，取自 Stripe）----
+   表格数字、金额、工时一律等宽（tabular-nums）：位数不对齐的钱链数字
+   在逐行核对时会读错位。该特性只改数字字形，中文文本完全不受影响。
+   表格内全局生效；表格外需要等宽的场合（KPI 大数字、弹窗汇总行）
+   用 .lx-num 工具类。 */
+.arco-table-cell {
+  font-variant-numeric: tabular-nums;
+}
+
+.lx-num {
+  font-variant-numeric: tabular-nums;
+}
+
 /* 周末表头底色：靠特异性取胜而不是 !important —
    本文件早于 arco-overrides.css 加载，故选择器必须比 `.arco-table-th`(0,1,0)
    和 `.arco-table-th:hover`(0,1,1) 更具体；这里分别是 (0,2,0) / (0,2,1)。 */
@@ -3503,7 +3517,6 @@ html, body {
   background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-lg);
-  box-shadow: var(--lx-shadow-card);
 }
 .cal-toolbar-group {
   display: flex;
@@ -3696,7 +3709,6 @@ html, body {
 }
 .shift-card:hover {
   border-color: var(--lx-primary-200);
-  box-shadow: var(--lx-shadow-card-hover);
 }
 .shift-meta-ic {
   font-size: var(--lx-font-lg);
@@ -3848,7 +3860,7 @@ html, body {
   overflow: hidden;
   background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
-  border-radius: 16px;
+  border-radius: var(--lx-radius-xl);
   box-shadow: var(--lx-shadow-dropdown);
 }
 
@@ -3878,7 +3890,7 @@ html, body {
   color: var(--lx-text-4);
   background: var(--lx-bg-hover);
   border: 1px solid var(--lx-border-1);
-  border-radius: 4px;
+  border-radius: var(--lx-radius-2xs);
 }
 
 /* 结果列表 */
@@ -3924,7 +3936,7 @@ html, body {
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--lx-radius-md);
   cursor: pointer;
   background: transparent;
   transition: background-color var(--lx-transition-fast);
@@ -3940,7 +3952,7 @@ html, body {
   width: 32px;
   height: 32px;
   font-size: 16px;
-  border-radius: 8px;
+  border-radius: var(--lx-radius-md);
   color: var(--item-fg, var(--lx-text-3));
   background: var(--item-bg, var(--lx-bg-hover));
   transition: background-color var(--lx-transition-fast), color var(--lx-transition-fast);
@@ -4057,7 +4069,6 @@ html, body {
   border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-lg);
   padding: 14px 16px 12px;
-  box-shadow: var(--lx-shadow-sm);
 }
 
 .lx-salary-head {
@@ -4637,7 +4648,6 @@ body.arco-theme-dark .lx-salary-badge--income {
   background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-lg);
-  box-shadow: var(--lx-shadow-card);
 }
 .tl-counts {
   flex: 1 1 auto;
@@ -4759,7 +4769,6 @@ body.arco-theme-dark .lx-salary-badge--income {
   background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-lg);
-  box-shadow: var(--lx-shadow-card);
   padding: 14px 18px 16px;
 }
 .tl-panel-head {

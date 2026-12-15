@@ -285,9 +285,19 @@ describe('登录页焦点可见性闸门（WCAG 2.2 SC 2.4.7）', () => {
   it.each([
     ['浅色', rootMap],
     ['暗色', darkMap],
-  ])('%s主题 --lx-focus-ring 为合法的 3px 光晕值', (_name, theme) => {
+  ])('%s主题 --lx-focus-ring 为 Carbon 双环内衬（1px 反色 inset，DESIGN.md #6）', (_name, theme) => {
     const raw = (theme as TokenMap)['lx-focus-ring'] ?? rootMap['lx-focus-ring'];
     expect(raw).toBeDefined();
-    expect(raw).toMatch(/^0 0 0 3px rgba?\(/);
+    // Carbon 双环：外环 = 聚焦边框变品牌色（各控件自己声明 border-color），
+    // 内衬 = 1px 反色 inset（本 token）。不允许再回到 3px 光晕（大表格逐帧重采样卡顿源）。
+    expect(raw).toMatch(/^inset 0 0 0 1px var\(--lx-focus-inner\)$/);
+  });
+
+  it.each([
+    ['浅色', rootMap],
+    ['暗色', darkMap],
+  ])('%s主题 --lx-focus-inner 解析为合法颜色（内衬失效守护）', (_name, theme) => {
+    const c = parseColor(resolve('lx-focus-inner', theme as TokenMap));
+    expect(c).not.toBeNull();
   });
 });
