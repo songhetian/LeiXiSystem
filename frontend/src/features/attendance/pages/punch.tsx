@@ -117,7 +117,7 @@ function PunchClock() {
 
   return (
     <div className="text-right">
-      <div className="text-2xl font-bold text-brand font-mono leading-none tabular-nums">
+      <div className="text-2xl font-semibold text-brand font-mono leading-none tabular-nums">
         {hh}:{mm}:{ss}
       </div>
       <div className="text-xs text-text-4 mt-1">

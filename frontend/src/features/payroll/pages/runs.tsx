@@ -184,7 +184,7 @@ export default function PayrollRunsPage() {
       dataIndex: 'totalAmount',
       width: 140,
       align: 'center',
-      render: (v: unknown) => `¥ ${formatMoney(v)}`,
+      render: (v: unknown) => <span className="lx-num">¥ {formatMoney(v)}</span>,
     },
     { title: '创建人', dataIndex: 'createdByName', width: 120 },
     { title: '创建时间', dataIndex: 'createdAt', width: 200, render: (v: unknown) => formatDateTime(v) },

@@ -169,7 +169,7 @@ export function buildTrendOption(points: TrendPoint[], palette: TrendPalette): T
       borderWidth: 1,
       padding: [8, 10],
       textStyle: { color: palette.tooltipText, fontSize: 12 },
-      extraCssText: 'box-shadow: var(--lx-shadow-card); border-radius: var(--lx-radius-md);',
+      extraCssText: 'box-shadow: var(--lx-shadow-dropdown); border-radius: 0px;',
       formatter: (params: Array<{ dataIndex: number }>) => {
         const first = params?.[0];
         const point = first ? points[first.dataIndex] : undefined;

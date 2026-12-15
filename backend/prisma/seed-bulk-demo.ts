@@ -718,7 +718,9 @@ async function main() {
       `（全勤奖200 / 夜班补助200每班 / 五险个人扣款）`,
   );
   console.log(`[seed-bulk] 社保：方案 ${social.plans} 个 / 参保记录 ${social.enrollments} 条（含在保/待投保/待停保）`);
-  console.log(`[seed-bulk] 报销：${reimburse.count} 单（含草稿/待审/已批/驳回/已付）`);
+  // 「新增」而不是「总数」：脚本按 reimbursementNo 幂等，重跑时已有的单会被跳过并跳过计数，
+  // 写「总数」会让人误以为数据没生成（已踩过一次）
+  console.log(`[seed-bulk] 报销：本次新增 ${reimburse.count} 单（已存在的按单号跳过；含草稿/待审/已批/驳回/已付）`);
   console.log(
     `[seed-bulk] 绩效：周期 ${perf.cycleId} / 目标 ${perf.goals} 条 / 评估 ${perf.reviews} 条` +
       `（分布 ${perf.distribution}，校验 ${perf.distributionOk ? '通过' : '未通过'}）`,
