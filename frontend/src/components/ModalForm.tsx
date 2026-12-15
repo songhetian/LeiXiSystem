@@ -86,9 +86,15 @@ export default function ModalForm({
   const [internalLoading, setInternalLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const inputRefs = useRef<Record<string, HTMLElement | null>>({});
+  // 弹窗内容层根节点：自动聚焦时用它判断「用户焦点是否已在弹窗内」
+  const contentRef = useRef<HTMLDivElement | null>(null);
   // 记录最近一次已回填的 initialValues 引用：打开弹窗、或详情异步晚到导致引用变化时重新回填；
   // 用引用相等避免父组件无关重渲染传入同内容新对象而清空用户已输入内容。
   const seedRef = useRef<Record<string, any> | null>(null);
+  // fields 常由调用方内联数组传入（每次渲染新引用），聚焦效应只依赖 visible 开合，
+  // 用 ref 取最新 fields，避免「开着弹窗每次重渲染都被重新抢焦点」。
+  const fieldsRef = useRef(fields);
+  fieldsRef.current = fields;
 
   useEffect(() => {
     if (!visible) {
@@ -102,6 +108,19 @@ export default function ModalForm({
       setErrors({});
     }
     setInternalLoading(false);
+
+    // 键盘行为（Linear 式）：打开即聚焦第一个可编辑字段，直接打字、回车就能提交，
+    // 高频表单省一次「点输入框」。等 Arco 把弹窗挂进 DOM 再聚焦（80ms 余量）。
+    // 用户已经把焦点放进弹窗（比如点了某个字段开始打字）就不抢——
+    // 定时器在用户输入中途触发会把焦点拽回第一个字段，剩下的按键全打错地方。
+    const timer = window.setTimeout(() => {
+      const content = contentRef.current;
+      if (content?.contains(document.activeElement)) return;
+      const firstEditable = fieldsRef.current.find((f) => !f.disabled);
+      const el = firstEditable && inputRefs.current[firstEditable.key];
+      if (el) el.focus();
+    }, 80);
+    return () => window.clearTimeout(timer);
   }, [visible, initial]);
 
   const handleChange = (key: string, value: any) => {
@@ -163,6 +182,21 @@ export default function ModalForm({
 
   const registerRef = (key: string) => (el: any) => {
     inputRefs.current[key] = el;
+  };
+
+  /**
+   * 回车提交（Linear 式键盘优先）。在内容层统一接管：
+   * - textarea 回车是换行，不提交；
+   * - 日期选择器 / 下拉展开时回车是「确认选择」，交给 Arco，不提交；
+   * - 其余输入控件回车 = 触发 handleOk（校验失败会自动聚焦第一个错误字段）。
+   */
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Enter') return;
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'TEXTAREA') return;
+    if (target.closest('.arco-picker, .arco-select-view, .arco-select-dropdown, .arco-trigger-popup, .arco-cascader-popup')) return;
+    e.preventDefault();
+    void handleOk();
   };
 
   const renderField = (field: FormFieldConfig) => {
@@ -366,33 +400,35 @@ export default function ModalForm({
       style={{ width }}
       maskClosable={false}
     >
-      <Form layout="vertical">
-        <div
-          data-testid="modal-form-grid"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: columns > 1 ? '1fr 1fr' : '1fr',
-            columnGap: 16,
-          }}
-        >
-          {fields.map((field) => {
-            const fullRow = columns > 1 && (field.type === 'textarea' || field.type === 'colorPicker' || field.type === 'monthDays');
-            return (
-              <FormItem
-                key={field.key}
-                label={field.label}
-                required={field.required}
-                validateStatus={errors[field.key] ? 'error' : undefined}
-                help={errors[field.key]}
-                style={fullRow ? { gridColumn: '1 / -1' } : undefined}
-              >
-                {renderField(field)}
-              </FormItem>
-            );
-          })}
-        </div>
-        {extra}
-      </Form>
+      <div ref={contentRef} onKeyDown={handleKeyDown}>
+        <Form layout="vertical">
+          <div
+            data-testid="modal-form-grid"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: columns > 1 ? '1fr 1fr' : '1fr',
+              columnGap: 16,
+            }}
+          >
+            {fields.map((field) => {
+              const fullRow = columns > 1 && (field.type === 'textarea' || field.type === 'colorPicker' || field.type === 'monthDays');
+              return (
+                <FormItem
+                  key={field.key}
+                  label={field.label}
+                  required={field.required}
+                  validateStatus={errors[field.key] ? 'error' : undefined}
+                  help={errors[field.key]}
+                  style={fullRow ? { gridColumn: '1 / -1' } : undefined}
+                >
+                  {renderField(field)}
+                </FormItem>
+              );
+            })}
+          </div>
+          {extra}
+        </Form>
+      </div>
     </Modal>
   );
 }

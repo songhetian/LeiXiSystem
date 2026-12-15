@@ -54,6 +54,21 @@ jest.mock('@arco-design/web-react', () => {
     ),
   );
 
+  // renderField 的 textarea 分支走 Input.TextArea；测试里用真 <textarea>，
+  // keydown 冒泡到弹窗内容层，正好用来断言「textarea 回车不提交」。
+  Input.TextArea = React.forwardRef(
+    ({ value, onChange, placeholder, id }: any, ref: any) => (
+      <textarea
+        ref={ref}
+        id={id}
+        data-testid={`textarea-${id || 'default'}`}
+        value={value || ''}
+        placeholder={placeholder}
+        onChange={(e) => onChange?.(e.target.value)}
+      />
+    ),
+  );
+
   const Select = ({ value, onChange, placeholder, id, options = [] }: any) => (
     <select
       data-testid={`select-${id || 'default'}`}
@@ -456,6 +471,65 @@ describe('ModalForm', () => {
         />,
       );
       expect(screen.getByTestId('modal-content')).toContainElement(screen.getByTestId('modal-form'));
+    });
+  });
+
+  describe('键盘行为（B+C 方案：打开聚焦 + 回车提交）', () => {
+    it('输入框内按回车触发 onOk 提交', async () => {
+      const user = userEvent.setup();
+      const onOk = jest.fn();
+      render(
+        <ModalForm
+          visible={true}
+          title="新增"
+          fields={mockFields}
+          initialValues={{ name: '张三' }}
+          onOk={onOk}
+          onCancel={() => {}}
+        />,
+      );
+      await user.type(screen.getByTestId('input-name'), '{enter}');
+      expect(onOk).toHaveBeenCalledTimes(1);
+      expect(onOk).toHaveBeenCalledWith(expect.objectContaining({ name: '张三' }));
+    });
+
+    it('textarea 内按回车是换行，不提交', async () => {
+      const user = userEvent.setup();
+      const onOk = jest.fn();
+      const descFields: FormFieldConfig[] = [
+        { key: 'name', label: '名称', type: 'input', required: true },
+        { key: 'desc', label: '描述', type: 'textarea' },
+      ];
+      render(
+        <ModalForm
+          visible={true}
+          title="新增"
+          fields={descFields}
+          initialValues={{ name: '技术部' }}
+          onOk={onOk}
+          onCancel={() => {}}
+        />,
+      );
+      await user.type(screen.getByTestId('textarea-desc'), '第一行{enter}第二行');
+      expect(onOk).not.toHaveBeenCalled();
+    });
+
+    it('打开弹窗后自动聚焦第一个可编辑字段', async () => {
+      render(
+        <ModalForm
+          visible={true}
+          title="新增"
+          fields={mockFields}
+          onOk={() => {}}
+          onCancel={() => {}}
+        />,
+      );
+      await waitFor(
+        () => {
+          expect(screen.getByTestId('input-name')).toHaveFocus();
+        },
+        { timeout: 1000 },
+      );
     });
   });
 });
