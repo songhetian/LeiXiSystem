@@ -141,4 +141,97 @@ describe('KeepAliveHost', () => {
     });
     expect(screen.getByTestId('counter')).toHaveTextContent('0');
   });
+
+  it('多页签同时保活：只有当前页可见，其余隐藏且状态保留', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <KeepAliveHost activePath="/a" alivePaths={['/a', '/b', '/c']}>
+        <Counter />
+      </KeepAliveHost>,
+    );
+    await user.click(screen.getByTestId('counter'));
+    rerender(
+      <KeepAliveHost activePath="/b" alivePaths={['/a', '/b', '/c']}>
+        <div data-testid="p-b">Page B</div>
+      </KeepAliveHost>,
+    );
+    rerender(
+      <KeepAliveHost activePath="/c" alivePaths={['/a', '/b', '/c']}>
+        <div data-testid="p-c">Page C</div>
+      </KeepAliveHost>,
+    );
+
+    expect(screen.getByTestId('p-b').parentElement).toHaveAttribute('hidden');
+    expect(screen.getByTestId('p-c').parentElement).not.toHaveAttribute('hidden');
+    expect(screen.getByTestId('counter').parentElement).toHaveAttribute('hidden');
+    expect(screen.getByTestId('counter')).toHaveTextContent('1');
+  });
+
+  it('刷新非当前页签：切回该页签时实例重建（状态归零）', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <KeepAliveHost activePath="/a" alivePaths={['/a', '/b']}>
+        <Counter />
+      </KeepAliveHost>,
+    );
+    await user.click(screen.getByTestId('counter'));
+    expect(screen.getByTestId('counter')).toHaveTextContent('1');
+
+    rerender(
+      <KeepAliveHost activePath="/b" alivePaths={['/a', '/b']}>
+        <div data-testid="p-b">Page B</div>
+      </KeepAliveHost>,
+    );
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('lx-keep-alive-refresh', { detail: { path: '/a' } }));
+    });
+    rerender(
+      <KeepAliveHost activePath="/a" alivePaths={['/a', '/b']}>
+        <Counter />
+      </KeepAliveHost>,
+    );
+    expect(screen.getByTestId('counter')).toHaveTextContent('0');
+  });
+
+  it('关闭页签后重新打开，入场动画重新播放（清掉 entered 记录）', () => {
+    const { rerender } = render(
+      <KeepAliveHost activePath="/a" alivePaths={['/a', '/b']}>
+        <div data-testid="p-a">Page A</div>
+      </KeepAliveHost>,
+    );
+    fireEvent.animationEnd(screen.getByTestId('p-a').parentElement as HTMLElement);
+    // 触发一次重渲染后入场 class 消失（记录已写入 enteredRef）
+    rerender(
+      <KeepAliveHost activePath="/b" alivePaths={['/a', '/b']}>
+        <div data-testid="p-b">Page B</div>
+      </KeepAliveHost>,
+    );
+    expect(screen.getByTestId('p-a').parentElement).not.toHaveClass('page-enter');
+
+    // 关闭 /a（alivePaths 移除）后重新打开
+    rerender(
+      <KeepAliveHost activePath="/b" alivePaths={['/b']}>
+        <div data-testid="p-b">Page B</div>
+      </KeepAliveHost>,
+    );
+    expect(screen.queryByTestId('p-a')).not.toBeInTheDocument();
+    rerender(
+      <KeepAliveHost activePath="/a" alivePaths={['/a', '/b']}>
+        <div data-testid="p-a">Page A</div>
+      </KeepAliveHost>,
+    );
+    expect(screen.getByTestId('p-a').parentElement).toHaveClass('page-enter');
+  });
+
+  it('卸载后移除刷新事件监听，再派发事件不报错', () => {
+    const { unmount } = render(
+      <KeepAliveHost activePath="/a" alivePaths={['/a']}>
+        <div>Page A</div>
+      </KeepAliveHost>,
+    );
+    unmount();
+    expect(() => {
+      window.dispatchEvent(new CustomEvent('lx-keep-alive-refresh', { detail: { path: '/a' } }));
+    }).not.toThrow();
+  });
 });

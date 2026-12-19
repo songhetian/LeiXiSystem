@@ -58,9 +58,6 @@ function toDailyRecords(tokens: Record<string, number>): DailyRecord[] {
   const base = {
     lateMinutes: 0,
     earlyMinutes: 0,
-    overtimeWeekdayMinutes: 0,
-    overtimeWeekendMinutes: 0,
-    overtimeHolidayMinutes: 0,
     leaveMinutes: 0,
     unpaidLeaveMinutes: 0,
   };

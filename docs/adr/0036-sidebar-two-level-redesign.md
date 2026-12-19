@@ -1,6 +1,6 @@
 # ADR-0036: 侧栏一级/二级重构——可折叠业务域 + 域内分组 + 页面
 
-- 状态：已接受（Accepted）
+- 状态：已被 ADR-0039 取代（层级结论作废：域内分组小标题已删除，页面合并为页内 Tab）
 - 日期：2026-12-14
 - 关联：`frontend/src/config/navigation.tsx`、`frontend/src/components/AppSider.tsx`、`frontend/src/app/arco-overrides.css`、`frontend/src/components/__tests__/AppLayout.test.tsx`、ADR-0026（修订）、ADR-0035（修订 §三）
 

@@ -4,6 +4,8 @@
 // 这里把「月报事实 + 启用中的扣款规则」换算成应扣金额（以「分」为整数计算，
 // 避免浮点误差；金额口径遵循 AGENTS.md「金额一律 decimal，禁止浮点」）。
 
+import { toCents } from '../../common/money.util';
+
 /** 扣款方式 */
 export type DeductionMethod = 'amount' | 'percentage' | 'multiplier';
 
@@ -64,11 +66,8 @@ const TYPE_LABELS: Record<string, string> = {
   leave: '请假',
 };
 
-/** 元 → 分（四舍五入到整分），金额全程用整数运算 */
-export function toCents(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.round(value * 100);
-}
+/** 元 → 分（四舍五入到整分），统一走 common/money.util，金额全程用整数运算 */
+export { toCents };
 
 function numeric(value: DeductionRuleLike['amount']): number {
   if (value === null || value === undefined) return 0;
@@ -76,18 +75,31 @@ function numeric(value: DeductionRuleLike['amount']): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function finiteOrZero(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
 /** 该规则在月报事实下的命中次数（未命中返回 null） */
 function occurrencesOf(fact: MonthlyDeductionFact, rule: DeductionRuleLike): number | null {
   switch (rule.type) {
-    case 'late':
-      return fact.lateCount > 0 ? fact.lateCount : null;
-    case 'early':
-      return fact.earlyCount > 0 ? fact.earlyCount : null;
-    case 'absent':
-      return fact.absentDays > 0 ? fact.absentDays : null;
-    case 'leave':
+    case 'late': {
+      const n = finiteOrZero(fact.lateCount);
+      return n > 0 ? n : null;
+    }
+    case 'early': {
+      const n = finiteOrZero(fact.earlyCount);
+      return n > 0 ? n : null;
+    }
+    case 'absent': {
+      const n = finiteOrZero(fact.absentDays);
+      return n > 0 ? n : null;
+    }
+    case 'leave': {
       // leaveType 缺省或无薪假口径：只对无薪假扣款（有薪假不扣，见 CONTEXT.md）
-      return fact.unpaidLeaveDays > 0 ? fact.unpaidLeaveDays : null;
+      const n = finiteOrZero(fact.unpaidLeaveDays);
+      return n > 0 ? n : null;
+    }
     default:
       return null;
   }

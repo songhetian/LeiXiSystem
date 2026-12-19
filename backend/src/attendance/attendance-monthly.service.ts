@@ -9,6 +9,7 @@ import {
   calcCompTimeBalance,
   splitOvertimeByCompensation,
   type OvertimeBucketRecord,
+  type OvertimeCompensationSplit,
 } from './engine/overtime-compensation';
 import {
   bucketLeaveByType,
@@ -17,8 +18,16 @@ import {
 } from './engine/leave-bucket';
 import { resolveDayType, type HolidayDayType } from './engine/workday-calendar';
 import { loadHolidayCalendar } from './holiday-calendar';
+import { isMonthlyDays } from './vacation-monthly';
+import { getOvertimeToLeaveHours, overtimeHoursToLeaveDays } from './overtime-conversion';
+import {
+  loadOvertimeRuleContext,
+  resolveOvertimeRuleFromContext,
+  resolvePendingAction,
+} from './overtime-rules';
+import { COMP_TIME_SOURCES, aggregateCompTimeBySource } from './engine/comp-time-ledger';
 import { ERROR_CODES } from '../common/error-codes';
-import { monthRangeUtc } from '../common/date.util';
+import { monthRangeUtc, beijingBusinessDate, beijingDateTime, beijingDateTimeStr } from '../common/date.util';
 import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 
 const LOCK_TTL_MS = 120_000;
@@ -36,6 +45,30 @@ function monthlyLockKey(employeeId: number, month: string): string {
   return `attendance:monthly:${employeeId}:${month}`;
 }
 
+/** 保留两位小数，避免浮点累加出现 7.199999999 */
+function round2(value: number): number {
+  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * 已批加班申请分桶 → 月报 overtime_*_hours（ADR-0041/0043）。
+ * 总加班 = 转调休 + 转加班费 + 保留待选，保证 overtimeHours = 三桶之和；
+ * 保留待选只计入总加班，不计入 compTime/overtimePay（避免未决定就发钱或给假）。
+ */
+function overtimeHoursFromSplit(split: OvertimeCompensationSplit) {
+  return {
+    weekday: round2(
+      split.compTimeWeekdayHours + split.overtimePayWeekdayHours + split.pendingWeekdayHours,
+    ),
+    weekend: round2(
+      split.compTimeWeekendHours + split.overtimePayWeekendHours + split.pendingWeekendHours,
+    ),
+    holiday: round2(
+      split.compTimeHolidayHours + split.overtimePayHolidayHours + split.pendingHolidayHours,
+    ),
+  };
+}
+
 @Injectable()
 export class AttendanceMonthlyService {
   private readonly logger = new Logger(AttendanceMonthlyService.name);
@@ -46,6 +79,114 @@ export class AttendanceMonthlyService {
     private eventEmitter: EventEmitter2,
     private lockService: DistributedLockService,
   ) {}
+
+  /**
+   * 结算「保留待选」的已批加班（ADR-0043）。
+   * 默认动作：转调休（按 overtime_to_leave_hours 折算并写入调休额度与流水）；
+   * 若系统设置 overtime_keep_expire_action=overtime_pay 则改为自动转加班费。
+   * 返回 id → 结算后的补偿方式，供月报分桶使用。
+   */
+  private async settlePendingOvertimes(
+    records: Array<{
+      id: number;
+      employeeId: number;
+      overtimeDate: Date;
+      hours: Prisma.Decimal | number;
+      compensation: string;
+    }>,
+  ): Promise<Map<number, string>> {
+    const settled = new Map<number, string>();
+    const pending = records.filter((r) => r.compensation === 'pending');
+    if (!pending.length) return settled;
+
+    // 按员工有效规则决定保留待选到期动作（ADR-0044）：员工/部门 auto_* 优先，
+    // keep 时回退全局 overtimeKeepExpireAction（默认转调休）。
+    const pendingEmployeeIds = [...new Set(pending.map((r) => r.employeeId))];
+    const ruleCtx = await loadOvertimeRuleContext(this.prisma, pendingEmployeeIds);
+    const actionByEmployee = new Map<number, 'comp_time' | 'overtime_pay'>();
+    for (const empId of pendingEmployeeIds) {
+      const rule = resolveOvertimeRuleFromContext(ruleCtx, empId);
+      actionByEmployee.set(empId, resolvePendingAction(rule, ruleCtx.global.keepExpireAction));
+    }
+
+    const payPending = pending.filter((r) => actionByEmployee.get(r.employeeId) === 'overtime_pay');
+    for (const r of payPending) {
+      const updated = await this.prisma.overtimeRecord.updateMany({
+        where: { id: r.id, compensation: 'pending' },
+        data: { compensation: 'overtime_pay' },
+      });
+      if (updated.count > 0) settled.set(r.id, 'overtime_pay');
+    }
+
+    const compPending = pending.filter((r) => actionByEmployee.get(r.employeeId) === 'comp_time');
+    if (!compPending.length) return settled;
+
+    const compensatoryType = await this.prisma.vacationType.findUnique({ where: { code: 'compensatory' } });
+    if (!compensatoryType) return settled;
+    const hoursPerDay = await getOvertimeToLeaveHours(this.prisma);
+    const isMonthlyComp = isMonthlyDays(compensatoryType.monthlyDays);
+
+    for (const record of compPending) {
+      const days = overtimeHoursToLeaveDays(record.hours, hoursPerDay);
+      const year = record.overtimeDate.getUTCFullYear();
+      const month = isMonthlyComp ? record.overtimeDate.getUTCMonth() + 1 : 0;
+      const ok = await this.prisma.$transaction(async (tx) => {
+        const claimed = await tx.overtimeRecord.updateMany({
+          where: { id: record.id, compensation: 'pending', isCompensated: false },
+          data: {
+            compensation: 'comp_time',
+            isCompensated: true,
+            compensatedAt: new Date(),
+          },
+        });
+        if (claimed.count === 0) return false;
+
+        let balance = await tx.vacationBalance.findUnique({
+          where: {
+            employeeId_vacationTypeId_year_month: {
+              employeeId: record.employeeId,
+              vacationTypeId: compensatoryType.id,
+              year,
+              month,
+            },
+          },
+        });
+        if (!balance) {
+          balance = await tx.vacationBalance.create({
+            data: {
+              employeeId: record.employeeId,
+              vacationTypeId: compensatoryType.id,
+              year,
+              month,
+              totalDays: 0,
+              usedDays: 0,
+            },
+          });
+        }
+        const balanceBefore = new Prisma.Decimal(balance.totalDays).minus(balance.usedDays);
+        const newTotal = new Prisma.Decimal(balance.totalDays).plus(days);
+        const balanceAfter = newTotal.minus(balance.usedDays);
+        await tx.vacationBalance.update({ where: { id: balance.id }, data: { totalDays: newTotal } });
+        await tx.vacationBalanceChange.create({
+          data: {
+            employeeId: record.employeeId,
+            balanceId: balance.id,
+            changeType: 'conversion',
+            amount: days,
+            balanceBefore,
+            balanceAfter,
+            reason: `加班保留超期自动转调休 ${record.hours}小时`,
+            source: 'overtime',
+            referenceType: 'overtime_record',
+            referenceId: record.id,
+          },
+        });
+        return true;
+      });
+      if (ok) settled.set(record.id, 'comp_time');
+    }
+    return settled;
+  }
 
   async generate(params: {
     employeeId?: number;
@@ -98,19 +239,37 @@ export class AttendanceMonthlyService {
         orderBy: [{ employeeId: 'asc' }, { workDate: 'asc' }],
       });
 
+      // 离职月月报截止到 resignDate（ADR-0044）：离职后的日报/加班/请假不再计入
+      const dailyEmployeeIds = [...new Set(dailies.map((d) => d.employeeId))];
+      const resignRows = dailyEmployeeIds.length
+        ? await this.prisma.employee.findMany({
+            where: { id: { in: dailyEmployeeIds } },
+            select: { id: true, resignDate: true },
+          })
+        : [];
+      const resignDateMap = new Map<number, Date>();
+      for (const row of resignRows ?? []) {
+        if (row.resignDate) resignDateMap.set(row.id, new Date(row.resignDate));
+      }
+
       const grouped = new Map<number, DailyRecord[]>();
+      // 外出/出差时长汇总（分钟 → 小时，保留两位小数）
+      const fieldMinutesByEmployee = new Map<number, { outing: number; trip: number }>();
       for (const d of dailies) {
+        const resignDate = resignDateMap.get(d.employeeId);
+        if (resignDate && d.workDate.getTime() > resignDate.getTime()) continue;
         if (!grouped.has(d.employeeId)) {
           grouped.set(d.employeeId, []);
         }
+        const acc = fieldMinutesByEmployee.get(d.employeeId) ?? { outing: 0, trip: 0 };
+        acc.outing += d.outingMinutes ?? 0;
+        acc.trip += d.tripMinutes ?? 0;
+        fieldMinutesByEmployee.set(d.employeeId, acc);
         grouped.get(d.employeeId)!.push({
           workDate: d.workDate.toISOString().slice(0, 10),
           status: d.status as $Enums.AttendanceDailyStatus,
           lateMinutes: d.lateMinutes,
           earlyMinutes: d.earlyMinutes,
-          overtimeWeekdayMinutes: d.overtimeWeekdayMinutes,
-          overtimeWeekendMinutes: d.overtimeWeekendMinutes,
-          overtimeHolidayMinutes: d.overtimeHolidayMinutes,
           // 请假天数 → 分钟：此前硬编码 0，导致月报「请假时长」恒 0，
           // 算薪 noLeave 恒为 true，有请假的员工照样拿全勤奖
           leaveMinutes: Math.round(Number(d.leaveDays ?? 0) * MINUTES_PER_WORK_DAY),
@@ -134,7 +293,7 @@ export class AttendanceMonthlyService {
                 status: 'approved',
                 overtimeDate: { gte: startDate, lt: endDate },
               },
-              select: { employeeId: true, overtimeDate: true, hours: true, compensation: true },
+              select: { id: true, employeeId: true, overtimeDate: true, hours: true, compensation: true },
             }),
             this.prisma.leaveRecord.findMany({
               where: {
@@ -159,13 +318,19 @@ export class AttendanceMonthlyService {
           ])
         : [[], [], new Map<string, HolidayDayType>()];
 
+      // 「保留待选」到期结算（ADR-0043）：保留期到该月月报生成（确认前）为止，
+      // 仍未选择的加班按设置 overtime_keep_expire_action 自动处理（默认转调休）。
+      const settledCompensation = await this.settlePendingOvertimes(approvedOvertimes);
+
       // 每个员工的加班分桶：日类型由节假日日历判定（休息日 2 倍 / 法定 3 倍）
       const overtimeByEmployee = new Map<number, OvertimeBucketRecord[]>();
       for (const o of approvedOvertimes) {
+        const resignDate = resignDateMap.get(o.employeeId);
+        if (resignDate && o.overtimeDate.getTime() > resignDate.getTime()) continue;
         const list = overtimeByEmployee.get(o.employeeId) ?? [];
         const dayType = resolveDayType(o.overtimeDate, calendar);
         list.push({
-          compensation: o.compensation,
+          compensation: settledCompensation.get(o.id) ?? o.compensation,
           hours: Number(o.hours),
           dayType: dayType === 'weekend' ? 'weekend' : dayType === 'holiday' ? 'holiday' : 'weekday',
         });
@@ -175,6 +340,8 @@ export class AttendanceMonthlyService {
       // 每个员工的请假分桶：跨月请假按自然日占比裁剪到本月
       const leaveByEmployee = new Map<number, LeaveBucketInput[]>();
       for (const l of approvedLeaves) {
+        const resignDate = resignDateMap.get(l.employeeId);
+        if (resignDate && l.startDate.getTime() > resignDate.getTime()) continue;
         const days = prorateLeaveDays({
           start: l.startDate.toISOString().slice(0, 10),
           end: l.endDate.toISOString().slice(0, 10),
@@ -202,12 +369,17 @@ export class AttendanceMonthlyService {
       });
       const lateToAbsentCount = Math.max(0, Number(lateToAbsentSetting?.value ?? 0) || 0);
 
-      const result = await this.prisma.$transaction(async (tx) => {
-        let count = 0;
-        for (const [empId, empDailies] of grouped) {
-          const monthlyResult = buildMonthly(empDailies, { lateToAbsentCount });
-          const overtimeSplit = splitOvertimeByCompensation(overtimeByEmployee.get(empId) ?? []);
-          const metrics = {
+      // 聚合计算全部放在事务外：事务内只做批量写入，避免上百员工时
+      // 交互式事务超过锁 TTL / 数据库事务超时。
+      const computed = Array.from(grouped.entries()).map(([empId, empDailies]) => {
+        const overtimeSplit = splitOvertimeByCompensation(overtimeByEmployee.get(empId) ?? []);
+        const monthlyResult = buildMonthly(empDailies, {
+          lateToAbsentCount,
+          overtimeHours: overtimeHoursFromSplit(overtimeSplit),
+        });
+        return {
+          empId,
+          metrics: {
             workDays: monthlyResult.workDays,
             shouldWorkDays: monthlyResult.shouldWorkDays,
             attendanceRate: monthlyResult.attendanceRate,
@@ -222,6 +394,12 @@ export class AttendanceMonthlyService {
             totalLateMinutes: monthlyResult.totalLateMinutes,
             totalEarlyMinutes: monthlyResult.totalEarlyMinutes,
             absentDays: monthlyResult.absentDays,
+            outingHours: new Prisma.Decimal(
+              round2((fieldMinutesByEmployee.get(empId)?.outing ?? 0) / 60),
+            ),
+            tripHours: new Prisma.Decimal(
+              round2((fieldMinutesByEmployee.get(empId)?.trip ?? 0) / 60),
+            ),
             missingInCount: monthlyResult.missingInCount,
             missingOutCount: monthlyResult.missingOutCount,
             leaveMinutes: monthlyResult.leaveMinutes,
@@ -236,64 +414,93 @@ export class AttendanceMonthlyService {
             overtimePayWeekdayHours: overtimeSplit.overtimePayWeekdayHours,
             overtimePayWeekendHours: overtimeSplit.overtimePayWeekendHours,
             overtimePayHolidayHours: overtimeSplit.overtimePayHolidayHours,
-          };
+          },
+          buckets: bucketLeaveByType(leaveByEmployee.get(empId) ?? []),
+        };
+      });
 
-          // CAS：只更新仍为 draft 的行。已确认（confirmed）月报不可被重新生成回写，
-          // 也不能被「重置」回 draft —— 否则确认过的人数与总额会被无声改动。
-          const updated = await tx.attendanceMonthly.updateMany({
-            where: { employeeId: empId, month, status: 'draft' },
-            data: metrics,
+      const result = await this.prisma.$transaction(async (tx) => {
+        const empIds = computed.map((c) => c.empId);
+        if (empIds.length === 0) return { count: 0 };
+
+        // 一次查回本月已存在的月报行，替代逐员工 updateMany + findUnique / create(P2002)
+        const existingRows =
+          (await tx.attendanceMonthly.findMany({
+            where: { month, employeeId: { in: empIds } },
+            select: { id: true, employeeId: true, status: true },
+          })) ?? [];
+        const existingByEmp = new Map<number, { id: number; employeeId: number; status: string }>(
+          existingRows.map((r: any) => [r.employeeId, r]),
+        );
+        const draftRows = existingRows.filter((r: any) => r.status === 'draft');
+        const metricsByEmp = new Map(computed.map((c) => [c.empId, c.metrics]));
+        const missing = computed.filter((c) => !existingByEmp.has(c.empId));
+
+        // 已确认（confirmed）行不回写、不重置回 draft：直接跳过（上方 missing 已排除它们）
+        await Promise.all(
+          draftRows.map((row: any) =>
+            tx.attendanceMonthly.update({
+              where: { id: row.id },
+              data: metricsByEmp.get(row.employeeId)!,
+            }),
+          ),
+        );
+
+        // 缺失行一条 createMany 批量写入；skipDuplicates 兜底并发插入的 P2002
+        if (missing.length) {
+          await tx.attendanceMonthly.createMany({
+            data: missing.map((c) => ({
+              employeeId: c.empId,
+              month,
+              ...c.metrics,
+              status: 'draft' as const,
+            })),
+            skipDuplicates: true,
           });
-
-          let monthlyId: number | null = null;
-          if (updated.count > 0) {
-            const row = await tx.attendanceMonthly.findUnique({
-              where: { employeeId_month: { employeeId: empId, month } },
-              select: { id: true },
-            });
-            monthlyId = row?.id ?? null;
-          } else {
-            try {
-              const created = await tx.attendanceMonthly.create({
-                data: { employeeId: empId, month, ...metrics, status: 'draft' },
-                select: { id: true },
-              });
-              monthlyId = created.id;
-            } catch (err) {
-              // 唯一键冲突 = 该行已存在且非 draft（即已确认）→ 按「已确认不可回写」跳过
-              if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-                continue;
-              }
-              throw err;
-            }
-          }
-          if (monthlyId === null) continue;
-          count++;
-
-          // 请假明细分桶整表重写：同一月在多次生成之间保持一致，
-          // 避免上一轮已撤销的请假类型残留成一行 0 分钟的空记录。
-          const buckets = bucketLeaveByType(leaveByEmployee.get(empId) ?? []);
-          await tx.attendanceMonthlyLeaveDetail.deleteMany({
-            where: { employeeId: empId, month },
-          });
-          if (buckets.length) {
-            await tx.attendanceMonthlyLeaveDetail.createMany({
-              data: buckets.map((b) => ({
-                employeeId: empId,
-                monthlyId: monthlyId!,
-                month,
-                vacationTypeId: b.vacationTypeId,
-                vacationTypeCode: b.vacationTypeCode,
-                vacationTypeName: b.vacationTypeName,
-                minutes: b.minutes,
-                days: b.days,
-                unit: b.unit,
-                unpaidMinutes: b.unpaidMinutes,
-              })),
-            });
-          }
         }
-        return { count };
+
+        // 回查本轮可写的 draft 行（新插入 + 原 draft），统一挂请假明细
+        const writableRows = missing.length
+          ? ((await tx.attendanceMonthly.findMany({
+              where: { month, employeeId: { in: empIds }, status: 'draft' },
+              select: { id: true, employeeId: true },
+            })) ?? [])
+          : draftRows;
+        const monthlyIdByEmp = new Map<number, number>(
+          writableRows.map((r: any) => [r.employeeId, r.id]),
+        );
+
+        // 请假明细分桶整月批量重写：避免逐员工 delete/create 往返，
+        // 同时清掉上一轮已撤销的请假类型残留行
+        if (writableRows.length) {
+          await tx.attendanceMonthlyLeaveDetail.deleteMany({
+            where: {
+              month,
+              employeeId: { in: writableRows.map((r: any) => r.employeeId) },
+            },
+          });
+        }
+        const detailRows = computed.flatMap((c) => {
+          const monthlyId = monthlyIdByEmp.get(c.empId);
+          if (!monthlyId) return [];
+          return c.buckets.map((b) => ({
+            employeeId: c.empId,
+            monthlyId,
+            month,
+            vacationTypeId: b.vacationTypeId,
+            vacationTypeCode: b.vacationTypeCode,
+            vacationTypeName: b.vacationTypeName,
+            minutes: b.minutes,
+            days: b.days,
+            unit: b.unit,
+            unpaidMinutes: b.unpaidMinutes,
+          }));
+        });
+        if (detailRows.length) {
+          await tx.attendanceMonthlyLeaveDetail.createMany({ data: detailRows });
+        }
+
+        return { count: writableRows.length };
       });
 
       return result;
@@ -423,7 +630,7 @@ export class AttendanceMonthlyService {
     });
 
     const employeeIds = [...new Set(dailies.map((d) => d.employeeId))];
-    const [leaves, overtimes, makeups] = employeeIds.length
+    const [leaves, overtimes, makeups, fieldWorks, calendar] = employeeIds.length
       ? await Promise.all([
           this.prisma.leaveRecord.findMany({
             where: {
@@ -440,7 +647,14 @@ export class AttendanceMonthlyService {
               status: 'approved',
               overtimeDate: { gte: start, lt: end },
             },
-            select: { employeeId: true, overtimeDate: true, hours: true, startTime: true, endTime: true },
+            select: {
+              employeeId: true,
+              overtimeDate: true,
+              hours: true,
+              compensation: true,
+              startTime: true,
+              endTime: true,
+            },
           }),
           this.prisma.punchMakeup.findMany({
             where: {
@@ -450,8 +664,19 @@ export class AttendanceMonthlyService {
             },
             select: { employeeId: true, punchDate: true, punchType: true, makeupTime: true },
           }),
+          this.prisma.attendanceFieldWork.findMany({
+            where: {
+              employeeId: { in: employeeIds },
+              status: 'approved',
+              type: { in: ['outing', 'trip'] },
+              startTime: { lt: end },
+              endTime: { gt: start },
+            },
+            select: { employeeId: true, type: true, startTime: true, endTime: true, days: true },
+          }),
+          loadHolidayCalendar(this.prisma, start, end),
         ])
-      : [[], [], []];
+      : [[], [], [], [], new Map<string, HolidayDayType>()];
 
     // 事件按 (员工, 日期) 归集，逐日格直接取用
     const eventKey = (empId: number, date: string) => `${empId}:${date}`;
@@ -497,12 +722,50 @@ export class AttendanceMonthlyService {
       );
     }
 
+    // 已批加班申请按日类型分桶（逐日格汇总与月报表格同口径，ADR-0041）
+    const overtimeByEmployee = new Map<number, OvertimeBucketRecord[]>();
+    for (const o of overtimes) {
+      const list = overtimeByEmployee.get(o.employeeId) ?? [];
+      const dayType = resolveDayType(o.overtimeDate, calendar);
+      list.push({
+        compensation: o.compensation,
+        hours: Number(o.hours),
+        dayType: dayType === 'weekend' ? 'weekend' : dayType === 'holiday' ? 'holiday' : 'weekday',
+      });
+      overtimeByEmployee.set(o.employeeId, list);
+    }
+
     for (const makeup of makeups) {
       pushEvent(
         makeup.employeeId,
         makeup.punchDate.toISOString().slice(0, 10),
         `补卡 ${makeup.punchType === 'in' ? '上班' : '下班'}`,
       );
+    }
+
+    // 外出/出差审批：覆盖到的每个业务日格子里加入审批文本
+    // 格式对齐 Excel：`外出12-06 16:00到12-08 00:00 2天`
+    const fieldWorkEvents = new Map<string, string[]>();
+    for (const fw of fieldWorks ?? []) {
+      const label = fw.type === 'trip' ? '出差' : '外出';
+      const text = `${label}${beijingDateTimeStr(fw.startTime).slice(5, 16)}到${beijingDateTimeStr(fw.endTime).slice(5, 16)} ${Number(fw.days)}天`;
+      const startDay = beijingBusinessDate(fw.startTime);
+      const endDay = beijingBusinessDate(fw.endTime);
+      const endAtMidnight = fw.endTime.getTime() === beijingDateTime(endDay, '00:00').getTime();
+      const endExclusive = new Date(
+        endDay.getTime() + (endAtMidnight ? 0 : 86_400_000),
+      );
+      for (
+        let cursor = new Date(startDay);
+        cursor < endExclusive;
+        cursor = new Date(cursor.getTime() + 86_400_000)
+      ) {
+        if (cursor < start || cursor >= end) continue;
+        const key = eventKey(fw.employeeId, cursor.toISOString().slice(0, 10));
+        const list = fieldWorkEvents.get(key) ?? [];
+        list.push(text);
+        fieldWorkEvents.set(key, list);
+      }
     }
 
     // 日期列：整月每一天（含无记录的周末，格子留空而不是让表头错位）
@@ -545,15 +808,13 @@ export class AttendanceMonthlyService {
     // 汇总复用同一份月报引擎，避免「逐日格算出来的数」与「月报表格里的数」两套口径
     for (const [empId, row] of rowMap) {
       const empDailies = dailies.filter((d) => d.employeeId === empId);
+      const overtimeSplit = splitOvertimeByCompensation(overtimeByEmployee.get(empId) ?? []);
       row.summary = buildMonthly(
         empDailies.map((d) => ({
           workDate: d.workDate.toISOString().slice(0, 10),
           status: d.status as $Enums.AttendanceDailyStatus,
           lateMinutes: d.lateMinutes,
           earlyMinutes: d.earlyMinutes,
-          overtimeWeekdayMinutes: d.overtimeWeekdayMinutes,
-          overtimeWeekendMinutes: d.overtimeWeekendMinutes,
-          overtimeHolidayMinutes: d.overtimeHolidayMinutes,
           leaveMinutes: Math.round(Number(d.leaveDays ?? 0) * MINUTES_PER_WORK_DAY),
           unpaidLeaveMinutes: Math.round(Number(d.unpaidLeaveDays ?? 0) * MINUTES_PER_WORK_DAY),
           workMinutes: d.workMinutes,
@@ -561,18 +822,27 @@ export class AttendanceMonthlyService {
           missingIn: d.missingIn,
           missingOut: d.missingOut,
         })),
+        { overtimeHours: overtimeHoursFromSplit(overtimeSplit) },
       );
       const byDate = new Map(empDailies.map((d) => [d.workDate.toISOString().slice(0, 10), d]));
       row.days = dates.map((date) => {
         const d = byDate.get(date);
+        const key = eventKey(empId, date);
+        const fwEvents = fieldWorkEvents.get(key) ?? [];
         if (!d) {
-          return { date, status: null, text: '', events: events.get(eventKey(empId, date)) ?? [] };
+          return {
+            date,
+            status: null,
+            text: fwEvents.join(' · '),
+            events: [...(events.get(key) ?? []), ...fwEvents],
+          };
         }
         const texts: string[] = [AttendanceMonthlyService.DAILY_STATUS_TEXT[d.status] ?? d.status];
         if (d.missingIn) texts.push('上班缺卡');
         if (d.missingOut) texts.push('下班缺卡');
         if (d.lateLevel === 'serious') texts.push('严重迟到');
         if (d.lateLevel === 'absent_late') texts.push('旷工迟到');
+        texts.push(...fwEvents);
         return {
           date,
           status: d.status,
@@ -580,7 +850,7 @@ export class AttendanceMonthlyService {
           lateMinutes: d.lateMinutes,
           earlyMinutes: d.earlyMinutes,
           workMinutes: d.workMinutes,
-          events: events.get(eventKey(empId, date)) ?? [],
+          events: [...(events.get(key) ?? []), ...fwEvents],
         };
       });
     }
@@ -601,7 +871,8 @@ export class AttendanceMonthlyService {
     const scope = await this.dataScope.visibleScope(userId);
     await this.assertEmployeeVisible(scope, employeeId);
 
-    const [overtimes, leaves] = await Promise.all([
+    const compensatoryType = await this.prisma.vacationType.findUnique({ where: { code: 'compensatory' } });
+    const [overtimes, leaves, changes] = await Promise.all([
       this.prisma.overtimeRecord.findMany({
         where: { employeeId, status: 'approved', compensation: 'comp_time' },
         select: { hours: true, overtimeDate: true },
@@ -616,12 +887,60 @@ export class AttendanceMonthlyService {
         select: { days: true, startDate: true, vacationType: { select: { name: true } } },
         orderBy: { startDate: 'desc' },
       }),
+      compensatoryType
+        ? this.prisma.vacationBalanceChange.findMany({
+            where: { employeeId, balance: { vacationTypeId: compensatoryType.id } },
+            select: {
+              changeType: true,
+              amount: true,
+              source: true,
+              sourceBreakdown: true,
+              referenceType: true,
+            },
+          })
+        : Promise.resolve([]),
     ]);
 
-    const accruedHours = overtimes.reduce((sum, o) => sum + Number(o.hours), 0);
-    const usedHours = leaves.reduce((sum, l) => sum + Number(l.days) * 8, 0);
+    const legacyAccruedHours = overtimes.reduce((sum, o) => sum + Number(o.hours), 0);
+    const legacyUsedHours = leaves.reduce((sum, l) => sum + Number(l.days) * 8, 0);
+
+    // 调休来源分账（ADR-0044）：有流水时以 source/sourceBreakdown 聚合为准；
+    // 历史数据尚无来源流水时回退旧推导口径，全部归入 overtime。
+    let bySource: Array<{
+      source: string;
+      accruedDays: number;
+      usedDays: number;
+      balanceDays: number;
+    }>;
+    let accruedHours = legacyAccruedHours;
+    let usedHours = legacyUsedHours;
+    if (changes.length > 0) {
+      const aggregated = aggregateCompTimeBySource(changes);
+      bySource = aggregated.map((item) => ({
+        source: item.source,
+        accruedDays: item.accruedDays,
+        usedDays: item.usedDays,
+        balanceDays: item.balanceDays,
+      }));
+      const totalAccruedDays = aggregated.reduce((sum, item) => sum + item.accruedDays, 0);
+      const totalUsedDays = aggregated.reduce((sum, item) => sum + item.usedDays, 0);
+      accruedHours = Math.round(totalAccruedDays * 8 * 100) / 100;
+      usedHours = Math.round(totalUsedDays * 8 * 100) / 100;
+    } else {
+      bySource = COMP_TIME_SOURCES.map((source) => ({
+        source,
+        accruedDays: source === 'overtime' ? Math.round((legacyAccruedHours / 8) * 100) / 100 : 0,
+        usedDays: source === 'overtime' ? Math.round((legacyUsedHours / 8) * 100) / 100 : 0,
+        balanceDays:
+          source === 'overtime'
+            ? Math.round(((legacyAccruedHours - legacyUsedHours) / 8) * 100) / 100
+            : 0,
+      }));
+    }
+
     return {
       ...calcCompTimeBalance(accruedHours, usedHours),
+      bySource,
       overtimeRecords: overtimes.map((o) => ({
         date: o.overtimeDate.toISOString().slice(0, 10),
         hours: Number(o.hours),

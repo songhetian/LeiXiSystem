@@ -8,6 +8,8 @@ import { NotFoundException, BadRequestException } from '@nestjs/common';
 function createMockPrisma() {
   const knowledgeAttachment = {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
+    count: jest.fn(),
     create: jest.fn(),
     delete: jest.fn(),
   };
@@ -744,5 +746,248 @@ describe('KnowledgeService - 阅读统计按北京业务日', () => {
 
     const where = prisma.knowledgeArticleDailyStat.findMany.mock.calls[0][0].where;
     expect(where.date.gte.toISOString()).toBe('2026-09-25T00:00:00.000Z');
+  });
+});
+
+describe('KnowledgeService - 流式上传与附件分页（性能优化）', () => {
+  let prisma: any;
+  let filesService: any;
+  let service: KnowledgeService;
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    filesService = {
+      save: jest.fn(),
+      saveStream: jest.fn(),
+      openStream: jest.fn(),
+    };
+    service = new KnowledgeService(prisma, {} as any, filesService);
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('上传传 stream 时走 FilesService.saveStream（不整体进内存），并带大小上限', async () => {
+    prisma.knowledgeArticle.findUnique.mockResolvedValue({ id: 1 });
+    filesService.saveStream.mockResolvedValue({ url: '/uploads/knowledge/s.pdf', fileName: '手册.pdf', size: 1024 });
+    prisma.knowledgeAttachment.create.mockResolvedValue({ id: 9 });
+    const fakeStream = { readable: true } as any;
+
+    await service.uploadAttachment({
+      articleId: 1,
+      stream: fakeStream,
+      fileName: '手册.pdf',
+      mimeType: 'application/pdf',
+    });
+
+    expect(filesService.saveStream).toHaveBeenCalledWith(fakeStream, '手册.pdf', 'knowledge', expect.any(Number));
+    expect(filesService.save).not.toHaveBeenCalled();
+    expect(prisma.knowledgeAttachment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ fileUrl: '/uploads/knowledge/s.pdf', fileSize: 1024 }),
+    });
+  });
+
+  it('listAttachments 不传分页参数保持数组返回且有上限', async () => {
+    prisma.knowledgeAttachment.findMany.mockResolvedValue([]);
+
+    await service.listAttachments(1);
+
+    expect(prisma.knowledgeAttachment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { articleId: 1 }, take: 200 }),
+    );
+  });
+
+  it('listAttachments 传分页参数返回分页对象', async () => {
+    prisma.knowledgeAttachment.findMany.mockResolvedValue([{ id: 1 }]);
+    prisma.knowledgeAttachment.count.mockResolvedValue(15);
+
+    const result = await service.listAttachments(1, { page: 2, pageSize: 10 });
+
+    expect(result).toEqual({
+      list: [{ id: 1 }],
+      total: 15,
+      page: 2,
+      pageSize: 10,
+    });
+    expect(prisma.knowledgeAttachment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 10, take: 10 }),
+    );
+  });
+});
+
+describe('KnowledgeService - 附件上传错误路径与阅读计数去重', () => {
+  const MAX_SIZE = 200 * 1024 * 1024;
+
+  describe('uploadAttachment 错误 / 极限', () => {
+    let prisma: any;
+    let filesService: any;
+    let service: KnowledgeService;
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      filesService = {
+        save: jest.fn(),
+        saveStream: jest.fn(),
+        openStream: jest.fn(),
+      };
+      service = new KnowledgeService(prisma, {} as any, filesService);
+      prisma.knowledgeArticle.findUnique.mockResolvedValue({ id: 1 });
+      prisma.knowledgeAttachment.create.mockResolvedValue({ id: 1 });
+      filesService.save.mockResolvedValue({ url: '/uploads/knowledge/a.pdf', fileName: 'a.pdf' });
+      filesService.saveStream.mockResolvedValue({ url: '/uploads/knowledge/s.pdf', fileName: 'a.pdf', size: 10 });
+    });
+
+    afterEach(() => jest.clearAllMocks());
+
+    it('既无 stream 也无 buffer 时拒绝上传，不把 undefined 传给存储层', async () => {
+      await expect(
+        service.uploadAttachment({ articleId: 1, fileName: 'a.pdf' }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(filesService.save).not.toHaveBeenCalled();
+      expect(filesService.saveStream).not.toHaveBeenCalled();
+      expect(prisma.knowledgeAttachment.create).not.toHaveBeenCalled();
+    });
+
+    it('空文件（0 字节 buffer）可正常落盘并登记 fileSize=0', async () => {
+      await service.uploadAttachment({
+        articleId: 1,
+        buffer: Buffer.alloc(0),
+        fileName: 'empty.pdf',
+        fileSize: 0,
+        mimeType: 'application/pdf',
+      });
+
+      expect(filesService.save).toHaveBeenCalledWith(Buffer.alloc(0), 'empty.pdf', 'knowledge');
+      expect(prisma.knowledgeAttachment.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ fileSize: 0 }),
+      });
+    });
+
+    it('fileSize 恰好等于上限放行，超过上限（流式）在落盘前拒绝', async () => {
+      await service.uploadAttachment({
+        articleId: 1,
+        stream: { readable: true } as any,
+        fileName: 'max.pdf',
+        fileSize: MAX_SIZE,
+        mimeType: 'application/pdf',
+      });
+      expect(filesService.saveStream).toHaveBeenCalledWith(
+        expect.anything(),
+        'max.pdf',
+        'knowledge',
+        MAX_SIZE,
+      );
+
+      filesService.saveStream.mockClear();
+      prisma.knowledgeAttachment.create.mockClear();
+      await expect(
+        service.uploadAttachment({
+          articleId: 1,
+          stream: { readable: true } as any,
+          fileName: 'too-big.pdf',
+          fileSize: MAX_SIZE + 1,
+          mimeType: 'application/pdf',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(filesService.saveStream).not.toHaveBeenCalled();
+      expect(prisma.knowledgeAttachment.create).not.toHaveBeenCalled();
+    });
+
+    it('buffer 落盘失败（存储异常）时向上抛出且不登记附件', async () => {
+      filesService.save.mockRejectedValue(new Error('disk full'));
+      await expect(
+        service.uploadAttachment({
+          articleId: 1,
+          buffer: Buffer.from('x'),
+          fileName: 'a.pdf',
+        }),
+      ).rejects.toThrow('disk full');
+      expect(prisma.knowledgeAttachment.create).not.toHaveBeenCalled();
+    });
+
+    it('流式落盘失败（存储异常）时向上抛出且不登记附件', async () => {
+      filesService.saveStream.mockRejectedValue(new Error('oss timeout'));
+      await expect(
+        service.uploadAttachment({
+          articleId: 1,
+          stream: { readable: true } as any,
+          fileName: 'a.pdf',
+        }),
+      ).rejects.toThrow('oss timeout');
+      expect(prisma.knowledgeAttachment.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('阅读计数并发去重 / 降级', () => {
+    let prisma: any;
+    let redis: any;
+    let service: KnowledgeService;
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      redis = { incrWithTtl: jest.fn() };
+      service = new KnowledgeService(prisma, {} as any, undefined as any, redis);
+      prisma.knowledgeArticle.findUnique.mockResolvedValue({
+        id: 1,
+        status: 'published',
+        deletedAt: null,
+        viewCount: 0,
+      });
+      prisma.knowledgeArticle.update.mockResolvedValue({});
+      prisma.$executeRaw.mockResolvedValue(1);
+    });
+
+    afterEach(() => jest.clearAllMocks());
+
+    it('同一用户同日并发阅读两次：Redis 原子自增只计 1 次独立访客，但阅读量 +2', async () => {
+      let counter = 0;
+      redis.incrWithTtl.mockImplementation(async () => ++counter);
+
+      const [a, b] = await Promise.all([
+        service.getArticleDetail(1, { userId: 7 }),
+        service.getArticleDetail(1, { userId: 7 }),
+      ]);
+      await flush();
+
+      expect(a.viewCount).toBe(1);
+      expect(b.viewCount).toBe(1);
+      expect(redis.incrWithTtl).toHaveBeenCalledTimes(2);
+      expect(redis.incrWithTtl.mock.calls[0][0]).toBe(redis.incrWithTtl.mock.calls[1][0]);
+      expect(redis.incrWithTtl.mock.calls[0][0]).toMatch(/^knowledge:view:1:\d{4}-\d{2}-\d{2}:7$/);
+      expect(redis.incrWithTtl.mock.calls[0][1]).toBe(2 * 24 * 3600);
+      // $executeRaw 参数：[strings, articleId, date, viewInc, uniqueInc]
+      expect(prisma.$executeRaw.mock.calls.map((c: any[]) => c[4])).toEqual([1, 0]);
+      expect(prisma.knowledgeArticle.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('Redis 返回 0（不可用降级）时每次阅读都计独立访客', async () => {
+      redis.incrWithTtl.mockResolvedValue(0);
+
+      await service.getArticleDetail(1, { userId: 7 });
+      await service.getArticleDetail(1, { userId: 7 });
+      await flush();
+
+      expect(prisma.$executeRaw.mock.calls.map((c: any[]) => c[4])).toEqual([1, 1]);
+    });
+
+    it('匿名阅读不访问 Redis，直接计独立访客', async () => {
+      await service.getArticleDetail(1);
+      await flush();
+
+      expect(redis.incrWithTtl).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw.mock.calls[0][4]).toBe(1);
+    });
+
+    it('Redis 异常时不影响详情返回，且不写入阅读统计', async () => {
+      redis.incrWithTtl.mockRejectedValue(new Error('redis down'));
+
+      const result = await service.getArticleDetail(1, { userId: 7 });
+      await flush();
+
+      expect(result.viewCount).toBe(1);
+      expect(prisma.knowledgeArticle.update).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    });
   });
 });

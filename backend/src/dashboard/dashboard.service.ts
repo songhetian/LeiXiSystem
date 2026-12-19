@@ -153,19 +153,22 @@ export class DashboardService {
       },
     });
 
-    // 本月加班：当月 overtimeMinutes 总和换算为小时（保留 1 位小数）；月份同样以北京时间为准
+    // 本月加班：已批加班申请时长汇总（小时，保留 1 位小数）；月份同样以北京时间为准。
+    // 加班不再从打卡推算（ADR-0041），与月报同口径只认已批申请。
     const { year, month } = beijingNow();
     const { start: monthStart, end: monthEnd } = monthRangeUtc(
       `${year}-${String(month).padStart(2, '0')}`,
     );
-    const overtimeAgg = await this.prisma.attendanceDaily.aggregate({
+    const overtimeAgg = await this.prisma.overtimeRecord.aggregate({
       where: {
-        workDate: { gte: monthStart, lt: monthEnd },
+        status: 'approved',
+        overtimeDate: { gte: monthStart, lt: monthEnd },
         ...(appliedIds ? { employee: deptWhere } : {}),
       },
-      _sum: { overtimeMinutes: true },
+      _sum: { hours: true },
     });
-    const monthOvertimeHours = Math.round((((overtimeAgg._sum.overtimeMinutes ?? 0) / 60) * 10)) / 10;
+    const monthOvertimeHours =
+      Math.round(Number(overtimeAgg._sum.hours ?? 0) * 10) / 10;
 
     // 待审批数必须与待办列表（listTodos）同口径：建实例时写入的审批记录不带
     // approverId（该字段只在加签/转交/实际处理时写入），旧的 count(approverId=userId)
@@ -299,23 +302,24 @@ export class DashboardService {
     const today = beijingBusinessDate();
     const start = new Date(today.getTime() - (days - 1) * DAY_MS);
 
-    // 一次范围查询取回整段日报，按天在内存聚合：
-    // 旧实现按天循环 findMany，30 天就是 30 次串行查询，工作台每次加载都要付这个往返
-    const records = await this.prisma.attendanceDaily.findMany({
+    // 数据库侧按（日期, 状态）分组计数，不再把整段日报明细拉进内存聚合
+    const groups = await this.prisma.attendanceDaily.groupBy({
+      by: ['workDate', 'status'],
       where: {
         workDate: { gte: start, lte: today },
         ...(appliedIds ? { employee: this.deptWhere(appliedIds) } : {}),
       },
-      select: { workDate: true, status: true },
+      _count: { _all: true },
     });
     const byDate = new Map<string, { present: number; absent: number; late: number; leave: number }>();
-    for (const r of records) {
-      const key = r.workDate.toISOString().slice(0, 10);
+    for (const g of groups ?? []) {
+      const count = Number((g as any)._count?._all ?? 0);
+      const key = g.workDate.toISOString().slice(0, 10);
       const agg = byDate.get(key) ?? { present: 0, absent: 0, late: 0, leave: 0 };
-      if (PRESENT_STATUSES.has(r.status)) agg.present += 1;
-      if (ABSENT_STATUSES.has(r.status)) agg.absent += 1;
-      if (LATE_STATUSES.has(r.status)) agg.late += 1;
-      if (r.status === 'leave') agg.leave += 1;
+      if (PRESENT_STATUSES.has(g.status)) agg.present += count;
+      if (ABSENT_STATUSES.has(g.status)) agg.absent += count;
+      if (LATE_STATUSES.has(g.status)) agg.late += count;
+      if (g.status === 'leave') agg.leave += count;
       byDate.set(key, agg);
     }
 

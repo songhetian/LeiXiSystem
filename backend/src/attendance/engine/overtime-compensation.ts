@@ -7,16 +7,16 @@
 //   - 转调休的加班被算进了加班费（多发钱），或者反过来（少发钱）；
 //   - 调休余额只能靠人工台账维护，没有可核对的推导口径。
 //
-// 口径：这里的时长来自**已审批的加班申请**（OvertimeRecord），
-// 与月报里按日报事实统计的 overtime*Hours 是两条线：
-//   实际加班（日报）− 已批申请（本模块）= 有加班但没申请/没批准的部分，页面可直接提示。
+// 口径（2026-12-17，ADR-0041）：这里的时长来自**已审批的加班申请**（OvertimeRecord），
+// 也是月报加班小时的唯一来源 —— 日报不再从打卡推算加班。
 
-/** 补偿方式 */
-export type OvertimeCompensation = 'comp_time' | 'overtime_pay';
+/** 补偿方式：pending = 保留待选（ADR-0043，月报生成/确认前再决定） */
+export type OvertimeCompensation = 'comp_time' | 'overtime_pay' | 'pending';
 
 export const OVERTIME_COMPENSATION_LABELS: Record<string, string> = {
   comp_time: '转调休',
   overtime_pay: '转加班费',
+  pending: '待选择',
 };
 
 /** 归入分桶的加班事实（一天一条，日类型由调用方按日历判定后传入） */
@@ -36,6 +36,11 @@ export interface OvertimeCompensationSplit {
   overtimePayHolidayHours: number;
   compTimeTotalHours: number;
   overtimePayTotalHours: number;
+  /** 保留待选（尚未决定补偿方式，不计薪也不折算调休，但计入总加班时长） */
+  pendingWeekdayHours: number;
+  pendingWeekendHours: number;
+  pendingHolidayHours: number;
+  pendingTotalHours: number;
 }
 
 export const EMPTY_OVERTIME_SPLIT: Readonly<OvertimeCompensationSplit> = {
@@ -47,6 +52,10 @@ export const EMPTY_OVERTIME_SPLIT: Readonly<OvertimeCompensationSplit> = {
   overtimePayHolidayHours: 0,
   compTimeTotalHours: 0,
   overtimePayTotalHours: 0,
+  pendingWeekdayHours: 0,
+  pendingWeekendHours: 0,
+  pendingHolidayHours: 0,
+  pendingTotalHours: 0,
 };
 
 /** 保留两位小数，避免浮点累加出现 7.199999999 */
@@ -60,12 +69,14 @@ function round2(value: number): number {
  * 「未配置的假期类型按无薪」同一种保守取向。
  */
 export function normalizeCompensation(value: string | null | undefined): OvertimeCompensation {
-  return value === 'overtime_pay' ? 'overtime_pay' : 'comp_time';
+  if (value === 'overtime_pay') return 'overtime_pay';
+  if (value === 'pending') return 'pending';
+  return 'comp_time';
 }
 
 /**
  * 按「补偿方式 × 日类型」交叉累加。
- * 恒等式：compTimeTotalHours + overtimePayTotalHours = 入参 hours 之和（无重复计入）。
+ * 恒等式：compTimeTotalHours + overtimePayTotalHours + pendingTotalHours = 入参 hours 之和。
  */
 export function splitOvertimeByCompensation(
   records: readonly OvertimeBucketRecord[],
@@ -83,6 +94,11 @@ export function splitOvertimeByCompensation(
       weekend: 'overtimePayWeekendHours',
       holiday: 'overtimePayHolidayHours',
     },
+    pending: {
+      weekday: 'pendingWeekdayHours',
+      weekend: 'pendingWeekendHours',
+      holiday: 'pendingHolidayHours',
+    },
   };
 
   for (const record of records) {
@@ -94,8 +110,10 @@ export function splitOvertimeByCompensation(
     acc[field] = round2(acc[field] + hours);
     if (comp === 'comp_time') {
       acc.compTimeTotalHours = round2(acc.compTimeTotalHours + hours);
-    } else {
+    } else if (comp === 'overtime_pay') {
       acc.overtimePayTotalHours = round2(acc.overtimePayTotalHours + hours);
+    } else {
+      acc.pendingTotalHours = round2(acc.pendingTotalHours + hours);
     }
   }
   return acc;
@@ -123,8 +141,13 @@ export function calcCompTimeBalance(
   accruedHours: number,
   usedHours: number,
 ): CompTimeBalance {
-  const accrued = round2(Number(accruedHours) || 0);
-  const used = round2(Number(usedHours) || 0);
+  // 非有限值（NaN / ±Infinity）按 0 处理，避免余额出现 NaN / Infinity
+  const finiteOrZero = (value: number): number => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const accrued = round2(finiteOrZero(accruedHours));
+  const used = round2(finiteOrZero(usedHours));
   return {
     accruedHours: accrued,
     usedHours: used,

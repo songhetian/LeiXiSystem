@@ -98,7 +98,7 @@ export default function LocationsPage() {
         Message.success(record.enabled ? '已停用该定位' : '已启用该定位');
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       notifyError(e, '操作失败');
@@ -117,7 +117,7 @@ export default function LocationsPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           notifyError(e, '删除失败');
@@ -163,7 +163,7 @@ export default function LocationsPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       notifyError(e, '操作失败');
@@ -172,8 +172,8 @@ export default function LocationsPage() {
     }
   };
 
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `打卡定位_${todayStr()}.xlsx`,
       '打卡定位',
       [
@@ -186,7 +186,7 @@ export default function LocationsPage() {
         { title: '状态', value: (l: AttendanceLocation) => (l.enabled ? '启用' : '停用') },
       ],
       data,
-    )) {
+    ))) {
       Message.info('当前没有可导出的打卡定位数据');
     }
   };

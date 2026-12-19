@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Table, Card, Tag, Space, Button, Typography } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -102,7 +103,7 @@ export default function SocialInsurancePage() {
         description: values.description,
       });
       if (res.code !== 0) {
-        Message.error(res.message || '创建方案失败');
+        notifyError(res, '创建方案失败');
         return;
       }
       Message.success('参保方案已创建（标准五险一金比例）');
@@ -125,7 +126,7 @@ export default function SocialInsurancePage() {
         remark: values.remark,
       });
       if (res.code !== 0) {
-        Message.error(res.message || '参保登记失败');
+        notifyError(res, '参保登记失败');
         return;
       }
       const personal = res.data?.amounts?.personalTotal;

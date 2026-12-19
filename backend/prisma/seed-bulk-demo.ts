@@ -413,6 +413,8 @@ async function main() {
     const leaveDayIndex = i % 7 === 0 ? 5 : i % 7 === 3 ? 6 : i % 11 === 2 ? 7 : -1;
 
     const dailyInputs: any[] = [];
+    /** 已批加班申请按日类型汇总（ADR-0041：月报加班以申请为准） */
+    const overtimeHoursByDayType = { weekday: 0, weekend: 0, holiday: 0 };
 
     for (const [dayIndex, day] of weekdays.entries()) {
       // 排班：整月工作日排班（含「整月旷工」画像的人，排了班但一场空 → 记旷工）
@@ -535,8 +537,11 @@ async function main() {
         shiftEndMinute,
       });
 
-      // 加班时长只在有已批加班申请时计薪（与线上 capOvertimeByApproval 口径一致）
-      const overtimeApproved = persona === 'overtime' && result.overtimeMinutes > 0;
+      // 加班时长以已批加班申请为准（ADR-0041）：演示数据仍按画像生成申请单，
+      // 日报上的加班字段统一写 0。
+      const actualOvertimeMinutes =
+        plan.outMinute !== null && plan.outMinute > shiftEndMin ? plan.outMinute - shiftEndMin : 0;
+      const overtimeApproved = persona === 'overtime' && actualOvertimeMinutes > 0;
       if (overtimeApproved) {
         const exists = await prisma.overtimeRecord.findFirst({
           where: { employeeId: emp.id, overtimeDate: day },
@@ -548,7 +553,7 @@ async function main() {
               overtimeDate: day,
               startTime: beijingDateTime(day, shift.endTime),
               endTime: beijingDateTime(day, shift.endTime, shift.isNextDay ? 1 : 0),
-              hours: Math.round((result.overtimeMinutes / 60) * 100) / 100,
+              hours: Math.round((actualOvertimeMinutes / 60) * 100) / 100,
               // 交替两种补偿方式，让月报两个分桶都有数据
               compensation: i % 2 === 0 ? 'comp_time' : 'overtime_pay',
               reason: '批量演示：项目上线值守',
@@ -557,9 +562,11 @@ async function main() {
             },
           });
         }
+        overtimeHoursByDayType.weekday = Math.round(
+          (overtimeHoursByDayType.weekday + actualOvertimeMinutes / 60) * 100,
+        ) / 100;
         overtimeCount++;
       }
-      const capped = overtimeApproved ? result.overtimeMinutes : 0;
 
       dailyInputs.push({
         employeeId: emp.id,
@@ -574,8 +581,8 @@ async function main() {
         lateMinutes: result.lateMinutes,
         earlyMinutes: result.earlyMinutes,
         absentMinutes: 0,
-        overtimeMinutes: capped,
-        overtimeWeekdayMinutes: capped,
+        overtimeMinutes: 0,
+        overtimeWeekdayMinutes: 0,
         overtimeWeekendMinutes: 0,
         overtimeHolidayMinutes: 0,
         leaveDays: 0,
@@ -613,7 +620,7 @@ async function main() {
           punchCount++;
         }
         const rest = buildRestDayDaily(times.map((t) => ({ time: t })));
-        const hours = Math.round((rest.overtimeMinutes / 60) * 100) / 100;
+        const hours = 5.5; // 10:00 ~ 15:30
         const exists = await prisma.overtimeRecord.findFirst({
           where: { employeeId: emp.id, overtimeDate: sat },
         });
@@ -632,6 +639,9 @@ async function main() {
             },
           });
         }
+        overtimeHoursByDayType.weekend = Math.round(
+          (overtimeHoursByDayType.weekend + hours) * 100,
+        ) / 100;
         overtimeCount++;
         dailyInputs.push({
           employeeId: emp.id,
@@ -644,9 +654,9 @@ async function main() {
           lateMinutes: 0,
           earlyMinutes: 0,
           absentMinutes: 0,
-          overtimeMinutes: rest.overtimeMinutes,
+          overtimeMinutes: 0,
           overtimeWeekdayMinutes: 0,
-          overtimeWeekendMinutes: rest.overtimeMinutes,
+          overtimeWeekendMinutes: 0,
           overtimeHolidayMinutes: 0,
           leaveDays: 0,
           unpaidLeaveDays: 0,
@@ -678,9 +688,6 @@ async function main() {
         status: row.status,
         lateMinutes: row.lateMinutes,
         earlyMinutes: row.earlyMinutes,
-        overtimeWeekdayMinutes: row.overtimeWeekdayMinutes,
-        overtimeWeekendMinutes: row.overtimeWeekendMinutes,
-        overtimeHolidayMinutes: row.overtimeHolidayMinutes,
         leaveMinutes: Math.round(Number(row.leaveDays ?? 0) * 480),
         unpaidLeaveMinutes: Math.round(Number(row.unpaidLeaveDays ?? 0) * 480),
         workMinutes: row.workMinutes,
@@ -688,7 +695,7 @@ async function main() {
         missingIn: row.missingIn,
         missingOut: row.missingOut,
       })),
-      { lateToAbsentCount },
+      { lateToAbsentCount, overtimeHours: overtimeHoursByDayType },
     );
 
     await prisma.attendanceMonthly.upsert({

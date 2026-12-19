@@ -19,6 +19,7 @@ const punchLocationSchema = z.object({
   longitude: z.number().min(-180).max(180).nullish(),
   accuracy: z.number().min(0).max(100_000).nullish(),
   locationNote: z.string().trim().max(200).nullish(),
+  address: z.string().trim().max(255).nullish(),
 });
 
 // API 打卡控制器（Q9/Q14）：上班/下班打卡 + 今日状态查询
@@ -85,6 +86,7 @@ export class PunchController {
         longitude: parsed.data.longitude ?? null,
         accuracy: parsed.data.accuracy ?? null,
         note: parsed.data.locationNote ?? null,
+        address: parsed.data.address ?? null,
       },
       clientIp: this.resolveClientIp(req),
       userAgent: typeof userAgent === 'string' ? userAgent : null,

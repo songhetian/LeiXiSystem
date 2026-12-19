@@ -1,4 +1,4 @@
-import { Injectable, Inject, UnprocessableEntityException, NotFoundException, ForbiddenException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, Inject, UnprocessableEntityException, NotFoundException, ForbiddenException, BadRequestException, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService, scopeIsEmpty } from '../common/data-scope.service';
 import { Prisma, $Enums } from '@prisma/client';
@@ -16,7 +16,15 @@ import {
 } from '../common/date.util';
 import { getMonthlyDays, isMonthlyDays } from './vacation-monthly';
 import { getOvertimeToLeaveHours } from './overtime-conversion';
-import { DistributedLockService } from '../common/distributed-lock.service';
+import { resolveOvertimeRule } from './overtime-rules';
+import {
+  MANUAL_GRANT_SOURCES,
+  aggregateCompTimeBySource,
+  normalizeCompTimeSource,
+  planCompTimeDeduction,
+  type CompTimeSource,
+} from './engine/comp-time-ledger';
+import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import * as ExcelJS from 'exceljs';
 
@@ -37,6 +45,16 @@ export interface SeniorityRuleItem {
 
 @Injectable()
 export class VacationService {
+  /** 锁冲突统一转为 409 业务冲突，避免并发请求落到 500 */
+  private runLocked<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
+    return this.lockService.withLock(key, ttlMs, fn).catch((err) => {
+      if (err instanceof LockAcquisitionError) {
+        throw new HttpException({ code: err.code, message: err.message }, HttpStatus.CONFLICT);
+      }
+      throw err;
+    });
+  }
+
   private readonly logger = new Logger(VacationService.name);
 
   constructor(
@@ -176,6 +194,28 @@ export class VacationService {
     if (!leaveType) {
       throw new UnprocessableEntityException({ code: ERROR_CODES.VACATION_TYPE_NOT_FOUND, message: '假期类型不存在' });
     }
+
+    // 离职后锁定（ADR-0044）：离职日期之后不得新建调休申请；已结算（未作废）的员工禁止再申请
+    if (leaveType.countsAsCompTime) {
+      const settlement = await this.prisma.resignSettlement.findFirst({
+        where: { employeeId: data.employeeId, voidedAt: null },
+      });
+      if (settlement) {
+        throw new UnprocessableEntityException({
+          code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+          message: '员工已完成离职结算，不可再申请调休',
+        });
+      }
+      if (emp && emp.status === 'resigned') {
+        const resignDate = emp.resignDate ? new Date(emp.resignDate) : null;
+        if (!resignDate || new Date(data.startDate).getTime() > resignDate.getTime()) {
+          throw new UnprocessableEntityException({
+            code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+            message: '离职日期之后不可申请调休',
+          });
+        }
+      }
+    }
     const isMonthly = isMonthlyDays(leaveType.monthlyDays);
     let month = isMonthly ? (data.month ?? 0) : 0;
     if (isMonthly) {
@@ -222,6 +262,12 @@ export class VacationService {
   }
 
   async submitLeave(id: number, userId: number, ccEmployeeIds?: number[]) {
+    return this.runLocked(`leave:submit:${id}`, BALANCE_LOCK_TTL_MS, () =>
+      this.submitLeaveLocked(id, userId, ccEmployeeIds),
+    );
+  }
+
+  private async submitLeaveLocked(id: number, userId: number, ccEmployeeIds?: number[]) {
     const leave = await this.prisma.leaveRecord.findUnique({ where: { id } });
     if (!leave) {
       throw new NotFoundException({ code: ERROR_CODES.LEAVE_NOT_FOUND, message: '请假记录不存在' });
@@ -284,6 +330,21 @@ export class VacationService {
   }
 
   async approveLeave(id: number, userId: number, comment?: string) {
+    const snapshot = await this.prisma.leaveRecord.findUnique({ where: { id } });
+    if (!snapshot) {
+      throw new NotFoundException({ code: ERROR_CODES.LEAVE_NOT_FOUND, message: '请假记录不存在' });
+    }
+    // 同一员工的请假审批串行化：额度复核 + 审批引擎通过 + 扣减必须在同一临界区，
+    // 否则两笔并发审批会同时通过复核并各自调用审批引擎，导致「审批实例已通过、
+    // 本地扣减失败仍停在 approving」的数据分裂。
+    return this.runLocked(
+      `vacation:approve:${snapshot.employeeId}`,
+      BALANCE_LOCK_TTL_MS,
+      () => this.approveLeaveLocked(id, userId, comment),
+    );
+  }
+
+  private async approveLeaveLocked(id: number, userId: number, comment?: string) {
     const leave = await this.prisma.leaveRecord.findUnique({ where: { id } });
     if (!leave) {
       throw new NotFoundException({ code: ERROR_CODES.LEAVE_NOT_FOUND, message: '请假记录不存在' });
@@ -293,6 +354,17 @@ export class VacationService {
     }
     if (leave.status !== 'approving') {
       throw new BadRequestException({ code: ERROR_CODES.LEAVE_STATUS_INVALID, message: '当前状态不可审批' });
+    }
+
+    // 离职结算后不可再审批请假（避免绕过结算继续占用/扣减已清零额度）
+    const activeSettlement = await this.prisma.resignSettlement.findFirst({
+      where: { employeeId: leave.employeeId, voidedAt: null },
+    });
+    if (activeSettlement) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.LEAVE_STATUS_INVALID,
+        message: '员工已完成离职结算，不可再审批请假',
+      });
     }
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -419,53 +491,85 @@ export class VacationService {
     const year = leave.startDate.getUTCFullYear();
     const month = leave.month ?? 0;
 
-    return this.prisma.$transaction(async (tx) => {
-      const claimed = await tx.leaveRecord.updateMany({
-        where: { id: leaveId, status: 'approving' },
-        data: {
-          status: 'approved',
-          approvedAt: new Date(),
-          ...(meta?.approverId !== undefined ? { approverId: meta.approverId } : {}),
-          ...(meta?.comment !== undefined ? { approvalNote: meta.comment } : {}),
-        },
-      });
-      if (claimed.count === 0) return null;
+    // 按员工维度串行化额度扣减（与审批监听器、调休发放共用同一锁），防止并发读改写超额
+    return this.runLocked(
+      `vacation:balance:${leave.employeeId}`,
+      BALANCE_LOCK_TTL_MS,
+      () =>
+        this.prisma.$transaction(async (tx) => {
+          const claimed = await tx.leaveRecord.updateMany({
+            where: { id: leaveId, status: 'approving' },
+            data: {
+              status: 'approved',
+              approvedAt: new Date(),
+              ...(meta?.approverId !== undefined ? { approverId: meta.approverId } : {}),
+              ...(meta?.comment !== undefined ? { approvalNote: meta.comment } : {}),
+            },
+          });
+          if (claimed.count === 0) return null;
 
-      const balance = await tx.vacationBalance.findUnique({
-        where: {
-          employeeId_vacationTypeId_year_month: {
-            employeeId: leave.employeeId,
-            vacationTypeId: leave.vacationTypeId,
-            year,
-            month,
-          },
-        },
-      });
-      // 额度缺失（未初始化）时不阻断审批通过，仅无法扣减
-      if (balance) {
-        const newUsed = new Prisma.Decimal(balance.usedDays).plus(leave.days);
-        await tx.vacationBalance.update({
-          where: { id: balance.id },
-          data: { usedDays: newUsed },
-        });
+          const balance = await tx.vacationBalance.findUnique({
+            where: {
+              employeeId_vacationTypeId_year_month: {
+                employeeId: leave.employeeId,
+                vacationTypeId: leave.vacationTypeId,
+                year,
+                month,
+              },
+            },
+          });
+          // 额度缺失（未初始化）时不阻断审批通过，仅无法扣减
+          if (balance) {
+            const newUsed = new Prisma.Decimal(balance.usedDays).plus(leave.days);
+            // 锁内复核余额：防止并发审批两笔请假各自通过预检后叠加扣成负数
+            if (newUsed.greaterThan(balance.totalDays)) {
+              throw new UnprocessableEntityException({
+                code: ERROR_CODES.VACATION_BALANCE_INSUFFICIENT,
+                message: '休假额度不足',
+              });
+            }
 
-        await tx.vacationBalanceChange.create({
-          data: {
-            employeeId: leave.employeeId,
-            balanceId: balance.id,
-            changeType: 'deduction',
-            amount: leave.days,
-            balanceBefore: new Prisma.Decimal(balance.totalDays).minus(balance.usedDays),
-            balanceAfter: new Prisma.Decimal(balance.totalDays).minus(newUsed),
-            reason: `请假审批通过 ${leave.startDate.toISOString().split('T')[0]} ~ ${leave.endDate.toISOString().split('T')[0]}`,
-            referenceType: 'leave_record',
-            referenceId: leave.id,
-          },
-        });
-      }
+            // 调休来源分账（ADR-0044）：按 overtime → conversion → reward → manual → other
+            // 拆分本次扣减，写入 sourceBreakdown，驳回/撤回时按明细退回
+            let sourceBreakdown: Record<string, number> | null = null;
+            const leaveType = await tx.vacationType.findUnique({ where: { id: leave.vacationTypeId } });
+            if (leaveType?.countsAsCompTime) {
+              const changes = await tx.vacationBalanceChange.findMany({
+                where: { employeeId: leave.employeeId, balance: { vacationTypeId: leave.vacationTypeId } },
+              });
+              const plan = planCompTimeDeduction(
+                aggregateCompTimeBySource(changes),
+                Number(leave.days),
+              );
+              if (Object.keys(plan.breakdown).length > 0) {
+                sourceBreakdown = plan.breakdown as Record<string, number>;
+              }
+            }
 
-      return tx.leaveRecord.findUnique({ where: { id: leaveId } });
-    });
+            await tx.vacationBalance.update({
+              where: { id: balance.id },
+              data: { usedDays: newUsed },
+            });
+
+            await tx.vacationBalanceChange.create({
+              data: {
+                employeeId: leave.employeeId,
+                balanceId: balance.id,
+                changeType: 'deduction',
+                amount: leave.days,
+                balanceBefore: new Prisma.Decimal(balance.totalDays).minus(balance.usedDays),
+                balanceAfter: new Prisma.Decimal(balance.totalDays).minus(newUsed),
+                reason: `请假审批通过 ${leave.startDate.toISOString().split('T')[0]} ~ ${leave.endDate.toISOString().split('T')[0]}`,
+                ...(sourceBreakdown ? { sourceBreakdown } : {}),
+                referenceType: 'leave_record',
+                referenceId: leave.id,
+              },
+            });
+          }
+
+          return tx.leaveRecord.findUnique({ where: { id: leaveId } });
+        }),
+    );
   }
 
   async listLeaveRecords(params: {
@@ -495,8 +599,10 @@ export class VacationService {
     if (status) where.status = status as $Enums.LeaveStatus;
     // 区间重叠过滤：请假区间 [startDate, endDate] 与查询区间相交
     // startDate/endDate 为 @db.Date，需补全为完整 ISO-8601 时间戳，否则 Prisma 无法解析纯日期字符串
-    if (startDate) where.endDate = { gte: new Date(`${startDate} 00:00:00`) };
-    if (endDate) where.startDate = { lte: new Date(`${endDate} 23:59:59`) };
+    // 业务日列为 @db.Date（UTC 午夜）：按 UTC 解析日期串，避免宿主机本地时区把边界偏移 8 小时
+    const toUtcDate = (value: string) => new Date(`${value.slice(0, 10)}T00:00:00.000Z`);
+    if (startDate) where.endDate = { gte: toUtcDate(startDate) };
+    if (endDate) where.startDate = { lte: toUtcDate(endDate) };
 
     const [list, total] = await Promise.all([
       this.prisma.leaveRecord.findMany({
@@ -636,6 +742,7 @@ export class VacationService {
     endTime: string;
     hours: number;
     reason?: string;
+    compensation?: 'comp_time' | 'overtime_pay' | 'pending';
   }, userId: number) {
     // IDOR fix: verify the employee is in the caller's data scope
     const scope = await this.dataScope.visibleScope(userId);
@@ -682,10 +789,49 @@ export class VacationService {
       }
     }
 
+    // 离职后锁定（ADR-0044）：已结算（未作废）禁止新申请；离职日期之后不可申请加班
+    const settlement = await this.prisma.resignSettlement.findFirst({
+      where: { employeeId: data.employeeId, voidedAt: null },
+    });
+    if (settlement) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+        message: '员工已完成离职结算，不可再申请加班',
+      });
+    }
+    if (emp && emp.status === 'resigned') {
+      const resignDate = emp.resignDate ? new Date(emp.resignDate) : null;
+      if (!resignDate || new Date(data.overtimeDate).getTime() > resignDate.getTime()) {
+        throw new UnprocessableEntityException({
+          code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+          message: '离职日期之后不可申请加班',
+        });
+      }
+    }
+
     // 时长由起止时间推算（支持跨天），以服务端计算为准，忽略客户端提交的 hours
     const computedHours = Math.round(((end.getTime() - start.getTime()) / 3600000) * 10) / 10;
     if (computedHours <= 0) {
       throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '加班小时数必须大于0' });
+    }
+
+    // 补偿方式（ADR-0043/0044）：显式传入优先；未传/非法值按员工有效规则兜底
+    // （员工 → 部门 → 全局，字段级继承），keep = 保留待选（月报生成前再决定）。
+    let compensation: 'comp_time' | 'overtime_pay' | 'pending';
+    if (
+      data.compensation === 'comp_time' ||
+      data.compensation === 'overtime_pay' ||
+      data.compensation === 'pending'
+    ) {
+      compensation = data.compensation;
+    } else {
+      const rule = await resolveOvertimeRule(this.prisma, data.employeeId);
+      compensation =
+        rule.compensationMode === 'auto_overtime_pay'
+          ? 'overtime_pay'
+          : rule.compensationMode === 'auto_comp_time'
+            ? 'comp_time'
+            : 'pending';
     }
 
     return this.prisma.overtimeRecord.create({
@@ -695,6 +841,7 @@ export class VacationService {
         startTime: start,
         endTime: end,
         hours: new Prisma.Decimal(computedHours),
+        compensation,
         reason: data.reason,
         status: 'pending',
       },
@@ -702,6 +849,12 @@ export class VacationService {
   }
 
   async submitOvertime(id: number, userId: number, ccEmployeeIds?: number[]) {
+    return this.runLocked(`overtime:submit:${id}`, BALANCE_LOCK_TTL_MS, () =>
+      this.submitOvertimeLocked(id, userId, ccEmployeeIds),
+    );
+  }
+
+  private async submitOvertimeLocked(id: number, userId: number, ccEmployeeIds?: number[]) {
     const ot = await this.prisma.overtimeRecord.findUnique({ where: { id } });
     if (!ot) {
       throw new NotFoundException({ code: ERROR_CODES.OVERTIME_NOT_FOUND, message: '加班记录不存在' });
@@ -754,6 +907,17 @@ export class VacationService {
     }
     if (ot.status !== 'approving') {
       throw new BadRequestException({ code: ERROR_CODES.OVERTIME_STATUS_INVALID, message: '当前状态不可审批' });
+    }
+
+    // 离职结算后不可再审批加班（防止审批通过后绕过结算折算调休/加班费）
+    const activeSettlement = await this.prisma.resignSettlement.findFirst({
+      where: { employeeId: ot.employeeId, voidedAt: null },
+    });
+    if (activeSettlement) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+        message: '员工已完成离职结算，不可再审批加班',
+      });
     }
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -909,6 +1073,13 @@ export class VacationService {
       if (overtime.status !== 'approved') {
         throw new UnprocessableEntityException({ code: ERROR_CODES.OVERTIME_NOT_APPROVED, message: '加班未审批通过' });
       }
+      // 补偿方式互斥（ADR-0042）：选了转加班费的加班不能再兑换调休，否则双重补偿
+      if (overtime.compensation === 'overtime_pay') {
+        throw new UnprocessableEntityException({
+          code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+          message: '该加班已选择转加班费，不可再兑换调休',
+        });
+      }
       if (overtime.isCompensated) {
         throw new UnprocessableEntityException({ code: ERROR_CODES.OVERTIME_ALREADY_COMPENSATED, message: '加班已兑换调休' });
       }
@@ -921,7 +1092,8 @@ export class VacationService {
       // 是两条独立路径，共用同一条记录）。
       const claimed = await tx.overtimeRecord.updateMany({
         where: { id: overtimeId, isCompensated: false },
-        data: { isCompensated: true, compensatedAt: new Date() },
+        // 保留待选单经此兑换即确定补偿方式为转调休
+        data: { isCompensated: true, compensatedAt: new Date(), compensation: 'comp_time' },
       });
       if (claimed.count === 0) {
         throw new UnprocessableEntityException({
@@ -977,6 +1149,7 @@ export class VacationService {
           balanceBefore: new Prisma.Decimal(balance.totalDays).minus(balance.usedDays),
           balanceAfter: newTotal.minus(balance.usedDays),
           reason: `加班转调休 ${hours}小时`,
+          source: 'overtime',
           referenceType: 'overtime_record',
           referenceId: overtimeId,
           createdBy: userId,
@@ -985,6 +1158,89 @@ export class VacationService {
 
       return { days: days.toString() };
     });
+  }
+
+  /**
+   * 为「保留待选」的已批加班确定补偿方式（ADR-0043）。
+   * 必须在对应月份月报确认前完成；转调休走兑换逻辑，转加班费只更新标记（随月报计入加班费）。
+   */
+  async chooseOvertimeCompensation(params: {
+    overtimeId: number;
+    compensation: 'comp_time' | 'overtime_pay';
+    userId: number;
+  }) {
+    const { overtimeId, compensation, userId } = params;
+    const overtime = await this.prisma.overtimeRecord.findUnique({ where: { id: overtimeId } });
+    if (!overtime) {
+      throw new UnprocessableEntityException({ code: ERROR_CODES.OVERTIME_NOT_FOUND, message: '加班记录不存在' });
+    }
+    if (overtime.status !== 'approved') {
+      throw new UnprocessableEntityException({ code: ERROR_CODES.OVERTIME_NOT_APPROVED, message: '加班未审批通过' });
+    }
+
+    // Scope 校验：本人或数据范围内的人事/管理员
+    const scope = await this.dataScope.visibleScope(userId);
+    if (scope.selfEmployeeId && scope.selfEmployeeId !== overtime.employeeId) {
+      throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工选择加班补偿方式' });
+    }
+    if (!scope.all && scope.ids.length > 0) {
+      const emp = await this.prisma.employee.findUnique({ where: { id: overtime.employeeId } });
+      if (!emp || !scope.ids.includes(emp.departmentId)) {
+        throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工选择加班补偿方式' });
+      }
+    }
+    if (scopeIsEmpty(scope)) {
+      throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工选择加班补偿方式' });
+    }
+
+    if (overtime.compensation !== 'pending') {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+        message: '该加班已确定补偿方式，不可重复选择',
+      });
+    }
+
+    // 月报确认后不再允许改补偿方式（避免跨期改账）
+    const month = overtime.overtimeDate.toISOString().slice(0, 7);
+    const monthly = await this.prisma.attendanceMonthly.findFirst({
+      where: { employeeId: overtime.employeeId, month },
+    });
+    if (monthly?.status === 'confirmed') {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+        message: '该月月报已确认，无法再选择补偿方式',
+      });
+    }
+
+    if (compensation === 'overtime_pay') {
+      const updated = await this.prisma.overtimeRecord.updateMany({
+        where: { id: overtimeId, compensation: 'pending', status: 'approved' },
+        data: { compensation: 'overtime_pay' },
+      });
+      if (updated.count === 0) {
+        throw new UnprocessableEntityException({
+          code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+          message: '补偿方式已变更，请刷新后重试',
+        });
+      }
+      return { compensation: 'overtime_pay' };
+    }
+
+    const compensatoryType = await this.prisma.vacationType.findUnique({ where: { code: 'compensatory' } });
+    if (!compensatoryType) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '未配置调休假期类型，无法转调休',
+      });
+    }
+    await this.convertOvertimeToCompensatory({
+      overtimeId,
+      vacationTypeId: compensatoryType.id,
+      hours: Number(overtime.hours),
+      employeeId: overtime.employeeId,
+      userId,
+    });
+    return { compensation: 'comp_time' };
   }
 
   async convertOvertimeToCompensatoryMine(params: {
@@ -1004,6 +1260,162 @@ export class VacationService {
       hours: params.hours,
       userId: params.userId,
     });
+  }
+
+  /**
+   * 手工发放/调整调休额度（ADR-0044）。
+   * 写入 vacationBalance.totalDays 与 adjustment 流水（带 source）；扣减不得低于该来源可用余额。
+   */
+  async grantCompTime(params: {
+    employeeId: number;
+    days: number;
+    source: CompTimeSource;
+    reason: string;
+    effectiveDate?: string;
+    userId: number;
+  }) {
+    const { employeeId, days, source, reason, userId } = params;
+
+    const scope = await this.dataScope.visibleScope(userId);
+    if (scope.selfEmployeeId && scope.selfEmployeeId !== employeeId) {
+      throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工发放调休' });
+    }
+    if (!scope.all && scope.ids.length > 0) {
+      const emp = await this.prisma.employee.findUnique({ where: { id: employeeId } });
+      if (!emp || !scope.ids.includes(emp.departmentId)) {
+        throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工发放调休' });
+      }
+    }
+    if (scopeIsEmpty(scope)) {
+      throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工发放调休' });
+    }
+
+    // 离职/已结算员工禁止发放或调整调休（ADR-0044 优化）
+    const targetEmp = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { id: true, status: true },
+    });
+    if (!targetEmp) {
+      throw new NotFoundException({ code: ERROR_CODES.EMPLOYEE_NOT_FOUND, message: '员工不存在' });
+    }
+    if (targetEmp.status === 'resigned') {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+        message: '离职员工不可发放或调整调休',
+      });
+    }
+    const activeSettlement = await this.prisma.resignSettlement.findFirst({
+      where: { employeeId, voidedAt: null },
+    });
+    if (activeSettlement) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+        message: '员工已完成离职结算，不可再发放或调整调休',
+      });
+    }
+
+    const normalizedSource = normalizeCompTimeSource(source);
+    if (!normalizedSource || !MANUAL_GRANT_SOURCES.includes(normalizedSource)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '来源仅支持 manual / conversion / reward / other',
+      });
+    }
+    if (!Number.isFinite(days) || days === 0) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '调休天数不能为 0' });
+    }
+    if (!reason || !reason.trim()) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '请填写调整原因' });
+    }
+    const today = beijingNow();
+    const effectiveDate =
+      params.effectiveDate ??
+      `${today.year}-${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')}`;
+    if (!isValidDate(effectiveDate)) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '生效日期格式无效' });
+    }
+
+    const compensatoryType = await this.prisma.vacationType.findUnique({ where: { code: 'compensatory' } });
+    if (!compensatoryType) {
+      throw new UnprocessableEntityException({
+        code: ERROR_CODES.VACATION_TYPE_NOT_FOUND,
+        message: '未配置调休假期类型',
+      });
+    }
+    const year = new Date(effectiveDate).getUTCFullYear();
+    const month = isMonthlyDays(compensatoryType.monthlyDays)
+      ? new Date(effectiveDate).getUTCMonth() + 1
+      : 0;
+    const changeDecimal = new Prisma.Decimal(days);
+
+    // 按员工维度串行化：负向调整需先聚合该来源可用余额再写入，并发下不加锁会超额扣减
+    return this.runLocked(
+      `vacation:balance:${employeeId}`,
+      BALANCE_LOCK_TTL_MS,
+      () =>
+        this.prisma.$transaction(async (tx) => {
+          let balance = await tx.vacationBalance.findUnique({
+            where: {
+              employeeId_vacationTypeId_year_month: {
+                employeeId,
+                vacationTypeId: compensatoryType.id,
+                year,
+                month,
+              },
+            },
+          });
+          if (!balance) {
+            if (changeDecimal.isNegative()) {
+              throw new UnprocessableEntityException({
+                code: ERROR_CODES.VACATION_BALANCE_INSUFFICIENT,
+                message: '该来源调休余额不足',
+              });
+            }
+            balance = await tx.vacationBalance.create({
+              data: { employeeId, vacationTypeId: compensatoryType.id, year, month, totalDays: 0, usedDays: 0 },
+            });
+          }
+
+          if (changeDecimal.isNegative()) {
+            const changes = await tx.vacationBalanceChange.findMany({
+              where: { employeeId, balance: { vacationTypeId: compensatoryType.id } },
+            });
+            const bySource = aggregateCompTimeBySource(changes);
+            const available = bySource.find((b) => b.source === normalizedSource)?.balanceDays ?? 0;
+            if (available < Math.abs(days)) {
+              throw new UnprocessableEntityException({
+                code: ERROR_CODES.VACATION_BALANCE_INSUFFICIENT,
+                message: '该来源调休余额不足',
+              });
+            }
+          }
+
+          const balanceBefore = new Prisma.Decimal(balance.totalDays).minus(balance.usedDays);
+          const newTotal = new Prisma.Decimal(balance.totalDays).plus(changeDecimal);
+          const balanceAfter = newTotal.minus(balance.usedDays);
+
+          const updatedBalance = await tx.vacationBalance.update({
+            where: { id: balance.id },
+            data: { totalDays: newTotal },
+          });
+
+          const change = await tx.vacationBalanceChange.create({
+            data: {
+              employeeId,
+              balanceId: balance.id,
+              changeType: 'adjustment',
+              amount: changeDecimal,
+              balanceBefore,
+              balanceAfter,
+              reason: reason.trim(),
+              source: normalizedSource,
+              createdBy: userId,
+            },
+          });
+
+          return { balance: updatedBalance, change };
+        }),
+    );
   }
 
   /**
@@ -1086,7 +1498,7 @@ export class VacationService {
   async initializeYearBalances(year: number, employeeId?: number): Promise<void> {
     // 定时任务与手工触发（POST /vacation/balances/initialize）可能同时执行，
     // 用分布式锁串行化，避免并发写入同一额度行。
-    await this.lockService.withLock('vacation:initialize-balances', BALANCE_LOCK_TTL_MS, async () => {
+    await this.runLocked('vacation:initialize-balances', BALANCE_LOCK_TTL_MS, async () => {
       const vacationTypes = await this.prisma.vacationType.findMany({
         where: { enabled: true },
       });
@@ -1148,7 +1560,7 @@ export class VacationService {
   }
 
   async carryOverBalances(fromYear: number, toYear: number): Promise<void> {
-    await this.lockService.withLock('vacation:carry-over', BALANCE_LOCK_TTL_MS, async () => {
+    await this.runLocked('vacation:carry-over', BALANCE_LOCK_TTL_MS, async () => {
       await this.initializeYearBalances(toYear);
 
       const vacationTypes = await this.prisma.vacationType.findMany({
@@ -1290,8 +1702,14 @@ export class VacationService {
 
     const changeDecimal = new Prisma.Decimal(changeDays);
 
-    return this.prisma.$transaction(async (tx) => {
-      const balance = await tx.vacationBalance.findUnique({
+    // 额度调整是「读余额-算新值-写回」，并发调整会互相覆盖丢更新；
+    // 与扣减/发放共用同一把员工额度锁。
+    return this.runLocked(
+      `vacation:balance:${employeeId}`,
+      BALANCE_LOCK_TTL_MS,
+      () =>
+        this.prisma.$transaction(async (tx) => {
+          const balance = await tx.vacationBalance.findUnique({
         where: {
           employeeId_vacationTypeId_year_month: {
             employeeId,
@@ -1330,8 +1748,9 @@ export class VacationService {
         },
       });
 
-      return { balance: updatedBalance, change };
-    });
+          return { balance: updatedBalance, change };
+        }),
+    );
   }
 
   async listBalanceChanges(params: {

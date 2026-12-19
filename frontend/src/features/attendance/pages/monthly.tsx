@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useMemo, useCallback } from 'react';
 import { Message, Modal, Drawer, Table, Tag, Empty, Spin } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -8,6 +9,7 @@ import StatusTag from '@/components/StatusTag';
 import { ConfirmButton } from '@/components/ConfirmButton';
 import { PermissionGate } from '@/components/PermissionGate';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { useDepartments } from '@/hooks/use-departments';
 import {
   attendanceApi,
@@ -22,6 +24,8 @@ import { usePermission } from '@/hooks/use-permission';
 import { exportToExcel } from '@/lib/excel';
 import { fetchAllPages } from '@/lib/fetch-all';
 import { todayStr, getTzParts } from '@/lib/format';
+import { getApiErrorMessage } from '@/lib/api-error';
+import { downloadBlob } from '@/lib/download';
 
 const baseSearchFields: SearchFieldConfig[] = [
   // 月份统一用月选择器，避免手输 2026-8 / 2026/08 这类查不到的写法
@@ -49,17 +53,35 @@ function getCurrentMonth(): string {
   return `${Y}-${M}`;
 }
 
+/** 月份 YYYY-MM → 起止日期 YYYY-MM-DD（按自然月最后一天，避免 2 月/大小月写死） */
+function monthRange(month: string): { startDate: string; endDate: string } {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) return monthRange(getCurrentMonth());
+  const year = Number(match[1]);
+  const mon = Number(match[2]);
+  const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  const mm = String(mon).padStart(2, '0');
+  return {
+    startDate: `${year}-${mm}-01`,
+    endDate: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
 export default function AttendanceMonthlyPage() {
   const { can } = usePermission();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [searchParams, setSearchParams] = useState<Omit<MonthlyListParams, 'page' | 'pageSize'>>({});
+  const [exportingCompany, setExportingCompany] = useState(false);
+  const [searchParams, setSearchParams] = useUrlFilters<Omit<MonthlyListParams, 'page' | 'pageSize'>>(
+    {},
+    { numberKeys: ['departmentId'] },
+  );
   const { departments } = useDepartments();
 
   // 部门维度筛选：后端 GET /attendance/monthly 已支持 departmentId，这里补前端入口
   const searchFields = useMemo<SearchFieldConfig[]>(
     () => [
-      ...baseSearchFields,
+      // 部门前置：月报最常按部门对账，其余字段跟在后面同一行
       {
         key: 'departmentId',
         label: '部门',
@@ -67,6 +89,7 @@ export default function AttendanceMonthlyPage() {
         placeholder: '请选择部门',
         options: departments.map((d) => ({ value: d.id, label: d.name })),
       },
+      ...baseSearchFields,
     ],
     [departments],
   );
@@ -139,7 +162,7 @@ export default function AttendanceMonthlyPage() {
         Message.success(`月报生成完成，共 ${result.data?.count || 0} 条记录`);
         await revalidate();
       } else {
-        Message.error(result.message || '生成失败');
+        notifyError(result, '生成失败');
       }
     } catch {
       Message.error('生成失败');
@@ -167,7 +190,7 @@ export default function AttendanceMonthlyPage() {
         if (res.code !== 0) throw new Error(res.message || '导出失败');
         return { list: res.data?.list ?? [], total: res.data?.total ?? 0 };
       });
-      if (!exportToExcel(
+      if (!(await exportToExcel(
         `考勤月报_${todayStr()}.xlsx`,
         '考勤月报',
         [
@@ -181,6 +204,8 @@ export default function AttendanceMonthlyPage() {
           { title: '缺勤天数', dataIndex: 'absentDays' },
           { title: '请假时长(小时)', value: (r: MonthlyRecord) => ((r.leaveMinutes ?? 0) / 60).toFixed(1) },
           { title: '加班时长(小时)', dataIndex: 'overtimeHours' },
+          { title: '出差时长(小时)', value: (r: MonthlyRecord) => Number(r.tripHours ?? 0) },
+          { title: '外出时长(小时)', value: (r: MonthlyRecord) => Number(r.outingHours ?? 0) },
           {
             title: '加班明细(平/休/法定)',
             value: (r: MonthlyRecord) =>
@@ -189,11 +214,35 @@ export default function AttendanceMonthlyPage() {
           { title: '状态', value: (r: MonthlyRecord) => (r.status === 'confirmed' ? '已确认' : '待确认') },
         ],
         list,
-      )) {
+      ))) {
         Message.info('当前没有可导出的月报数据');
       }
     } catch (e) {
-      Message.error(e instanceof Error ? e.message : '导出失败');
+      notifyError(e, '导出失败');
+    }
+  };
+
+  // 导出公司考勤报表（xlsx 二进制）：按当前月份转起止日期 + 部门
+  const handleExportCompanyReport = async () => {
+    const month = (searchParams.month as string) || getCurrentMonth();
+    const { startDate, endDate } = monthRange(month);
+    const departmentId = searchParams.departmentId ? Number(searchParams.departmentId) : undefined;
+    setExportingCompany(true);
+    try {
+      const blob = await attendanceApi.exportCompanyReport({
+        startDate,
+        endDate,
+        ...(departmentId ? { departmentId } : {}),
+      });
+      downloadBlob(
+        blob,
+        `考勤报表_${startDate.replace(/-/g, '')}-${endDate.replace(/-/g, '')}.xlsx`,
+      );
+      Message.success('公司考勤报表已导出');
+    } catch (e) {
+      notifyError(e, '导出失败');
+    } finally {
+      setExportingCompany(false);
     }
   };
 
@@ -205,7 +254,7 @@ export default function AttendanceMonthlyPage() {
         Message.success('确认成功');
         await revalidate();
       } else {
-        Message.error(result.message || '确认失败');
+        notifyError(result, '确认失败');
       }
     } catch {
       Message.error('确认失败');
@@ -220,7 +269,7 @@ export default function AttendanceMonthlyPage() {
         Message.success('已撤销确认');
         await revalidate();
       } else {
-        Message.error(result.message || '撤销确认失败');
+        notifyError(result, '撤销确认失败');
       }
     } catch {
       Message.error('撤销确认失败');
@@ -322,6 +371,20 @@ export default function AttendanceMonthlyPage() {
         `${Number(r.overtimeWeekdayHours ?? 0)} / ${Number(r.overtimeWeekendHours ?? 0)} / ${Number(r.overtimeHolidayHours ?? 0)} h`,
     },
     {
+      title: '出差时长',
+      dataIndex: 'tripHours',
+      width: 110,
+      align: 'center',
+      render: (value: unknown) => `${Number(value ?? 0)}h`,
+    },
+    {
+      title: '外出时长',
+      dataIndex: 'outingHours',
+      width: 110,
+      align: 'center',
+      render: (value: unknown) => `${Number(value ?? 0)}h`,
+    },
+    {
       title: '状态',
       dataIndex: 'status',
       width: 100,
@@ -371,10 +434,7 @@ export default function AttendanceMonthlyPage() {
   const manageActions: ProTableToolbarAction[] = [
     { key: 'generate', label: '生成月报', type: 'primary', onClick: handleGenerate },
   ];
-  const toolbar: ProTableToolbarAction[] = [
-    ...(can('attendance:manage') ? manageActions : []),
-    { key: 'export', label: '导出 Excel', onClick: handleExport, disabled: !can('attendance:view') },
-  ];
+  const toolbar: ProTableToolbarAction[] = can('attendance:manage') ? manageActions : [];
 
   return (
     <PageContainer>
@@ -386,9 +446,21 @@ export default function AttendanceMonthlyPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
+        searchColumn={4}
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}
+        secondaryActions={[
+          {
+            key: 'export-company',
+            label: '导出公司考勤报表',
+            loading: exportingCompany,
+            onClick: handleExportCompanyReport,
+            disabled: !can('attendance:view'),
+          },
+          { key: 'export', label: '导出 Excel', onClick: handleExport, disabled: !can('attendance:view') },
+        ]}
         pagination={pagination}
         onPageChange={handlePageChange}
       />

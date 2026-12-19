@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import PayslipsPage from '@/features/payroll/pages/payslips';
@@ -50,8 +50,9 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, searchFields, pagination, showExport, exportFilename, toolbar }: any) => (
-    <div data-testid="pro-table" data-loading={String(loading)} data-export={showExport ? exportFilename : ''}>
+  default: ({ columns, data, rowKey, loading, error, onRetry, searchFields, pagination, showExport, exportFilename, toolbar }: any) => (
+    <div data-testid="pro-table" data-loading={String(loading)} data-export={showExport ? exportFilename : ''} data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       <div data-testid="search-area">
         {searchFields?.map((f: any) => (
           <span
@@ -367,5 +368,30 @@ describe('PayslipsPage（管理端工资条台账）', () => {
     render(<PayslipsPage />);
     await waitFor(() => expect(payslipApi.getPayslips).toHaveBeenCalled());
     expect(screen.queryAllByTestId('table-row')).toHaveLength(0);
+  });
+
+  it('列表接口 reject 时展示错误信息，点击重试可恢复', async () => {
+    (payslipApi.getPayslips as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    render(<PayslipsPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
+      expect(screen.getAllByTestId('table-row')).toHaveLength(2);
+    });
+  });
+
+  it('业务码非 0 时展示错误文案而非空数据', async () => {
+    (payslipApi.getPayslips as jest.Mock).mockResolvedValueOnce({
+      code: 500,
+      message: '工资条列表读取失败',
+      data: null,
+    });
+    render(<PayslipsPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '工资条列表读取失败');
+    });
   });
 });

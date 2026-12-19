@@ -45,6 +45,8 @@ export const REVIEW_STATUS_FLOW: Record<ReviewStatus, readonly ReviewStatus[]> =
 /** Prisma Decimal / 数字 / 字符串统一转数字，非法返回 null */
 function numeric(value: unknown): number | null {
   if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean' || Array.isArray(value)) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
   const n = typeof value === 'number' ? value : Number(value.toString());
   return Number.isFinite(n) ? n : null;
 }
@@ -109,8 +111,9 @@ export function weightedGoalScore(
     weightSum += weight;
     scoreSum += weight * clamped;
   }
-  if (weightSum <= 0) return null;
-  return round2(scoreSum / weightSum);
+  if (!Number.isFinite(weightSum) || weightSum <= 0) return null;
+  const result = round2(scoreSum / weightSum);
+  return Number.isFinite(result) ? result : null;
 }
 
 /**
@@ -129,8 +132,10 @@ export function computeFinalScore(input: {
   const manager = isValidScore(input.managerScore) ? numeric(input.managerScore) : null;
   if (self === null && manager === null) return null;
   if (self !== null && manager !== null) {
-    const selfWeight = input.selfWeight ?? SELF_REVIEW_WEIGHT;
-    const managerWeight = input.managerWeight ?? MANAGER_REVIEW_WEIGHT;
+    const selfWeight = Number.isFinite(input.selfWeight) ? (input.selfWeight as number) : SELF_REVIEW_WEIGHT;
+    const managerWeight = Number.isFinite(input.managerWeight)
+      ? (input.managerWeight as number)
+      : MANAGER_REVIEW_WEIGHT;
     return round2(self * selfWeight + manager * managerWeight);
   }
   return round2((self ?? manager) as number);
@@ -173,10 +178,12 @@ export function resolveScore(input: ResolveScoreInput): number | null {
     selfScore: input.selfScore,
     managerScore: input.managerScore,
   });
+  // 目标完成度同样做有限性防护：NaN / Infinity 按缺失处理，不能透传给上层
+  const goal = Number.isFinite(input.goalScore) ? (input.goalScore as number) : null;
   if (mode === 'manual') return manual;
-  if (mode === 'auto') return input.goalScore ?? null;
+  if (mode === 'auto') return goal;
   // hybrid：人工优先，无人工分回退目标
-  return manual ?? input.goalScore ?? null;
+  return manual ?? goal;
 }
 
 /** 分数 → 等级（null / 非法分数返回 null） */
@@ -263,19 +270,25 @@ export function checkRatingDistribution(
   const target: Record<Rating, number> = { S: 0, A: 0, B: 0, C: 0, D: 0 };
   const violations: string[] = [];
 
+  // 比例统一做有限性过滤：Infinity / NaN / 负数都按 0（忽略），避免目标人数算成 NaN
+  const ratioOf = (value: unknown): number => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
   // 比例合计必须为正，否则无法分配目标人数（配置缺失按「未启用」处理，不算违规）
-  const ratioSum = RATINGS.reduce((sum, r) => sum + Math.max(0, Number(ratios[r]) || 0), 0);
+  const ratioSum = RATINGS.reduce((sum, r) => sum + ratioOf(ratios[r]), 0);
   if (ratioSum <= 0) {
     return { total, actual, target, violations, ok: true };
   }
 
   for (const rating of RATINGS) {
-    const ratio = Math.max(0, Number(ratios[rating]) || 0);
+    const ratio = ratioOf(ratios[rating]);
     // 按比例折算目标人数；比例总和不是 100 时按实际总和归一，避免配置成 120% 就全员超标
     target[rating] = Math.round((total * ratio) / ratioSum);
   }
 
-  const allowed = Math.max(0, Math.floor(Number(tolerance) || 0));
+  const toleranceNum = Number(tolerance);
+  const allowed = Number.isFinite(toleranceNum) && toleranceNum > 0 ? Math.floor(toleranceNum) : 0;
   for (const rating of RATINGS) {
     const diff = actual[rating] - target[rating];
     if (Math.abs(diff) > allowed) {

@@ -23,8 +23,9 @@ jest.mock('@/hooks/use-permission', () => ({
   usePermission: () => ({ can: () => true }),
 }));
 
+const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: mockPush }),
 }));
 
 // 今日可打卡的基准数据：公司围栏策略 + 一个打卡点
@@ -54,6 +55,7 @@ function todayData(overrides: Record<string, unknown> = {}) {
 describe('打卡页 · 定位与位置异常', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPush.mockClear();
     clearDataCache();
     (attendanceApi.getTodayPunch as jest.Mock).mockResolvedValue(todayData());
   });
@@ -148,5 +150,36 @@ describe('打卡页 · 定位与位置异常', () => {
 
     expect(await screen.findByText('上班签到')).toBeInTheDocument();
     expect(getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it('围栏外打卡被外勤审批拦截时展示后端原文，并可跳转外勤申请', async () => {
+    const { Message } = require('@arco-design/web-react');
+    const errorSpy = jest.spyOn(Message, 'error').mockImplementation(() => ({}) as any);
+    (getCurrentPosition as jest.Mock).mockResolvedValue({
+      ok: true,
+      position: { latitude: 31, longitude: 120, accuracy: 10 },
+    });
+    (attendanceApi.clockIn as jest.Mock).mockRejectedValue(
+      Object.assign(new Error('外勤打卡需要审批，请先提交外出/出差申请'), { code: 2026 }),
+    );
+
+    try {
+      render(<PunchPage />);
+      fireEvent.click(await screen.findByText('上班签到'));
+
+      // 后端 message 原样展示（Toast + 页面内提示条）
+      expect(
+        await screen.findAllByText('外勤打卡需要审批，请先提交外出/出差申请'),
+      ).not.toHaveLength(0);
+      expect(errorSpy).toHaveBeenCalledWith('外勤打卡需要审批，请先提交外出/出差申请');
+
+      // 页面提供前往外勤申请的入口
+      const entryButtons = screen.getAllByRole('button', { name: '外勤申请' });
+      expect(entryButtons.length).toBeGreaterThan(0);
+      fireEvent.click(entryButtons[0]);
+      expect(mockPush).toHaveBeenCalledWith('/attendance/field-work');
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

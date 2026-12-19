@@ -1,15 +1,17 @@
 import '@testing-library/jest-dom';
 import { useState } from 'react';
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
-import { useCachedData, clearDataCache } from '@/hooks/use-cached-data';
+import { useCachedData, clearDataCache, invalidateDataCache } from '@/hooks/use-cached-data';
+import { KeepAliveActiveContext } from '@/components/keep-alive-context';
 
 // ========== 探针组件（把 Hook 输出暴露到 DOM，便于断言） ==========
-function Probe({ cacheKey, fetcher, label, staleTime }: any) {
-  const { data, loading, error, revalidate } = useCachedData(cacheKey, fetcher, { staleTime });
+function Probe({ cacheKey, fetcher, label, ...options }: any) {
+  const { data, loading, isValidating, error, revalidate } = useCachedData(cacheKey, fetcher, options);
   return (
     <div>
       <span data-testid={`${label}-data`}>{data ? JSON.stringify(data) : 'null'}</span>
       <span data-testid={`${label}-loading`}>{String(loading)}</span>
+      <span data-testid={`${label}-validating`}>{String(isValidating)}</span>
       <span data-testid={`${label}-error`}>{error || ''}</span>
       <button data-testid={`${label}-rv`} onClick={() => revalidate()}>revalidate</button>
     </div>
@@ -21,6 +23,7 @@ const fetcher = jest.fn();
 describe('useCachedData（SWR 语义：共享缓存 / 去重 / 失效）', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    fetcher.mockReset();
     clearDataCache();
   });
 
@@ -238,6 +241,39 @@ describe('useCachedData（SWR 语义：共享缓存 / 去重 / 失效）', () =>
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it('聚焦刷新带节流：短时间连续 focus 只触发一次请求', async () => {
+    fetcher.mockResolvedValue('v');
+    render(<Probe cacheKey="k-throttle" fetcher={fetcher} label="a" staleTime={0} focusThrottleMs={30_000} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('a-data')).toHaveTextContent('"v"');
+    });
+    const initialCalls = fetcher.mock.calls.length;
+
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      fireEvent(window, new Event('focus'));
+      fireEvent(window, new Event('focus'));
+    });
+
+    // 节流窗口内多次聚焦合并为一次刷新
+    expect(fetcher.mock.calls.length).toBe(initialCalls + 1);
+  });
+
+  it('revalidateOnFocus=false 时聚焦不触发请求', async () => {
+    fetcher.mockResolvedValue('v');
+    render(<Probe cacheKey="k-no-focus" fetcher={fetcher} label="a" staleTime={0} revalidateOnFocus={false} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('a-data')).toHaveTextContent('"v"');
+    });
+    const initialCalls = fetcher.mock.calls.length;
+
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+
+    expect(fetcher.mock.calls.length).toBe(initialCalls);
+  });
+
   it('unmount 后迟到的响应不再写入组件状态（不产生跨用例 act 告警）', async () => {    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     let resolveIt!: (v: unknown) => void;
     fetcher.mockReturnValueOnce(
@@ -365,5 +401,223 @@ describe('useCachedData（SWR 语义：共享缓存 / 去重 / 失效）', () =>
     render(<Probe cacheKey="lru-200" fetcher={latestFetcher} label="b" staleTime={5000} />);
     await waitFor(() => expect(screen.getByTestId('b-data')).toHaveTextContent('"lru-200"'));
     expect(latestFetcher).not.toHaveBeenCalled();
+  });
+
+  it('后台刷新旧数据时 loading 保持 false、isValidating 为 true（不闪骨架屏）', async () => {
+    let resolveRefresh: (v: unknown) => void = () => {};
+    fetcher.mockResolvedValueOnce('old');
+    const { unmount } = render(<Probe cacheKey="k-validating" fetcher={fetcher} label="a" staleTime={0} />);
+    await waitFor(() => expect(screen.getByTestId('a-data')).toHaveTextContent('"old"'));
+    unmount();
+
+    fetcher.mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve; }));
+    render(<Probe cacheKey="k-validating" fetcher={fetcher} label="b" staleTime={0} />);
+    // 有旧缓存：首帧不进入骨架屏 loading，而是后台 validating
+    await waitFor(() => {
+      expect(screen.getByTestId('b-validating')).toHaveTextContent('true');
+    });
+    expect(screen.getByTestId('b-loading')).toHaveTextContent('false');
+    expect(screen.getByTestId('b-data')).toHaveTextContent('"old"');
+
+    await act(async () => {
+      resolveRefresh('new');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('b-data')).toHaveTextContent('"new"');
+    });
+    expect(screen.getByTestId('b-validating')).toHaveTextContent('false');
+  });
+
+  it('invalidateDataCache 按前缀失效，不影响其他 key', async () => {
+    fetcher.mockResolvedValue('v');
+    render(
+      <>
+        <Probe cacheKey="prefix:a" fetcher={fetcher} label="a" staleTime={5000} />
+        <Probe cacheKey="other:b" fetcher={fetcher} label="b" staleTime={5000} />
+      </>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('a-data')).toHaveTextContent('"v"');
+      expect(screen.getByTestId('b-data')).toHaveTextContent('"v"');
+    });
+    fetcher.mockClear();
+
+    invalidateDataCache('prefix:');
+
+    const refetchA = jest.fn().mockResolvedValue('new-a');
+    const refetchB = jest.fn().mockResolvedValue('unexpected');
+    render(
+      <>
+        <Probe cacheKey="prefix:a" fetcher={refetchA} label="c" staleTime={5000} />
+        <Probe cacheKey="other:b" fetcher={refetchB} label="d" staleTime={5000} />
+      </>,
+    );
+    await waitFor(() => expect(screen.getByTestId('c-data')).toHaveTextContent('"new-a"'));
+    expect(refetchA).toHaveBeenCalledTimes(1);
+    expect(refetchB).not.toHaveBeenCalled();
+  });
+
+  it('KeepAlive 隐藏页签暂停聚焦刷新', async () => {
+    fetcher.mockResolvedValueOnce('v1').mockResolvedValueOnce('v2');
+    render(
+      <KeepAliveActiveContext.Provider value={false}>
+        <Probe cacheKey="k-hidden-tab" fetcher={fetcher} label="a" staleTime={0} />
+      </KeepAliveActiveContext.Provider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('a-data')).toHaveTextContent('"v1"'));
+    const calls = fetcher.mock.calls.length;
+
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    expect(fetcher.mock.calls.length).toBe(calls);
+  });
+
+  it('enabled=false 时不发起请求，打开后按需加载', async () => {
+    fetcher.mockResolvedValue('lazy');
+    const { rerender } = render(
+      <Probe cacheKey="k-enabled" fetcher={fetcher} label="a" enabled={false} />,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(screen.getByTestId('a-loading')).toHaveTextContent('false');
+
+    rerender(<Probe cacheKey="k-enabled" fetcher={fetcher} label="a" enabled={true} />);
+    await waitFor(() => expect(screen.getByTestId('a-data')).toHaveTextContent('"lazy"'));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('同一 key 多实例：A 强制 revalidate 后，旧在途请求被丢弃时 B 也能对齐最新数据', async () => {
+    let resolveOld!: (v: string) => void;
+    const oldPromise = new Promise<string>((r) => { resolveOld = r; });
+    fetcher.mockReturnValueOnce(oldPromise).mockResolvedValueOnce('v2');
+
+    render(
+      <>
+        <Probe cacheKey="k-multi-rv" fetcher={fetcher} label="a" staleTime={5000} />
+        <Probe cacheKey="k-multi-rv" fetcher={fetcher} label="b" staleTime={5000} />
+      </>,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // A 强制刷新发起新请求并拿到 v2
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('a-rv'));
+    });
+    await waitFor(() => expect(screen.getByTestId('a-data')).toHaveTextContent('"v2"'));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // 旧请求迟到返回：B 不能永远停在 loading，应重新对齐并展示 v2
+    await act(async () => {
+      resolveOld('old');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('b-data')).toHaveTextContent('"v2"');
+      expect(screen.getByTestId('b-loading')).toHaveTextContent('false');
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('切换 key 后新 key 请求失败：展示 error 且不沿用旧 key 数据', async () => {
+    const switchFetcher = jest.fn((key: string) =>
+      key === 'fail-old'
+        ? Promise.resolve('old-data')
+        : Promise.reject(new Error('新列表加载失败')),
+    );
+    function Wrapper() {
+      const [key, setKey] = useState('fail-old');
+      const { data, error, loading } = useCachedData(key, () => switchFetcher(key), { staleTime: 0 });
+      return (
+        <div>
+          <span data-testid="k-data">{data === undefined ? 'undefined' : data === null ? 'null' : JSON.stringify(data)}</span>
+          <span data-testid="k-error">{error ?? ''}</span>
+          <span data-testid="k-loading">{String(loading)}</span>
+          <button data-testid="k-switch" onClick={() => setKey('fail-new')}>switch</button>
+        </div>
+      );
+    }
+    render(<Wrapper />);
+    await waitFor(() => expect(screen.getByTestId('k-data')).toHaveTextContent('"old-data"'));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('k-switch'));
+    });
+    await waitFor(() => expect(screen.getByTestId('k-error')).toHaveTextContent('新列表加载失败'));
+    expect(screen.getByTestId('k-data')).toHaveTextContent('null');
+    expect(screen.getByTestId('k-data')).not.toHaveTextContent('old-data');
+    expect(screen.getByTestId('k-loading')).toHaveTextContent('false');
+  });
+
+  it('快速连续切换 key：只保留最后一个 key 的数据，中间 key 的迟到响应被丢弃', async () => {
+    let resolveMid!: (v: string) => void;
+    const fetcherByKey = jest.fn((key: string) => {
+      if (key === 'k-first') return Promise.resolve('first');
+      if (key === 'k-mid') return new Promise<string>((r) => { resolveMid = r; });
+      return Promise.resolve('last');
+    });
+    function Wrapper() {
+      const [key, setKey] = useState('k-first');
+      const { data } = useCachedData(key, () => fetcherByKey(key), { staleTime: 5000 });
+      return (
+        <div>
+          <span data-testid="fast-data">{data ? JSON.stringify(data) : 'null'}</span>
+          <button data-testid="to-mid" onClick={() => setKey('k-mid')}>mid</button>
+          <button data-testid="to-last" onClick={() => setKey('k-last')}>last</button>
+        </div>
+      );
+    }
+    render(<Wrapper />);
+    await waitFor(() => expect(screen.getByTestId('fast-data')).toHaveTextContent('"first"'));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('to-mid'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('to-last'));
+    });
+    await waitFor(() => expect(screen.getByTestId('fast-data')).toHaveTextContent('"last"'));
+
+    await act(async () => {
+      resolveMid('mid-data');
+    });
+    expect(screen.getByTestId('fast-data')).toHaveTextContent('"last"');
+  });
+
+  it('在途期间前缀失效：旧响应不写缓存，重新订阅会重新请求', async () => {
+    let resolveOld!: (v: string) => void;
+    const first = jest.fn(() => new Promise<string>((r) => { resolveOld = r; }));
+    const view = render(<Probe cacheKey="pref:inflight" fetcher={first} label="a" staleTime={5000} />);
+    expect(first).toHaveBeenCalledTimes(1);
+
+    invalidateDataCache('pref:');
+    await act(async () => {
+      resolveOld('stale');
+    });
+    view.unmount();
+
+    const second = jest.fn().mockResolvedValue('fresh');
+    render(<Probe cacheKey="pref:inflight" fetcher={second} label="b" staleTime={5000} />);
+    await waitFor(() => expect(screen.getByTestId('b-data')).toHaveTextContent('"fresh"'));
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('enabled 从 false 切到 true 时首帧进入 loading，避免闪现空数据', async () => {
+    let resolveLazy: (v: unknown) => void = () => {};
+    fetcher.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLazy = resolve;
+      }),
+    );
+    const { rerender } = render(
+      <Probe cacheKey="k-lazy" fetcher={fetcher} label="a" enabled={false} />,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+
+    rerender(<Probe cacheKey="k-lazy" fetcher={fetcher} label="a" enabled={true} />);
+    expect(screen.getByTestId('a-loading')).toHaveTextContent('true');
+
+    await act(async () => {
+      resolveLazy('ready');
+    });
+    await waitFor(() => expect(screen.getByTestId('a-data')).toHaveTextContent('"ready"'));
   });
 });

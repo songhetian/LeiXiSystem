@@ -97,4 +97,42 @@ describe('缺卡方向 resolveMissingPunch', () => {
       resolveMissingPunch({ punchCount: 1, firstMinute: null, lastMinute: null, ...shift }),
     ).toEqual({ missingIn: false, missingOut: false });
   });
+
+  it('唯一一张卡恰好落在班次中点：按中点之后处理（缺上班卡）', () => {
+    expect(
+      resolveMissingPunch({ punchCount: 1, firstMinute: 810, lastMinute: 810, ...shift }),
+    ).toEqual({ missingIn: true, missingOut: false });
+  });
+
+  it('punchCount 为负数或 0 时不算缺卡；仅 lastMinute 有值也能判定', () => {
+    expect(
+      resolveMissingPunch({ punchCount: -1, firstMinute: 540, lastMinute: 540, ...shift }),
+    ).toEqual({ missingIn: false, missingOut: false });
+    expect(
+      resolveMissingPunch({ punchCount: 1, firstMinute: null, lastMinute: 540, ...shift }),
+    ).toEqual({ missingIn: false, missingOut: true });
+  });
+});
+
+describe('迟到分级补充边界', () => {
+  it('小数分钟向下取整后再判档：29.9 普通、59.9 严重、60.0 旷工迟到', () => {
+    expect(resolveLateLevel(29.9)).toBe('normal');
+    expect(resolveLateLevel(59.9)).toBe('serious');
+    expect(resolveLateLevel(60)).toBe('absent_late');
+    expect(resolveLateLevel(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(resolveLateLevel(Number.NEGATIVE_INFINITY)).toBeNull();
+  });
+
+  it('阈值 Infinity / 非数字回退默认值，不产生 NaN 分级', () => {
+    expect(
+      normalizeLateLevelThresholds({
+        seriousLateMinutes: Number.POSITIVE_INFINITY,
+        absentLateMinutes: Number.NEGATIVE_INFINITY,
+      }),
+    ).toEqual(DEFAULT_LATE_LEVEL_THRESHOLDS);
+  });
+
+  it('阈值 0 表示达到即算：任何迟到都落入最高档', () => {
+    expect(resolveLateLevel(1, { seriousLateMinutes: 0, absentLateMinutes: 0 })).toBe('absent_late');
+  });
 });

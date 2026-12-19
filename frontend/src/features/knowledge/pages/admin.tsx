@@ -171,7 +171,7 @@ function CategoryManage() {
           setModalVisible(false);
           await revalidate();
         } else {
-          Message.error(res.message || '更新失败');
+          notifyError(res, '更新失败');
         }
       } else {
         const res = await knowledgeApi.createCategory(values);
@@ -180,7 +180,7 @@ function CategoryManage() {
           setModalVisible(false);
           await revalidate();
         } else {
-          Message.error(res.message || '创建失败');
+          notifyError(res, '创建失败');
         }
       }
     } catch (e) {
@@ -197,7 +197,7 @@ function CategoryManage() {
         Message.success('删除成功');
         await revalidate();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       Message.error('删除失败');
@@ -223,7 +223,7 @@ function CategoryManage() {
       if (res.code === 0) {
         Message.success('排序已保存');
       } else {
-        Message.error(res.message || '排序保存失败');
+        notifyError(res, '排序保存失败');
       }
     } catch (e) {
       Message.error('排序保存失败');
@@ -398,7 +398,7 @@ function ArticleManage() {
           setModalVisible(false);
           await revalidateList();
         } else {
-          Message.error(res.message || '更新失败');
+          notifyError(res, '更新失败');
         }
       } else {
         const res = await knowledgeApi.createArticle(values);
@@ -414,7 +414,7 @@ function ArticleManage() {
             await revalidateList();
           }
         } else {
-          Message.error(res.message || '创建失败');
+          notifyError(res, '创建失败');
         }
       }
     } catch (e) {
@@ -431,7 +431,7 @@ function ArticleManage() {
         Message.success('删除成功');
         await revalidateList();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       Message.error('删除失败');
@@ -458,7 +458,7 @@ function ArticleManage() {
         Message.success('删除成功');
         setAttachments((prev) => prev.filter((a) => a.id !== att.id));
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       Message.error('删除失败');

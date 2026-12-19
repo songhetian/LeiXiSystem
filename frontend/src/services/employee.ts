@@ -16,6 +16,9 @@ export interface Employee {
   positionId?: number | null;
   position?: { id: number; name: string } | null;
   positionName?: string;
+  attendanceGroupId?: number | null;
+  attendanceGroup?: { id: number; name: string } | null;
+  attendanceGroupName?: string;
   /** 邮箱归属 User 模型（Employee 表无该列），后端 me 接口随档案一并返回 */
   user?: { email: string | null } | null;
   hireDate: string;
@@ -43,6 +46,7 @@ export interface EmployeeListParams {
   employeeNo?: string;
   departmentId?: number;
   positionId?: number;
+  attendanceGroupId?: number;
   status?: string;
   rating?: number;
   dateFrom?: string;
@@ -96,6 +100,7 @@ export interface CreateEmployeeParams {
   name: string;
   departmentId: number;
   positionId?: number;
+  attendanceGroupId?: number | null;
   hireDate: string;
   phone?: string;
   salary?: number;
@@ -113,6 +118,7 @@ export interface UpdateEmployeeParams {
   name?: string;
   departmentId?: number;
   positionId?: number | null;
+  attendanceGroupId?: number | null;
   hireDate?: string;
   phone?: string;
   salary?: number;

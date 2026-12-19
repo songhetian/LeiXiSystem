@@ -54,6 +54,8 @@ export interface AttendanceSnapshot {
    * 缺省 = 未参保 → 不产生社保项（此前是一刀切固定扣 500，没参保的人也被扣）。
    */
   socialInsurance?: number;
+  /** 离职调休折现金额（元，ADR-0044）：由离职结算单注入，独立薪资项 comp_time_cashout */
+  compTimeCashout?: number;
 }
 
 export interface PayrollConfig {
@@ -63,6 +65,11 @@ export interface PayrollConfig {
   earlyDeductionPerTime?: number;
   /** 绩效奖金基准（元）；缺省/为 0 时不产生绩效奖金项（默认关闭） */
   performanceBonusBase?: number;
+  /**
+   * 加班费倍率（ADR-0043）：平日 / 休息日 / 法定节假日，可自定义（1 = 正常工资）。
+   * 缺省按 1.5 / 2 / 3 兜底，保持历史行为。
+   */
+  overtimeRates?: { weekday: number; weekend: number; holiday: number };
 }
 
 export interface PayrollItem {
@@ -85,6 +92,10 @@ export interface PayrollResult {
  * 不相等说明累加点出现浮点漂移或明细漏项，直接抛错阻断写库。
  */
 export function assertPayrollBalanced(itemAmounts: number[], total: number): void {
+  // 非有限金额不能被 toCents 静默折算成 0 放过，直接阻断写库
+  if (!Number.isFinite(total) || itemAmounts.some((a) => !Number.isFinite(a))) {
+    throw new Error('算薪对账失败：明细或合计包含非有限金额');
+  }
   const itemsCents = sumCents(itemAmounts);
   const totalCents = toCents(total);
   if (itemsCents !== totalCents) {
@@ -94,42 +105,67 @@ export function assertPayrollBalanced(itemAmounts: number[], total: number): voi
   }
 }
 
+/** 数值兜底：NaN / ±Infinity / 非数字统一归 0，避免脏输入污染算薪结果 */
+function finiteOrZero(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
 export function calculatePayroll(
   emp: EmployeePayrollInput,
   snapshot: AttendanceSnapshot,
   cfg: PayrollConfig,
 ): PayrollResult {
   const items: PayrollItem[] = [];
-  const hourly = emp.basicSalary / 21.75 / 8;
+  const basicSalary = finiteOrZero(emp.basicSalary);
+  const hourly = basicSalary / 21.75 / 8;
 
-  items.push({ code: 'base', name: '基本工资', amount: round2(emp.basicSalary) });
+  items.push({ code: 'base', name: '基本工资', amount: round2(basicSalary) });
 
   const ot = snapshot.overtimeHours;
-  const otAmount = ot.weekday * hourly * 1.5 + ot.weekend * hourly * 2 + ot.holiday * hourly * 3;
-  if (otAmount > 0) {
+  const rates = cfg.overtimeRates ?? { weekday: 1.5, weekend: 2, holiday: 3 };
+  const otAmount =
+    finiteOrZero(ot?.weekday) * hourly * finiteOrZero(rates.weekday) +
+    finiteOrZero(ot?.weekend) * hourly * finiteOrZero(rates.weekend) +
+    finiteOrZero(ot?.holiday) * hourly * finiteOrZero(rates.holiday);
+  if (Number.isFinite(otAmount) && otAmount > 0) {
     items.push({ code: 'overtime', name: '加班费', amount: round2(otAmount) });
   }
 
-  if (snapshot.absentDays > 0) {
-    const deduct = (emp.basicSalary / snapshot.scheduledDays) * snapshot.absentDays;
-    items.push({ code: 'absent', name: '缺勤扣款', amount: round2(-deduct) });
+  const scheduledDays = finiteOrZero(snapshot.scheduledDays);
+  const absentDays = finiteOrZero(snapshot.absentDays);
+  // 应出勤为 0 时无法计算日工资，跳过缺勤扣款（避免除零产生 Infinity/NaN 或 0 元扣款项）
+  if (absentDays > 0 && scheduledDays > 0) {
+    const deduct = (basicSalary / scheduledDays) * absentDays;
+    if (Number.isFinite(deduct) && deduct !== 0) {
+      items.push({ code: 'absent', name: '缺勤扣款', amount: round2(-deduct) });
+    }
   }
 
-  if (cfg.lateDeductionPerTime && snapshot.lateCount > 0) {
-    const deduct = cfg.lateDeductionPerTime * snapshot.lateCount;
-    items.push({ code: 'lateDeduct', name: '迟到扣款', amount: round2(-deduct) });
+  const lateCount = finiteOrZero(snapshot.lateCount);
+  const lateRate = finiteOrZero(cfg.lateDeductionPerTime);
+  if (lateRate > 0 && lateCount > 0) {
+    const deduct = lateRate * lateCount;
+    if (Number.isFinite(deduct) && deduct > 0) {
+      items.push({ code: 'lateDeduct', name: '迟到扣款', amount: round2(-deduct) });
+    }
   }
 
-  if (cfg.earlyDeductionPerTime && snapshot.earlyCount > 0) {
-    const deduct = cfg.earlyDeductionPerTime * snapshot.earlyCount;
-    items.push({ code: 'earlyDeduct', name: '早退扣款', amount: round2(-deduct) });
+  const earlyCount = finiteOrZero(snapshot.earlyCount);
+  const earlyRate = finiteOrZero(cfg.earlyDeductionPerTime);
+  if (earlyRate > 0 && earlyCount > 0) {
+    const deduct = earlyRate * earlyCount;
+    if (Number.isFinite(deduct) && deduct > 0) {
+      items.push({ code: 'earlyDeduct', name: '早退扣款', amount: round2(-deduct) });
+    }
   }
 
+  // 全勤判定用原始字段：非有限脏数据（NaN/Infinity）不得被当成 0 而误发全勤奖
   const fullAttendance =
     snapshot.lateCount === 0 &&
     snapshot.earlyCount === 0 &&
     snapshot.absentDays === 0 &&
-    snapshot.noLeave;
+    snapshot.noLeave === true;
   if (fullAttendance && cfg.fullAttendanceBonus > 0) {
     items.push({ code: 'bonus', name: '全勤奖', amount: round2(cfg.fullAttendanceBonus) });
   }
@@ -140,18 +176,31 @@ export function calculatePayroll(
     items.push({ code: 'performanceBonus', name: '绩效奖金', amount: perfBonus });
   }
 
-  if (cfg.mealAllowancePerDay > 0 && snapshot.workDays > 0) {
+  const workDays = finiteOrZero(snapshot.workDays);
+  const mealPerDay = finiteOrZero(cfg.mealAllowancePerDay);
+  if (mealPerDay > 0 && workDays > 0) {
     items.push({
       code: 'meal',
       name: '餐补',
-      amount: round2(snapshot.workDays * cfg.mealAllowancePerDay),
+      amount: round2(workDays * mealPerDay),
     });
   }
 
   // 社保按员工参保情况注入：金额由社保引擎算出（个人承担合计），
   // 未参保（缺省/0）不产生社保项 —— 有的人有五险、有的人没有
-  if (snapshot.socialInsurance != null && snapshot.socialInsurance > 0) {
-    items.push({ code: 'social', name: '社保代扣', amount: round2(-snapshot.socialInsurance) });
+  const socialInsurance = finiteOrZero(snapshot.socialInsurance);
+  if (snapshot.socialInsurance != null && socialInsurance > 0) {
+    items.push({ code: 'social', name: '社保代扣', amount: round2(-socialInsurance) });
+  }
+
+  // 离职调休折现（ADR-0044）：独立薪资项，不并入加班费
+  const compTimeCashout = finiteOrZero(snapshot.compTimeCashout);
+  if (snapshot.compTimeCashout != null && compTimeCashout > 0) {
+    items.push({
+      code: 'comp_time_cashout',
+      name: '调休折现',
+      amount: round2(compTimeCashout),
+    });
   }
 
   // 合计走定点累加，保证 total 恒等于明细的定点累加（写库对账的前提）

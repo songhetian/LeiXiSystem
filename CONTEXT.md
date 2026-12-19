@@ -21,17 +21,19 @@
 ## 业务规则（已确认，摘要）
 
 ### 薪资
-- **加班费**：平日 1.5 / 休息日 2 / 法定节假日 3 倍（按小时；**小时基数 = 基本工资 ÷ 21.75 ÷ 8**；时长 = **min(已批加班申请, 实际超出下班后打卡)**，**无已批申请即 0**——未提交/未获批准的加班不计薪）
-- **加班日类型（2026-09-30 落地）**：日类型**不能由星期几推出**（法定节假日逐年公布、存在调休上班的周六），唯一来源是 `holidays` 日历表（`holiday`=法定 3 倍 / `rest`=休息日 2 倍 / `workday`=调休上班 1.5 倍）；未登记的日子按「周六周日=休息日」兜底。判定口径 = `engine/workday-calendar.ts#resolveDayType`，日报/月报/算薪三处共用。日报按日类型归到 `overtime_weekday_minutes / weekend / holiday` 三桶（`overtime_minutes` = 三桶之和），月报折算为 `overtime_*_hours`，算薪分别取 1.5 / 2 / 3 倍。
-- **无排班日加班**：休息日 / 法定节假日**当天没有排班**但到岗打卡，也生成日报并计加班（原先漏发加班费）；加班时长取首末打卡跨度（仅一次打卡记为 0）。**平日无排班不生成日报**（不视为缺勤、不计加班）。
+- **加班费（2026-12-17，ADR-0041/0042/0043/0044）**：**单独计算**，算薪明细独立薪资项 `overtime`（「加班费」）。**仅统计已批且 `compensation=overtime_pay` 的加班申请**（转调休/保留待选不发钱）；倍率统一配置 `overtimeRate`（默认 1.5，取值 0~5 允许小数，**1 = 正常工资、0 = 不计加班费**），日类型 `overtimeWeekdayRate/overtimeWeekendRate/overtimeHolidayRate` 为**可选覆盖**（为空跟随统一倍率，有效倍率 = 覆盖值 ?? 统一倍率）；**小时基数 = 基本工资 ÷ 21.75 ÷ 8**；**时长 = 已批加班申请的 `hours`**——申请时填写开始/结束时间，系统按起止差值计算时长（保留 1 位小数，支持跨天）；**未提交/未获批准即不计薪**。算薪只读已确认月报快照中的 `overtimePay*Hours`，倍率在建批次时按员工有效规则读取并落到明细金额（已生成批次不随设置变动）
+- **加班日类型（2026-09-30 落地，2026-12-17 修订口径）**：日类型**不能由星期几推出**（法定节假日逐年公布、存在调休上班的周六），唯一来源是 `holidays` 日历表（`holiday`=法定 3 倍 / `rest`=休息日 2 倍 / `workday`=调休上班 1.5 倍）；未登记的日子按「周六周日=休息日」兜底。判定口径 = `engine/workday-calendar.ts#resolveDayType`，月报/算薪共用。月报按**已批加班申请的 `overtimeDate`** 归到 `overtime_weekday / weekend / holiday_hours` 三桶（`overtime_hours` = 三桶之和），算薪分别取 1.5 / 2 / 3 倍；**日报 `overtime_*_minutes` 不再从打卡推算**（重算统一写 0，保留列兼容历史数据）。
+- **无排班日到岗**：休息日 / 法定节假日**当天没有排班**但到岗打卡，仍生成日报记录出勤事实（状态记休息日/节假日），**但日报不再计算加班**——加班时长一律走加班申请。**平日无排班不生成日报**（不视为缺勤）。
 - **缺勤扣款**：基本工资 ÷ 当月应出勤天数 × 缺勤天数；入职/离职按实际出勤折算；**请假天数计入缺勤扣款（统一口径）**
 - **全勤奖**：当月无迟到无早退无缺勤**且无无薪假**（有薪假不影响全勤）
 - **绩效奖金（2026-12-14，ADR-0032）**：`绩效奖金 = performanceBonusBase × 等级系数`，系数 **S1.5/A1.2/B1.0/C0.7/D0.4**，定点运算，独立薪资项 `performanceBonus`；**默认关闭**（基准 0 不产生项），**无有效绩效等级不发奖**（避免无数据拿满额）。等级取计薪月所属绩效周期的员工评级。
 - **有薪假标记（2026-09-30 落地）**：`vacation_types.is_paid` 决定该假是否取消全勤奖；**默认 false（保守：按无薪处理）**，内置类型中 `annual` / `sick` / `compensatory` 为有薪，`personal`（事假）为无薪。链路：`is_paid` → 日报 `unpaid_leave_days` → 月报 `unpaid_leave_minutes` → 算薪 `noLeave = unpaidLeaveMinutes === 0`。
 - **请假时长口径（2026-09-28，2026-09-30 修订全勤判定来源）**：日报按「天」记录请假（`attendance_daily.leave_days`），月报按「分钟」汇总（`attendance_monthly.leave_minutes`），折算 **8 小时 = 1 天 = 480 分钟**（与 S06「8 小时 = 1 天」同口径）；**算薪取月报 `unpaidLeaveMinutes > 0`（仅无薪假）判定是否取消全勤奖**，不再用 `leaveMinutes`。
 - **餐补**：按**实际出勤天数**计（`attendance_monthly.work_days`）；请假 / 周末 / 法定节假日**不计入**出勤天数，故不发餐补。
-- **调休转换**：1:1；社保/公积金按档案固定金额代扣
-- **跨天班次加班**：按班次结束时间判定，超时分钟数计加班（原型已验证）
+- **调休转换（2026-12-17，ADR-0042/0044）**：仅 `comp_time` 的已批加班折算调休额度，1 小时 = 1 小时（默认 8 小时 = 1 天，比率取系统设置 `overtime_to_leave_hours`）；审批通过时按加班日期所属年月入账调休假期类型（`code='compensatory'`）`vacationBalance.totalDays`，驳回/撤回按同一比率扣回（下限 0），全程 `isCompensated` 一次性令牌防重复；请调休走 `countsAsCompTime=true` 的假期类型，审批通过扣 `usedDays`。**调休来源分账**：`VacationBalanceChange.source ∈ {overtime, manual, conversion, reward, other}` 记录入账来源；手工发放/调整走 `POST /attendance/comp-time/grant`（`attendance:manage`，写入额度与 `adjustment` 流水，扣减不得低于该来源可用余额；**拒绝已离职或存在有效离职结算单的员工**）；请调休审批通过按 `overtime → conversion → reward → manual → other` 顺序（同来源 FIFO）拆分扣减并写入 `sourceBreakdown`，驳回/撤回按原拆分明细退回；调休余额接口返回总额 + `bySource` 分来源明细；调休额度永久有效、不设过期清零。调休发放/扣减与请假扣减按员工维度串行化（分布式锁），防止并发超额。社保/公积金按档案固定金额代扣
+- **加班补偿三级配置（2026-12-17，ADR-0044）**：新增 `OvertimeCompensationRule`（`scope=department|employee`，`targetId`，`compensationMode/overtimeRate/weekdayRate/weekendRate/holidayRate` 可空 = 跟随上级，`remark/updatedBy`），按**字段级继承**解析：员工规则 → 所属部门沿 `parentId` 向上最近非空字段 → 全局考勤设置；接口 `GET /attendance/overtime-rules`、`GET /attendance/overtime-rules/employee-options?keyword=&page=&pageSize=`（员工目标搜索分页）、`PUT /attendance/overtime-rules/global`、`PUT /attendance/overtime-rules/department/:id`、`PUT /attendance/overtime-rules/employee/:id`、`DELETE /attendance/overtime-rules/:scope/:targetId`。生效时机：加班申请未选补偿方式按创建时员工有效策略兜底；月报生成时保留待选按员工有效策略（`auto_*`）或全局 `overtimeKeepExpireAction` 结算；算薪按员工有效倍率逐人计算；规则变更不影响已创建的加班申请单。
+- **离职结算（2026-12-17，ADR-0044）**：员工离职审批通过后自动触发（`POST /employees/:id/resign-settlement` 幂等，`GET /employees/:id/resign-settlement` 查询）；离职日期之后禁止新建/提交加班申请与调休申请。结算前存在未审批（`pending/approving`）且加班日期不晚于离职日期的加班申请时阻断结算，须先审批通过或驳回。结算内容：已批 `pending` 加班强制确定补偿方式（按员工有效策略，`keep` 时按 `resignPendingAction` 默认 `overtime_pay`）；剩余调休按来源处理——`compTimeCashableSources`（默认 `overtime`）内的来源按 `天数 × (离职月生效月基本工资 ÷ 21.75) × compTimeCashoutRate`（默认 1.0）折现，生成独立薪资项 `comp_time_cashout`（「调休折现」），其余来源清零（写 `deduction` 流水）；结果落 `ResignSettlement`（`(employeeId, resignDate)` 唯一，`voidedAt` 标记作废）。员工复职时作废其有效结算单，已作废结算单不再锁定申请且算薪不读取；离职月月报按 `resignDate` 截止，算薪纳入离职当月员工（含在职与离职日期落在计薪月内的离职员工，缺已确认月报阻断）。
+- **跨天班次与跨天加班**：跨天班次按班次归属日归集；加班申请的开始/结束时间可跨自然日，时长按起止差值计算（日报不再按班次结束时间推算超时）
 - **算薪流程**：试算 → 确认（抽检 3 人）→ 发布；人工调整走 `payroll_adjustments` 留痕；发布撤回仅限未查看，已查看走补发/更正
 - **算薪输入 = 已确认的考勤月报快照（ADR-0011）**：不读实时打卡数据；**结账前**漏卡/迟到走补卡审批修正日报（随时可改），**结账后**发现的例外不回头改月报，走工资调整项修正（工资 = 锁定快照 + 调整项）
 - **薪资生效月（2026-08-28 新增）**：发薪为「本月发上月」，故薪资变更自带**生效月**，基础工资按「取生效月 ≤ 计薪月的最新一条薪资调整记录」取值，与批次创建时点无关；**默认次月生效**（8 月改薪 → 9 月计薪月生效 → 10 月发放），**生效月可手动指定**（支持补录历史/立即生效）；同一生效月多次改薪取**最新一条**；无任何调整记录时回退员工当前薪资（初始工资）。改薪路径（编辑、调动、批量、导入）统一写 `salary_adjustments` 留痕。
@@ -44,7 +46,7 @@
 - **排班跨天重叠（ADR-0029）**：新排班若与**前一天**跨天班次时间重叠（如夜班 22:00–次日 06:00 后接当天 05:00 上班）直接拒绝（2023）；首尾相接（06:00 下班 / 06:00 上班）允许，休息班次不参与判定。批量排班限 500 条 / 366 天跨度（2024）。
 - **打卡物理隔离（ADR-0027）**：必须位于公司打卡点围栏内（GPS 球面距离 ≤ `radius`，容差 200 米内记「可疑待审」）；定位不可用时内网 IP 命中公司网段即放行，否则允许打卡但**强制填写原因**并落待审；`Employee.punchPolicy=home/any`（居家/外勤）免位置校验。**位置结论只取证，不改迟到/早退/扣款口径**；待审记录由人事在「定位异常审核」页**认可**（仅留痕）或**作废**（置 `ignored` 并回滚当日首/末卡后重算日报，月报已确认的月份禁止作废）。
 - **迟到分级与缺卡方向（ADR-0030）**：`AttendanceDaily.lateLevel ∈ {normal, serious, absent_late}`，阈值取考勤设置 `serious_late_minutes`（默认 30）/ `absent_late_minutes`（默认 60），**达到即算**。分级**不参与**迟到判定，只影响归类与分档扣款；严重/旷工迟到是「迟到」的子集，`lateCount`/`totalLateMinutes` 仍是全量、分项不叠加。缺卡方向 `missingIn/missingOut` 仅在「恰好一次打卡」时判定（卡在班次中点前 → 缺下班卡，之后 → 缺上班卡），0 次算缺勤、≥2 次首末卡齐全。异常规则同一件事只按最高档扣一次：互斥分组 `[absent_late, serious_late, late]`、`[missing_in, missing_out, missing_punch]`。
-- **加班补偿与调休余额（ADR-0030）**：`OvertimeRecord.compensation ∈ {comp_time, overtime_pay}`（缺省转调休）；月报同时保留「实际加班」(`overtime*Hours`，来自日报) 与「申请口径」(`compTime*/overtimePay*`，来自已批申请) 两条线，差额即漏申请。**调休余额纯推导不建表**：Σ已批转调休加班 − Σ已批 `countsAsCompTime` 请假小时，负余额照实返回交人事核对。
+- **加班补偿与调休余额（ADR-0030/0042/0043，2026-12-17 修订）**：`OvertimeRecord.compensation ∈ {comp_time 转调休, overtime_pay 转加班费, pending 保留待选}`；申请未选择时按设置 `overtimeCompensationMode` 兜底（默认 `keep` 保留待选；可配自动转调休 / 自动转加班费）。**保留待选**：审批通过先不结算，本人或人事在该月月报确认前通过 `POST /overtime-records/:id/compensation` 选择转调休/转加班费；到该月月报生成（确认前）仍未选，按 `overtimeKeepExpireAction`（默认 `comp_time`）自动结算。**补偿方式互斥**：`overtime_pay` 只进加班费（月报 `overtimePay*Hours` → 算薪），`comp_time` 只折算调休（不发明细加班费），`pending` 不计薪也不折算调休。**月报加班单一来源 = 已批加班申请**：总加班 `overtime*Hours` = `compTime* + overtimePay* + pending*`（按申请日期的日类型分桶），不再保留日报「实际加班」线。**调休余额纯推导不建表**：Σ已批转调休加班小时 − Σ已批 `countsAsCompTime` 请假小时，与 `vacationBalance` 操作口径应一致，负余额照实返回交人事核对；**调休额度永久有效、不设过期清零**，按自然年入账。
 - **请假按类型分桶（ADR-0030）**：生成月报时重写 `attendance_monthly_leave_details`；`LeaveRecord.days` 恒为天当量（1 小时 = 1/8 天），`VacationType.unit` 只决定展示成小时还是天；跨月请假按自然日占比裁剪到统计月（`prorateLeaveDays`）。
 - **考勤组（ADR-0030）**：`AttendanceGroup` 与部门是两条正交维度（真实报表里「客服部」下并存 6 个考勤组），组持有默认班次；`POST /schedules/batch-by-group` 按「组 + 区间 + 星期」整组批量排班，内部按 500 条分块（逐条 upsert 幂等，块间不保证原子）。
 - **外部口径对账（ADR-0030）**：`prisma/samples/attendance-2026-11.json` 为公司真实钉钉报表解析样本，`tests/attendance-sample-replay.unit.test.ts` 用它回放 `buildMonthly`。锁定的外部事实：**钉钉「出勤天数」= 正常 + 上班缺卡 + 下班缺卡**（单卡日仍算出勤，另计一次缺卡）。改 `buildMonthly` / `workday-calendar` 会先让这条测试亮红灯。
@@ -54,6 +56,9 @@
 
 ### 权限
 - RBAC（菜单/按钮）+ **部门数据隔离**（超管/HR 全量、部门经理本部门含子部门、员工仅本人），后端过滤
+- **工单数据范围（2026-12-17，ADR-0045）**：工单列表按数据范围收窄——全量范围不过滤；部门范围 = 可见部门成员（含本人）提交或被指派的工单；仅本人 = 本人提交或被指派的工单；无可见范围 fail-closed 返回空集
+- **审批事件可靠投递（2026-12-17，ADR-0045）**：审批终态/撤回/重提交事件与业务事务同写入 `event_outbox`，提交后即时投递并由定时派发器补偿重试（最多 5 次，超限置 `failed`）；对账任务仅补偿发件箱中缺失的事件
+- **通知渠道状态（2026-12-17，ADR-0045）**：站内信入库即 `sent`；外部渠道发送结果回写通知行 `channels`（未实现渠道 `failed`、未知渠道 `skipped`）
 - **按部门统计口径（ADR-0037）**：工作台等聚合接口传 `departmentId` 时，生效部门集合 = 「该部门 + 全部子部门」∩ 可见范围；交集为空时所有指标为 0（fail-closed），**不得**退化成全公司；出参 `departmentScope` 供前端限定部门下拉的可选范围，避免用户选到无权查看的部门后只看到 0。
 
 ### 考核
@@ -91,7 +96,7 @@
 - **打卡流水**（punch_logs）：打卡机产生的**原始记录**（员工、时间、设备），未经业务解释。
 - **班次**：预定义的上下班时间规则（如早班 8:00-17:00），**排班** 将班次分配给员工和日期。
 - **排班**：员工 × 日期 × 班次 的分配关系；**考勤规则引擎** 依据排班解释打卡流水。
-- **迟到 / 早退 / 缺卡 / 加班**：考勤规则引擎对打卡流水与班次比对后产生的考勤结果类型；**加班** 同时关联 **加班申请** 审批。
+- **迟到 / 早退 / 缺卡 / 加班**：考勤规则引擎对打卡流水与班次比对后产生的考勤结果类型；**加班** 由 **加班申请**（起止时间）审批后确定，不再由打卡时间推算。
 - **请假**：员工发起、经 **审批流** 批准的休假记录；按类型（事假/病假/年假等）关联 **休假额度**。
 - **休假额度**：各 **休假类型** 下员工可用的天数余额，随请假/调休增减。区分两种口径：**年额度**（类型未配置月度数，余额按 `month=0` 一行存放）；**月假**（类型的月度数恰为 12 个元素，依次对应 1~12 月的每日额度，余额按具体 `month` 1~12 分行存放）。判定统一走 `isMonthlyDays()` / `getMonthlyDays()`（后端 `attendance/vacation-monthly.ts`，前端 `lib/vacation-type.ts`）。
 - **调休 / 加班转换**：加班时长转换为休假额度或补偿的规则。
@@ -177,7 +182,7 @@
 4. 删除功能必须连根删：前端页面 + 后端路由 + 数据表 + 依赖。
 5. 已确认删除：聊天、质检、资产/库存/设备、案例库；公告保留。
 6. 业务规则以本文档"业务规则"节 + `docs/pending-decisions.md` 为准，变更需先更新文档再改代码。
-7. 界面一致性硬约定（ADR-0035/0036/0037）：任一 `title: '操作'` 的表格列必须 `fixed: 'right'`（`table-operation-fixed.test.ts` 扫描闸门）；系统设置项控件一律由 `features/system/settings-field.ts#resolveSettingControl` 按 key 语义解析，不新增类型列；侧栏层级固定为「业务域（可折叠）→ 域内分组（不可点击）→ 页面（唯一可跳转）」，真值只有 `NAV_DOMAINS` 一处，`NAV_TREE` 由它派生；工作台部门筛选是**整页**口径（KPI / 趋势图 / 部门分布同源），禁止同屏两种口径。主色可切换预设色板（ADR-0034，默认青蓝 `#2E6F8E`）。
+7. 界面一致性硬约定（ADR-0035/0036/0037/0039）：任一 `title: '操作'` 的表格列必须 `fixed: 'right'`（`table-operation-fixed.test.ts` 扫描闸门）；系统设置项控件一律由 `features/system/settings-field.ts#resolveSettingControl` 按 key 语义解析，不新增类型列；侧栏层级固定为**两层**「业务域（小字标题，默认全展开、可整域收起）→ 页面（唯一可跳转）」，同一件事的多个视图合并为一个入口、页内用 `MergedTabs` 切换（URL `?tab=` 为真值，46 个页面收敛为 22 个入口，旧路由重定向），真值只有 `NAV_DOMAINS` 一处，`NAV_TREE` 由它派生；合并入口不写 `permission`，可见性由 `NavLink.tabs` 派生（任一 Tab 有权限即可见）；合并页里不得再嵌页面级 Tabs（同一列表的类别筛选走工具栏 `Segmented`，如人事异动的「事务类型」）；列表页查询区默认一行 4 个字段、超出折叠（`searchColumn={4}`），左下只留主操作按钮，导入/模板下载/导出等低频动作放 `ProTable` 的 `secondaryActions`（右侧工具区）；工作台部门筛选是**整页**口径（KPI / 趋势图 / 部门分布同源），禁止同屏两种口径。主色为蓝紫 `#4054e8` 可切换预设色板（ADR-0034/0040，默认蓝紫渐变）。
 
 ## 文档职责边界（防止重复维护）
 

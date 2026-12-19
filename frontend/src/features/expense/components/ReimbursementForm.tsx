@@ -137,7 +137,7 @@ export default function ReimbursementForm({ visible, onSuccess, onCancel }: Reim
         updateItem(items[idx].key, { attachmentUrl: res.data.url });
         Message.success('发票已关联');
       } else {
-        Message.error(res.message || '上传失败');
+        notifyError(res, '上传失败');
       }
     } catch (e) {
       notifyError(e, '上传失败');
@@ -154,7 +154,7 @@ export default function ReimbursementForm({ visible, onSuccess, onCancel }: Reim
         setDocAttachments((prev) => [...prev, { fileName: res.data!.fileName, fileUrl: res.data!.url }]);
         Message.success('附件已上传');
       } else {
-        Message.error(res.message || '上传失败');
+        notifyError(res, '上传失败');
       }
     } catch (e) {
       notifyError(e, '上传失败');
@@ -200,7 +200,7 @@ export default function ReimbursementForm({ visible, onSuccess, onCancel }: Reim
         Message.success(status === 'draft' ? '草稿已保存' : '申请已提交');
         onSuccess();
       } else {
-        Message.error(res.message || '提交失败');
+        notifyError(res, '提交失败');
       }
     } catch (e) {
       notifyError(e, '提交失败');

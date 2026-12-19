@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import {
   Message,
@@ -92,13 +93,13 @@ export default function KnowledgeListPage() {
   const { data: artsRes, loading: artLoading, error: artError } = useCachedData<{ code: number; data?: { list: KnowledgeArticle[] } }>(
     'knowledge:articles',
     async () => {
-      let code = 0;
       const list = await fetchAllPages<KnowledgeArticle>(async (page, pageSize) => {
         const res = await knowledgeApi.getArticles({ page, pageSize });
-        code = res.code;
+        // 业务码非 0 视为失败：否则页面会误显示「暂无文章」而不是加载失败
+        if (res.code !== 0) throw new Error(res.message || '获取文章列表失败');
         return { list: res.data?.list ?? [], total: res.data?.total ?? 0 };
       });
-      return { code, data: { list } };
+      return { code: 0, data: { list } };
     },
     { staleTime: 30_000 },
   );
@@ -150,7 +151,7 @@ export default function KnowledgeListPage() {
         size: attachment.fileSize,
       });
     } catch (e) {
-      Message.error(getApiErrorMessage(e, '预览失败'));
+      notifyError(e, '预览失败');
     } finally {
       setPreviewLoading(false);
     }

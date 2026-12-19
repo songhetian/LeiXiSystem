@@ -30,6 +30,9 @@ import { XFacePushController } from './push/xface-push.controller';
 import { XFacePushService } from './push/xface-push.service';
 import { AttendanceSettingsService } from './settings.service';
 import { AttendanceSettingsController } from './settings.controller';
+import { OvertimeRulesService } from './overtime-rules.service';
+import { OvertimeRulesController } from './overtime-rules.controller';
+import { CompTimeController } from './comp-time.controller';
 import { ApprovalModule } from '../approval/approval.module';
 import { NotificationModule } from '../notification/notification.module';
 import { AttendanceApprovalListener } from './attendance-approval.listener';
@@ -41,6 +44,10 @@ import { AttendanceAuditController } from './attendance-audit.controller';
 import { AttendanceAuditService } from './attendance-audit.service';
 import { AttendanceGroupsController } from './attendance-groups.controller';
 import { AttendanceGroupsService } from './attendance-groups.service';
+import { FieldWorkController } from './field-work.controller';
+import { FieldWorkService } from './field-work.service';
+import { AttendanceReportController } from './attendance-report.controller';
+import { AttendanceReportService } from './attendance-report.service';
 
 @Module({
   imports: [ApprovalModule, NotificationModule],
@@ -60,11 +67,15 @@ import { AttendanceGroupsService } from './attendance-groups.service';
     PunchLocationReviewController,
     XFacePushController,
     AttendanceSettingsController,
+    OvertimeRulesController,
+    CompTimeController,
     ExceptionRulesController,
     ExceptionsController,
     DeductionRulesController,
     AttendanceAuditController,
     AttendanceGroupsController,
+    FieldWorkController,
+    AttendanceReportController,
   ],
   providers: [
     ShiftsService,
@@ -83,11 +94,14 @@ import { AttendanceGroupsService } from './attendance-groups.service';
     PunchLocationReviewService,
     XFacePushService,
     AttendanceSettingsService,
+    OvertimeRulesService,
     AttendanceApprovalListener,
     ExceptionRulesService,
     DeductionRulesService,
     AttendanceAuditService,
     AttendanceGroupsService,
+    FieldWorkService,
+    AttendanceReportService,
   ],
   exports: [
     ShiftsService,
@@ -103,8 +117,11 @@ import { AttendanceGroupsService } from './attendance-groups.service';
     PunchDeviceService,
     PunchService,
     AttendanceSettingsService,
+    OvertimeRulesService,
     ExceptionRulesService,
     DeductionRulesService,
+    FieldWorkService,
+    AttendanceReportService,
   ],
 })
 export class AttendanceModule {}

@@ -149,7 +149,7 @@ export class AuthService {
   private async readDevices(userId: number): Promise<RefreshDevice[]> {
     const key = this.devicesKey(userId);
     const raw =
-      (this.redis.isEnabled ? await this.redis.get(key) : null) ??
+      (this.redis.isAvailable() ? await this.redis.get(key) : null) ??
       this.local?.get(key) ??
       null;
     if (!raw) return [];
@@ -165,7 +165,7 @@ export class AuthService {
   private async writeDevices(userId: number, list: RefreshDevice[]): Promise<void> {
     const key = this.devicesKey(userId);
     const raw = JSON.stringify(list);
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.set(key, raw, REMEMBER_TTL_SECONDS);
     }
     this.local?.set(key, raw, REMEMBER_TTL_SECONDS);
@@ -174,7 +174,7 @@ export class AuthService {
   private async tokenOwner(token: string): Promise<number | null> {
     const key = this.refreshKey(token);
     const raw =
-      (this.redis.isEnabled ? await this.redis.get(key) : null) ??
+      (this.redis.isAvailable() ? await this.redis.get(key) : null) ??
       this.local?.get(key) ??
       null;
     return raw == null ? null : Number(raw);
@@ -232,7 +232,7 @@ export class AuthService {
     await this.writeDevices(userId, rest.slice(-MAX_DEVICES_PER_USER));
 
     const key = this.refreshKey(token);
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.set(key, String(userId), REMEMBER_TTL_SECONDS);
     }
     this.local?.set(key, String(userId), REMEMBER_TTL_SECONDS);
@@ -243,7 +243,7 @@ export class AuthService {
   private async clearTokenOwner(token: string): Promise<void> {
     const key = this.refreshKey(token);
     this.local?.del(key);
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.del(key);
     }
   }
@@ -348,7 +348,7 @@ export class AuthService {
 
     const jti = randomUUID();
     const accessToken = await this.jwt.signAsync({ sub: user.id, username: user.username, jti });
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.set(this.sessionKey(user.id), accessToken, JWT_EXPIRES_IN_SECONDS);
     }
     this.local?.set(this.sessionKey(user.id), accessToken, JWT_EXPIRES_IN_SECONDS);
@@ -391,7 +391,7 @@ export class AuthService {
     // 单设备登录（Q16）：检查 Redis 中是否已有会话，如有则踢旧会话。
     // S23 A3：Redis 故障时用进程内镜像继续判断，避免「新设备登录不踢旧设备」。
     const existingToken =
-      (this.redis.isEnabled ? await this.redis.get(this.sessionKey(user.id)) : null) ??
+      (this.redis.isAvailable() ? await this.redis.get(this.sessionKey(user.id)) : null) ??
       this.local?.get(this.sessionKey(user.id)) ??
       null;
     // 撤销哨兵（改密后）不是真实会话，用户本人重新登录不应收到「被迫下线」提示
@@ -402,7 +402,7 @@ export class AuthService {
         message: '您的账号在其他设备登录，已被迫下线',
       });
     }
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       // 存储/覆盖当前 session
       await this.redis.set(
         this.sessionKey(user.id),
@@ -442,7 +442,7 @@ export class AuthService {
       if (payload.jti) {
         // 进程内镜像：Redis 故障时登出也必须立刻生效（S23 A3）
         this.local?.set(this.blacklistKey(payload.jti), '1', ttl);
-        if (this.redis.isEnabled) {
+        if (this.redis.isAvailable()) {
           await this.redis.set(this.blacklistKey(payload.jti), '1', ttl);
         }
       }
@@ -455,7 +455,7 @@ export class AuthService {
   }
 
   async isTokenBlacklisted(jti: string): Promise<boolean> {
-    if (!this.redis.isEnabled) return false;
+    if (!this.redis.isAvailable()) return false;
     const val = await this.redis.get(this.blacklistKey(jti));
     return val !== null;
   }
@@ -484,7 +484,7 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(newPassword, 10);
     await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
 
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       // 置为撤销哨兵而非删除：JwtAuthGuard 对无会话记录采取 fail-open，
       // 只有写入一个与任何 JWT 都不相等的值，旧 token 才会立即被拒。
       await this.redis.set(this.sessionKey(userId), REVOKED_SESSION, JWT_EXPIRES_IN_SECONDS);

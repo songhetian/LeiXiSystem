@@ -13,9 +13,9 @@ describe('usePermission', () => {
 
   describe('can()', () => {
     it('用户拥有该权限时返回 true', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: { permissions: ['employee:view', 'attendance:manage'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 
@@ -24,9 +24,9 @@ describe('usePermission', () => {
     });
 
     it('用户没有该权限时返回 false', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: { permissions: ['employee:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 
@@ -35,9 +35,9 @@ describe('usePermission', () => {
     });
 
     it('不传 code 时返回 false（安全默认）', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: { permissions: ['employee:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 
@@ -46,9 +46,9 @@ describe('usePermission', () => {
     });
 
     it('用户未登录（无 user）时返回 false', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: null,
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 
@@ -57,9 +57,9 @@ describe('usePermission', () => {
     });
 
     it('permissions 为空数组时返回 false', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: { permissions: [] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 
@@ -67,9 +67,9 @@ describe('usePermission', () => {
     });
 
     it('精确匹配，前缀不匹配不算通过', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: { permissions: ['employee:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 
@@ -79,7 +79,7 @@ describe('usePermission', () => {
     });
 
     it('不支持 system:manage 这种已废弃的合并权限 code（必须用细粒度 code）', () => {
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: {
           permissions: [
             'system:user:manage',
@@ -87,7 +87,7 @@ describe('usePermission', () => {
             'system:broadcast:manage',
           ],
         },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 

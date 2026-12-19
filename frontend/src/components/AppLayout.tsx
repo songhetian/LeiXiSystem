@@ -1,20 +1,22 @@
 'use client';
 
 import { useEffect, useState, useCallback, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, usePathname } from 'next/navigation';
-import AppSider from './AppSider';
+import AppSider, { AppSiderMobile } from './AppSider';
 import AppHeader from './AppHeader';
 import ProtectedRoute from './ProtectedRoute';
 import ErrorBoundary from './ErrorBoundary';
 import RouteProgress from './RouteProgress';
-import CommandPalette from './CommandPalette';
 import PageTabs from './PageTabs';
 import KeepAliveHost from './KeepAliveHost';
-import { useAuthStore } from '@/store/auth';
-import { useTabsStore } from '@/store/tabs';
+import { useAuth, useTabs } from '@/hooks/use-app-state';
 import { useSocket } from '@/hooks/use-socket';
 import { useResponsive } from '@/hooks/use-responsive';
 import { menuPathFor } from '@/config/navigation';
+
+// 命令面板依赖 framer-motion，仅在打开时才需要：动态加载避免进入全局首屏包
+const CommandPalette = dynamic(() => import('./CommandPalette'), { ssr: false });
 
 export interface AppLayoutProps {
   children: React.ReactNode;
@@ -31,10 +33,9 @@ export default function AppLayout({
 }: AppLayoutProps) {
   const router = useRouter();
   const pathname = usePathname() || '/';
-  const tabs = useTabsStore((s) => s.tabs);
+  const { tabs } = useTabs();
   const alivePaths = useMemo(() => tabs.map((t) => t.path), [tabs]);
-  const user = useAuthStore((s) => s.user);
-  const refreshUser = useAuthStore((s) => s.refreshUser);
+  const { user, refreshUser } = useAuth();
   const permissions = useMemo(() => user?.permissions ?? [], [user?.permissions]);
   const { isMobile } = useResponsive();
   const [siderVisible, setSiderVisible] = useState(false);
@@ -78,6 +79,11 @@ export default function AppLayout({
     setSiderVisible(false);
   }, []);
 
+  // 切到桌面端时收起移动端抽屉状态：否则再切回窄屏抽屉会莫名处于打开状态
+  useEffect(() => {
+    if (!isMobile) setSiderVisible(false);
+  }, [isMobile]);
+
   // 移动端抽屉：键盘用户无法点击遮罩关闭，补 Escape（WCAG SC 2.1.1 Keyboard）
   useEffect(() => {
     if (!isMobile || !siderVisible) return;
@@ -107,11 +113,10 @@ export default function AppLayout({
         )}
         {isMobile && (
           <>
-            <AppSider
+            <AppSiderMobile
               activeKey={activeMenu}
               onMenuClick={handleMenuClick}
               permissions={permissions}
-              isMobile={true}
               visible={siderVisible}
               onClose={closeSider}
             />
@@ -126,7 +131,7 @@ export default function AppLayout({
           </>
         )}
         <div className="app-main">
-          <AppHeader title={title} isMobile={isMobile} collapsed={!isMobile && collapsed} onMenuToggle={handleMenuToggle} />
+          <AppHeader title={title} collapsed={!isMobile && collapsed} onMenuToggle={handleMenuToggle} />
           <PageTabs />
           <main
             className="app-content"

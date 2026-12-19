@@ -418,4 +418,55 @@ describe('DateUtil', () => {
       );
     });
   });
+
+  describe('闰年 / 跨年 / 时区边界补充', () => {
+    it('parseBeijingDateTime 接受闰年 2 月 29 日，拒绝平年 2 月 29 日与 2 月 30 日', () => {
+      expect(parseBeijingDateTime('2024-02-29 10:00:00')?.toISOString()).toBe('2024-02-29T02:00:00.000Z');
+      expect(parseBeijingDateTime('2026-02-29 10:00:00')).toBeNull();
+      expect(parseBeijingDateTime('2024-02-30 10:00:00')).toBeNull();
+    });
+
+    it('calculateLeaveDays 含闰日跨月与跨年按自然日含首尾计算', () => {
+      expect(calculateLeaveDays('2024-02-28', '2024-03-01')).toBe(3);
+      expect(calculateLeaveDays('2026-12-31', '2027-01-01')).toBe(2);
+      expect(calculateLeaveDays('2024-02-29', '2024-02-29')).toBe(1);
+    });
+
+    it('monthRangeUtc 闰年 2 月结束为 3 月 1 日（左闭右开）', () => {
+      const feb2024 = monthRangeUtc('2024-02');
+      expect(feb2024.start.toISOString()).toBe('2024-02-01T00:00:00.000Z');
+      expect(feb2024.end.toISOString()).toBe('2024-03-01T00:00:00.000Z');
+    });
+
+    it('addMonthsUtc 支持负数月份并在闰年 2 月末收敛', () => {
+      expect(addMonthsUtc(new Date('2024-03-31T00:00:00.000Z'), -1).toISOString()).toBe(
+        '2024-02-29T00:00:00.000Z',
+      );
+      expect(addMonthsUtc(new Date('2026-03-31T00:00:00.000Z'), -1).toISOString()).toBe(
+        '2026-02-28T00:00:00.000Z',
+      );
+      expect(addMonthsUtc(new Date('2026-01-15T00:00:00.000Z'), -1).toISOString()).toBe(
+        '2025-12-15T00:00:00.000Z',
+      );
+    });
+
+    it('beijingDateTime 跨年加天：2026-12-31 06:00 +1 天 = 2026-12-31T22:00Z（北京 2027-01-01 06:00）', () => {
+      expect(
+        beijingDateTime(new Date('2026-12-31T00:00:00.000Z'), '06:00', 1).toISOString(),
+      ).toBe('2026-12-31T22:00:00.000Z');
+    });
+
+    it('beijingNow / beijingBusinessDate 跨年边界（UTC 16:00 = 北京次日 00:00）', () => {
+      const utcNewYearEve = new Date('2026-12-31T16:00:00.000Z');
+      expect(beijingNow(utcNewYearEve)).toEqual({ year: 2027, month: 1, day: 1 });
+      expect(beijingBusinessDate(utcNewYearEve).toISOString()).toBe('2027-01-01T00:00:00.000Z');
+    });
+
+    it('formatAvgTenure 月份四舍五入到 12 时进位为整年，不输出「1年12个月」', () => {
+      expect(formatAvgTenure(1.999)).toBe('2年');
+      expect(formatAvgTenure(0.999)).toBe('1年');
+      expect(formatAvgTenure(1.95)).toBe('1年11个月');
+      expect(formatAvgTenure(2.9999)).toBe('3年');
+    });
+  });
 });

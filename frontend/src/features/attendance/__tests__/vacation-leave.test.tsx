@@ -2,6 +2,7 @@ import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom';
 import VacationLeavePage from '@/features/attendance/pages/vacation-leave';
 import { attendanceApi } from '@/services/attendance';
+import { clearDataCache } from '@/hooks/use-cached-data';
 
 jest.mock('@/services/attendance', () => ({
   attendanceApi: {
@@ -196,6 +197,7 @@ const mockBalances = [
 describe('VacationLeavePage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearDataCache();
     (attendanceApi.getMyLeaves as jest.Mock).mockResolvedValue({
       code: 0,
       data: { list: mockLeaves, total: 2, page: 1, pageSize: 20 },

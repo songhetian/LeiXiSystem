@@ -130,6 +130,6 @@ describe('NotificationDropdown（通知下拉面板）', () => {
 
     await waitFor(() => expect(mockedNotificationApi.markRead).toHaveBeenCalledWith(1));
     // 审批类通知落到待办审批列表，不再是「点了没反应」
-    expect(mockPush).toHaveBeenCalledWith('/approval/todo');
+    expect(mockPush).toHaveBeenCalledWith('/approval/mine?tab=todo');
   });
 });

@@ -106,7 +106,9 @@ export function formatMoney(value: unknown, fallback = '--'): string {
   const n = typeof value === 'string' ? Number(value) : value;
   if (typeof n !== 'number' || !Number.isFinite(n)) return fallback;
   const fixed = Math.abs(n).toFixed(2);
-  const [int, dec] = fixed.split('.');
+  // 超过 toFixed 精度范围（|n| >= 1e21）时 toFixed 返回科学计数法且无小数部分，
+  // 兜底两位小数，避免拼出「1e+21.undefined」
+  const [int, dec = '00'] = fixed.split('.');
   const body = `${int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${dec}`;
   return n < 0 ? `-${body}` : body;
 }

@@ -12,6 +12,7 @@ import { systemApi, SysUser, SysRole } from '@/services/system';
 import { usePermission } from '@/hooks/use-permission';
 import { useDepartments, usePositions } from '@/hooks/use-departments';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { formatDateTime } from '@/lib/format';
 
 // 启用/停用状态统一走公共 StatusTag
@@ -29,7 +30,7 @@ interface UserListEnvelope {
 export default function SystemUsersPage() {
   const { can } = usePermission();
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
   const { departments } = useDepartments();
   const { positions } = usePositions();
 
@@ -37,7 +38,16 @@ export default function SystemUsersPage() {
   const cacheKey = `system:users:${pagination.current}:${pagination.pageSize}:${JSON.stringify(searchParams)}`;
   const { data: res, loading, error, revalidate } = useCachedData<UserListEnvelope>(
     cacheKey,
-    () => systemApi.listUsers({ page: pagination.current, pageSize: pagination.pageSize, ...searchParams }),
+    async () => {
+      const envelope = await systemApi.listUsers({
+        page: pagination.current,
+        pageSize: pagination.pageSize,
+        ...searchParams,
+      });
+      // 业务码非 0 视为失败，避免被渲染成「暂无用户」
+      if (envelope.code !== 0) throw new Error(envelope.message || '用户列表读取失败');
+      return envelope;
+    },
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];
@@ -128,7 +138,7 @@ export default function SystemUsersPage() {
         setEditVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '保存失败');
+        notifyError(res, '保存失败');
       }
     } catch (e) {
       notifyError(e, '保存失败');
@@ -152,7 +162,7 @@ export default function SystemUsersPage() {
         setRoleVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '分配失败');
+        notifyError(res, '分配失败');
       }
     } catch (e) {
       notifyError(e, '分配失败');
@@ -166,7 +176,7 @@ export default function SystemUsersPage() {
         Message.success('用户已删除');
         revalidate();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       notifyError(e, '删除失败');
@@ -199,7 +209,8 @@ export default function SystemUsersPage() {
       title: '操作',
       fixed: 'right',
       dataIndex: 'actions',
-      width: 260,
+      // 操作列收窄：编辑 / 分配角色 / 删除三个小号文字按钮 220 足够，给列表主体让出宽度
+      width: 220,
       render: (_: any, record: SysUser) => (
         // 按钮级权限：无 system:user:manage 时整组写操作不渲染（编辑含重置密码，分配角色走独立弹窗）
         <PermissionGate code="system:user:manage">
@@ -236,6 +247,7 @@ export default function SystemUsersPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}

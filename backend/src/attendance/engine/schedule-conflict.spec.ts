@@ -1,8 +1,13 @@
 import {
   crossDayOverlapMessage,
+  dateKey,
   isCrossDayOverlap,
+  MAX_SCHEDULE_BATCH_ITEMS,
+  MAX_SCHEDULE_BATCH_SPAN_DAYS,
+  previousDate,
   shiftEndMinute,
   shiftStartMinute,
+  spanDays,
   timeToMinute,
   type ShiftWindow,
 } from './schedule-conflict';
@@ -94,5 +99,49 @@ describe('crossDayOverlapMessage', () => {
     expect(message).toContain('22:00-次日06:00');
     expect(message).toContain('早班');
     expect(message).toContain('05:00');
+  });
+});
+
+describe('时间解析与日期边界', () => {
+  it('timeToMinute 边界：00:00 / 23:59 合法，24:00 / 12:60 / 负值 / 缺位非法', () => {
+    expect(timeToMinute('00:00')).toBe(0);
+    expect(timeToMinute('23:59')).toBe(1439);
+    expect(timeToMinute(' 09:05 ')).toBe(545);
+    expect(timeToMinute('24:00')).toBeNull();
+    expect(timeToMinute('12:60')).toBeNull();
+    expect(timeToMinute('-1:00')).toBeNull();
+    expect(timeToMinute('09:5')).toBeNull();
+    expect(timeToMinute('')).toBeNull();
+    expect(timeToMinute(null)).toBeNull();
+  });
+
+  it('跨天班次结束分钟 = 结束时刻 + 1440', () => {
+    expect(shiftEndMinute(shift({ startTime: '22:00', endTime: '06:00', isNextDay: true }))).toBe(1800);
+    expect(shiftEndMinute(shift({ startTime: '09:00', endTime: '18:00' }))).toBe(1080);
+  });
+
+  it('跨天重叠边界：次日结束时刻正好等于当日开始时刻不算重叠', () => {
+    const night = shift({ id: 1, startTime: '22:00', endTime: '06:00', isNextDay: true });
+    expect(isCrossDayOverlap(night, shift({ id: 2, startTime: '06:00', endTime: '14:00' }))).toBe(false);
+    expect(isCrossDayOverlap(night, shift({ id: 2, startTime: '05:59', endTime: '14:00' }))).toBe(true);
+    // 00:00 班次仍在夜班结束（次日 06:00）之前
+    expect(isCrossDayOverlap(night, shift({ id: 2, startTime: '00:00', endTime: '08:00' }))).toBe(true);
+  });
+
+  it('previousDate / dateKey 处理闰年 2 月 29 日与跨年', () => {
+    expect(dateKey(previousDate(new Date('2024-03-01T00:00:00.000Z')))).toBe('2024-02-29');
+    expect(dateKey(previousDate(new Date('2025-03-01T00:00:00.000Z')))).toBe('2025-02-28');
+    expect(dateKey(previousDate(new Date('2027-01-01T00:00:00.000Z')))).toBe('2026-12-31');
+  });
+
+  it('spanDays 支持跨年与闰年 366 天', () => {
+    expect(spanDays(new Date('2026-12-31T00:00:00.000Z'), new Date('2027-01-01T00:00:00.000Z'))).toBe(1);
+    expect(spanDays(new Date('2024-01-01T00:00:00.000Z'), new Date('2025-01-01T00:00:00.000Z'))).toBe(366);
+    expect(spanDays(new Date('2025-01-01T00:00:00.000Z'), new Date('2026-01-01T00:00:00.000Z'))).toBe(365);
+  });
+
+  it('批量排班上限常量为 500 条 / 366 天', () => {
+    expect(MAX_SCHEDULE_BATCH_ITEMS).toBe(500);
+    expect(MAX_SCHEDULE_BATCH_SPAN_DAYS).toBe(366);
   });
 });

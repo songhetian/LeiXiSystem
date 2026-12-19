@@ -51,12 +51,51 @@ describe('PunchMakeupService · 补卡时间按北京时间解析', () => {
       punchDate: new Date('2026-09-24'),
     });
     prisma.employee.findUnique = jest.fn().mockResolvedValue({ id: 11, userId: 7 });
-    prisma.punchMakeup.update = jest.fn().mockImplementation(({ data }: any) => ({ id: 1, ...data }));
+    prisma.punchMakeup.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    prisma.punchMakeup.findUnique = jest.fn().mockImplementationOnce(() => ({
+      id: 1,
+      employeeId: 11,
+      status: 'pending',
+      punchDate: new Date('2026-09-24'),
+    })).mockResolvedValue({ id: 1, status: 'pending' });
 
     await service.update(1, 7, { originalTime: '18:30' });
 
-    const data = prisma.punchMakeup.update.mock.calls[0][0].data;
+    const data = prisma.punchMakeup.updateMany.mock.calls[0][0].data;
     expect(data.originalTime.toISOString()).toBe('2026-09-24T10:30:00.000Z');
+    expect(prisma.punchMakeup.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 1, status: 'pending' } }),
+    );
+  });
+
+  it('update 并发状态已变更（CAS count=0）→ 拒绝修改，不覆盖审批状态', async () => {
+    prisma.punchMakeup.findUnique = jest.fn().mockResolvedValue({
+      id: 1,
+      employeeId: 11,
+      status: 'pending',
+      punchDate: new Date('2026-09-24'),
+    });
+    prisma.employee.findUnique = jest.fn().mockResolvedValue({ id: 11, userId: 7 });
+    prisma.punchMakeup.updateMany = jest.fn().mockResolvedValue({ count: 0 });
+
+    await expect(service.update(1, 7, { reason: '改名' })).rejects.toMatchObject({
+      response: { code: 2103 },
+    });
+  });
+
+  it('remove 并发状态已变更（CAS count=0）→ 拒绝删除，不删掉审批中的记录', async () => {
+    prisma.punchMakeup.findUnique = jest.fn().mockResolvedValue({
+      id: 1,
+      employeeId: 11,
+      status: 'pending',
+      punchDate: new Date('2026-09-24'),
+    });
+    prisma.employee.findUnique = jest.fn().mockResolvedValue({ id: 11, userId: 7 });
+    prisma.punchMakeup.deleteMany = jest.fn().mockResolvedValue({ count: 0 });
+
+    await expect(service.remove(1, 7)).rejects.toMatchObject({
+      response: { code: 2103 },
+    });
   });
 });
 

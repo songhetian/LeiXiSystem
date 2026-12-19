@@ -1,16 +1,19 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Modal, Button, Select, Input, InputNumber, Form, Space } from '@arco-design/web-react';
 import StatusTag from '@/components/StatusTag';
 import PageContainer from '@/components/PageContainer';
 import ProTable from '@/components/ProTable';
+import TableEmpty from '@/components/TableEmpty';
 import type { ProTableColumn } from '@/components/ProTable';
 import type { SearchFieldConfig } from '@/components/SearchForm';
 import { PermissionGate } from '@/components/PermissionGate';
 import { financeApi, ExpenseStandard, ExpenseStandardCreateDto, ExpenseStandardUpdateDto } from '@/services/finance';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { exportToExcel } from '@/lib/excel';
 import { todayStr, formatMoney } from '@/lib/format';
 
@@ -28,7 +31,8 @@ export default function ExpenseStandardsPage() {
   const canManage = can('finance:expense-standard:manage');
 
   // 筛选条件
-  const [filters, setFilters] = useState<{ category: string; status: string; keyword: string }>({
+  // 筛选条件写进 URL：刷新/分享后分类/状态/关键词不丢
+  const [filters, setFilters] = useUrlFilters<{ category: string; status: string; keyword: string }>({
     category: '',
     status: '',
     keyword: '',
@@ -144,7 +148,7 @@ export default function ExpenseStandardsPage() {
           form.resetFields();
           revalidate();
         } else {
-          Message.error(res.message || '操作失败');
+          notifyError(res, '操作失败');
         }
       } else {
         const dto: ExpenseStandardCreateDto = {
@@ -161,7 +165,7 @@ export default function ExpenseStandardsPage() {
           form.resetFields();
           revalidate();
         } else {
-          Message.error(res.message || '操作失败');
+          notifyError(res, '操作失败');
         }
       }
     } catch {
@@ -194,7 +198,7 @@ export default function ExpenseStandardsPage() {
             Message.success(toEnable ? '已启用' : '已停用');
             revalidate();
           } else {
-            Message.error(res.message || '操作失败');
+            notifyError(res, '操作失败');
           }
         } catch {
           Message.error('操作失败');
@@ -215,7 +219,7 @@ export default function ExpenseStandardsPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -225,8 +229,8 @@ export default function ExpenseStandardsPage() {
   };
 
   // 导出当前（筛选后的）费用标准数据
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `费用标准_${todayStr()}.xlsx`,
       '费用标准',
       [
@@ -242,7 +246,7 @@ export default function ExpenseStandardsPage() {
         },
       ],
       data,
-    )) {
+    ))) {
       Message.info('当前没有可导出的费用标准数据');
     }
   };
@@ -298,21 +302,19 @@ export default function ExpenseStandardsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={expenseSearchFields}
+        searchInitialValues={filters}
         onSearch={handleSearch}
         onReset={handleReset}
         searchDebounceMs={300}
         searchInlineActions
-        toolbar={[
-          {
-            key: 'standards-add',
-            label: '+ 新建费用标准',
-            onClick: () => openModal('add'),
-            disabled: !canManage,
-          },
+        // 无管理权限不渲染新建入口（与其他列表页一致）
+        toolbar={canManage
+          ? [{ key: 'standards-add', label: '新建费用标准', type: 'primary', onClick: () => openModal('add') }]
+          : []}
+        secondaryActions={[
+          { key: 'export', label: '导出 Excel', onClick: handleExport },
         ]}
-        showExport
-        onExport={handleExport}
-        emptyElement={<span className="text-text-3">暂无费用标准数据</span>}
+        emptyElement={<TableEmpty>暂无费用标准数据</TableEmpty>}
       />
 
       {/* 新建 / 编辑弹窗 */}

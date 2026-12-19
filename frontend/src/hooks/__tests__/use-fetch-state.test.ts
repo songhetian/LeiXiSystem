@@ -138,6 +138,52 @@ describe('useFetchState', () => {
     });
   });
 
+  describe('reset 竞态与卸载守卫', () => {
+    it('reset 后迟到的旧请求响应不得写回（不会清空后又冒出旧数据）', async () => {
+      const { result } = renderHook(() => useFetchState<string>('initial'));
+
+      let resolveOld!: (v: string) => void;
+      const oldRun = result.current.run(
+        () => new Promise<string>((r) => { resolveOld = r; }),
+      );
+
+      act(() => result.current.reset());
+      expect(result.current.data).toBe('initial');
+      expect(result.current.loading).toBe(false);
+
+      await act(async () => {
+        resolveOld('旧数据');
+        await oldRun;
+      });
+      expect(result.current.data).toBe('initial');
+      expect(result.current.loading).toBe(false);
+    });
+
+    it('卸载后在途请求返回不产生状态更新/控制台告警', async () => {
+      const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { result, unmount } = renderHook(() => useFetchState<string>());
+
+      let resolveIt!: (v: string) => void;
+      let pending!: Promise<string | null>;
+      act(() => {
+        pending = result.current.run(
+          () => new Promise<string>((r) => { resolveIt = r; }),
+        );
+      });
+      unmount();
+      await act(async () => {
+        resolveIt('late');
+        await pending;
+      });
+
+      const actWarnings = consoleSpy.mock.calls.filter((c) =>
+        String(c[0]).includes('act(') || String(c[0]).includes('unmounted'),
+      );
+      expect(actWarnings).toHaveLength(0);
+      consoleSpy.mockRestore();
+    });
+  });
+
   describe('连续 run', () => {
     it('第二次 run 会清除之前的 error', async () => {
       const { result } = renderHook(() => useFetchState<string>());

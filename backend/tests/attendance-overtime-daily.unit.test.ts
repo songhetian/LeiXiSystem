@@ -1,10 +1,8 @@
-// 考勤日报 · 加班按日类型拆分 + 无排班日加班 + min(申请,实际) 封顶 + 无薪假天数
-// （缺陷 P0-2 / P2-9 的服务层落地）
+// 考勤日报 · 加班不再从打卡推算（ADR-0041）
 //
 // 规格：
-//  - 加班分钟 = min(已批加班申请, 实际超时)；无已批申请 → 0（严格按规格）
-//  - 平日/休息日/法定节假日分桶，供算薪取 1.5/2/3 倍
-//  - 无排班的休息日/法定节假日到岗也要生成日报（否则加班费漏发）
+//  - 加班时长以已批加班申请的起止时间为准，日报加班字段统一写 0（保留列兼容历史数据）
+//  - 无排班的休息日/法定节假日到岗仍生成日报（记录出勤事实），但不计加班
 //  - 日报记 unpaidLeaveDays（无薪假天数），月报/算薪据此只让无薪假取消全勤奖
 import { Prisma } from '@prisma/client';
 import { AttendanceDailyService } from '../src/attendance/attendance-daily.service';
@@ -16,6 +14,7 @@ function createMockPrisma() {
     leaveRecord: { findMany: jest.fn() },
     punchLog: { findMany: jest.fn() },
     punchMakeup: { findMany: jest.fn() },
+    attendanceFieldWork: { findMany: jest.fn().mockResolvedValue([]) },
     overtimeRecord: { findMany: jest.fn() },
     holiday: { findMany: jest.fn() },
     attendanceDaily: { upsert: jest.fn(), findMany: jest.fn(), count: jest.fn() },
@@ -50,7 +49,7 @@ function bj(date: string, time: string): Date {
   return new Date(`${date}T${String(h - 8).padStart(2, '0')}:${String(m).padStart(2, '0')}:00.000Z`);
 }
 
-describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
+describe('AttendanceDailyService · 日报不再推算加班（ADR-0041）', () => {
   let service: AttendanceDailyService;
   let prisma: ReturnType<typeof createMockPrisma>;
   let dataScope: { visibleScope: jest.Mock };
@@ -66,6 +65,7 @@ describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
       { getSettings: jest.fn().mockResolvedValue({}) } as any,
     );
     prisma.punchMakeup.findMany.mockResolvedValue([]);
+    prisma.attendanceFieldWork.findMany.mockResolvedValue([]);
     prisma.overtimeRecord.findMany.mockResolvedValue([]);
     prisma.holiday.findMany.mockResolvedValue([]);
     prisma.employee.findMany.mockResolvedValue([]);
@@ -73,30 +73,14 @@ describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
     prisma.leaveRecord.findMany.mockResolvedValue([]);
   });
 
-  it('平日加班：实际 90 分钟、已批 60 分钟 → 计 60 分钟（严格 min）', async () => {
+  it('平日实际超时 90 分钟且有已批申请 → 日报加班字段仍写 0（不读申请、不推算）', async () => {
     prisma.schedule.findMany.mockResolvedValue([schedule('2026-08-10')]);
     prisma.punchLog.findMany.mockResolvedValue([
       { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '08:55') },
       { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '19:30') },
     ]);
     prisma.overtimeRecord.findMany.mockResolvedValue([
-      { employeeId: 1, overtimeDate: new Date('2026-08-10'), hours: new Prisma.Decimal(1) },
-    ]);
-
-    await service.recalculate({ startDate: '2026-08-10', endDate: '2026-08-10', userId: 1 });
-
-    const data = prisma.attendanceDaily.upsert.mock.calls[0][0].update;
-    expect(data.overtimeMinutes).toBe(60);
-    expect(data.overtimeWeekdayMinutes).toBe(60);
-    expect(data.overtimeWeekendMinutes).toBe(0);
-    expect(data.overtimeHolidayMinutes).toBe(0);
-  });
-
-  it('平日加班：实际 90 分钟但无已批加班申请 → 计 0 分钟', async () => {
-    prisma.schedule.findMany.mockResolvedValue([schedule('2026-08-10')]);
-    prisma.punchLog.findMany.mockResolvedValue([
-      { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '08:55') },
-      { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '19:30') },
+      { employeeId: 1, overtimeDate: new Date('2026-08-10'), hours: new Prisma.Decimal(1.5) },
     ]);
 
     await service.recalculate({ startDate: '2026-08-10', endDate: '2026-08-10', userId: 1 });
@@ -104,18 +88,19 @@ describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
     const data = prisma.attendanceDaily.upsert.mock.calls[0][0].update;
     expect(data.overtimeMinutes).toBe(0);
     expect(data.overtimeWeekdayMinutes).toBe(0);
+    expect(data.overtimeWeekendMinutes).toBe(0);
+    expect(data.overtimeHolidayMinutes).toBe(0);
+    // 日报重算链路不再查询加班申请（加班由月报/工作台直接读申请）
+    expect(prisma.overtimeRecord.findMany).not.toHaveBeenCalled();
   });
 
-  it('休息日（周末）无排班到岗 → 生成日报，加班计入休息日桶', async () => {
+  it('休息日（周末）无排班到岗 → 仍生成日报记录出勤事实，但加班字段为 0', async () => {
     // 2026-08-02 为周日，无排班
     prisma.schedule.findMany.mockResolvedValue([]);
     prisma.employee.findMany.mockResolvedValue([EMP]);
     prisma.punchLog.findMany.mockResolvedValue([
       { employeeNo: 'EMP0001', punchTime: bj('2026-08-02', '09:00') },
       { employeeNo: 'EMP0001', punchTime: bj('2026-08-02', '17:33') },
-    ]);
-    prisma.overtimeRecord.findMany.mockResolvedValue([
-      { employeeId: 1, overtimeDate: new Date('2026-08-02'), hours: new Prisma.Decimal(10) },
     ]);
 
     await service.recalculate({ startDate: '2026-08-02', endDate: '2026-08-02', userId: 1 });
@@ -124,12 +109,13 @@ describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
     const call = prisma.attendanceDaily.upsert.mock.calls[0][0];
     expect(call.where.employeeId_workDate.workDate).toEqual(new Date('2026-08-02'));
     expect(call.create.status).toBe('weekend');
-    expect(call.create.overtimeWeekendMinutes).toBe(513);
+    expect(call.create.overtimeMinutes).toBe(0);
+    expect(call.create.overtimeWeekendMinutes).toBe(0);
     expect(call.create.overtimeWeekdayMinutes).toBe(0);
     expect(call.create.overtimeHolidayMinutes).toBe(0);
   });
 
-  it('法定节假日无排班到岗 → 加班计入法定桶（3 倍）', async () => {
+  it('法定节假日无排班到岗 → 生成日报（状态 holiday），加班字段为 0', async () => {
     prisma.schedule.findMany.mockResolvedValue([]);
     prisma.employee.findMany.mockResolvedValue([EMP]);
     prisma.holiday.findMany.mockResolvedValue([
@@ -139,15 +125,13 @@ describe('AttendanceDailyService · 加班日类型与封顶（P0-2）', () => {
       { employeeNo: 'EMP0001', punchTime: bj('2026-10-01', '09:00') },
       { employeeNo: 'EMP0001', punchTime: bj('2026-10-01', '12:00') },
     ]);
-    prisma.overtimeRecord.findMany.mockResolvedValue([
-      { employeeId: 1, overtimeDate: new Date('2026-10-01'), hours: new Prisma.Decimal(3) },
-    ]);
 
     await service.recalculate({ startDate: '2026-10-01', endDate: '2026-10-01', userId: 1 });
 
     const call = prisma.attendanceDaily.upsert.mock.calls[0][0];
     expect(call.create.status).toBe('holiday');
-    expect(call.create.overtimeHolidayMinutes).toBe(180);
+    expect(call.create.overtimeMinutes).toBe(0);
+    expect(call.create.overtimeHolidayMinutes).toBe(0);
     expect(call.create.overtimeWeekdayMinutes).toBe(0);
     expect(call.create.overtimeWeekendMinutes).toBe(0);
   });

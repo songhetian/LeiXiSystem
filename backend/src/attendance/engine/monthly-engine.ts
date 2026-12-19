@@ -5,15 +5,15 @@
 //  - 出勤天数 = **真正出勤**的日报数（请假 / 周末 / 法定节假日不计），餐补以此为准
 //  - 迟到/早退次数统计；缺勤天数统计；请假时长统计（并单独汇总无薪假部分）
 //  - 加班按日类型分桶：平日 / 休息日 / 法定节假日（算薪分别取 1.5 / 2 / 3 倍）
+//  - 加班小时来自**已批加班申请**（ADR-0041），不再从日报的打卡推算分钟累加
+
+import { round2 } from '../../common/money.util';
 
 export interface DailyRecord {
   workDate: string;
   status: 'normal' | 'late' | 'early' | 'late_early' | 'absent' | 'half_absent' | 'abnormal' | 'makeup' | 'holiday' | 'leave' | 'weekend';
   lateMinutes: number;
   earlyMinutes: number;
-  overtimeWeekdayMinutes: number;
-  overtimeWeekendMinutes: number;
-  overtimeHolidayMinutes: number;
   leaveMinutes: number;
   unpaidLeaveMinutes: number;
   /** 当天实际工作时长（分钟）；缺省按 0，旧调用方无需改动 */
@@ -82,6 +82,17 @@ export interface MonthlyOptions {
    * 0 / 缺省 = 关闭。只影响 lateToAbsentDays，不改动 absentDays 与迟到次数。
    */
   lateToAbsentCount?: number;
+  /**
+   * 加班小时（按日类型分桶），来自**已批加班申请**（ADR-0041）。
+   * 缺省全 0 —— 日报不再推算加班，月报加班完全以申请口径为准。
+   */
+  overtimeHours?: { weekday: number; weekend: number; holiday: number };
+}
+
+/** 数值兜底：NaN / ±Infinity / 非数字统一归 0，避免脏分钟数污染月报合计 */
+function finiteOrZero(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
 }
 
 export function buildMonthly(dailies: DailyRecord[], options: MonthlyOptions = {}): MonthlyResult {
@@ -101,9 +112,6 @@ export function buildMonthly(dailies: DailyRecord[], options: MonthlyOptions = {
   let missingOutCount = 0;
   let leaveMinutes = 0;
   let unpaidLeaveMinutes = 0;
-  let weekdayMinutes = 0;
-  let weekendMinutes = 0;
-  let holidayMinutes = 0;
 
   for (const d of dailies) {
     if (ATTENDED_STATUSES.has(d.status)) {
@@ -122,18 +130,19 @@ export function buildMonthly(dailies: DailyRecord[], options: MonthlyOptions = {
       absentDays++;
     }
 
+    const lateMinutes = finiteOrZero(d.lateMinutes);
     if (d.status === 'late' || d.status === 'late_early') {
       lateCount++;
       const level = d.lateLevel ?? 'normal';
       if (level === 'serious') {
         seriousLateCount++;
-        seriousLateMinutes += d.lateMinutes;
+        seriousLateMinutes += lateMinutes;
       } else if (level === 'absent_late') {
         // 旷工迟到同时计入严重迟到分项：它的迟到分钟必然 ≥ 严重阈值，
         // 若只记「旷工迟到」而漏记严重迟到，两列相加会和迟到总数对不上。
         absentLateCount++;
         seriousLateCount++;
-        seriousLateMinutes += d.lateMinutes;
+        seriousLateMinutes += lateMinutes;
       }
     }
     if (d.status === 'early' || d.status === 'late_early') {
@@ -142,20 +151,23 @@ export function buildMonthly(dailies: DailyRecord[], options: MonthlyOptions = {
     if (d.missingIn) missingInCount++;
     if (d.missingOut) missingOutCount++;
 
-    workMinutes += Math.max(0, Math.floor(Number(d.workMinutes ?? 0)));
-    totalLateMinutes += d.lateMinutes;
-    totalEarlyMinutes += d.earlyMinutes;
-    leaveMinutes += d.leaveMinutes;
-    unpaidLeaveMinutes += d.unpaidLeaveMinutes;
-    weekdayMinutes += d.overtimeWeekdayMinutes;
-    weekendMinutes += d.overtimeWeekendMinutes;
-    holidayMinutes += d.overtimeHolidayMinutes;
+    workMinutes += Math.max(0, Math.floor(finiteOrZero(d.workMinutes ?? 0)));
+    totalLateMinutes += lateMinutes;
+    totalEarlyMinutes += finiteOrZero(d.earlyMinutes);
+    leaveMinutes += finiteOrZero(d.leaveMinutes);
+    unpaidLeaveMinutes += finiteOrZero(d.unpaidLeaveMinutes);
   }
 
   // 迟到累计折算旷工：只在阈值 >0 时生效，且向下取整（不满一档不折算，避免"3 次迟到扣 1 天"变成"1 次也算"）
-  const lateToAbsentCount = Math.floor(Number(options.lateToAbsentCount ?? 0));
+  const lateToAbsentCount = Math.floor(finiteOrZero(options.lateToAbsentCount ?? 0));
   const lateToAbsentDays =
     lateToAbsentCount > 0 ? Math.floor(lateCount / lateToAbsentCount) : 0;
+
+  // 加班小时由已批加班申请按日类型传入（ADR-0041），总加班 = 三桶之和
+  const overtimeWeekdayHours = round2(finiteOrZero(options.overtimeHours?.weekday ?? 0));
+  const overtimeWeekendHours = round2(finiteOrZero(options.overtimeHours?.weekend ?? 0));
+  const overtimeHolidayHours = round2(finiteOrZero(options.overtimeHours?.holiday ?? 0));
+  const overtimeHours = round2(overtimeWeekdayHours + overtimeWeekendHours + overtimeHolidayHours);
 
   return {
     workDays,
@@ -178,9 +190,9 @@ export function buildMonthly(dailies: DailyRecord[], options: MonthlyOptions = {
     leaveMinutes,
     unpaidLeaveMinutes,
     // 总加班小时由三桶定点相加得出，保证「总 = 分项之和」
-    overtimeHours: (weekdayMinutes + weekendMinutes + holidayMinutes) / 60,
-    overtimeWeekdayHours: weekdayMinutes / 60,
-    overtimeWeekendHours: weekendMinutes / 60,
-    overtimeHolidayHours: holidayMinutes / 60,
+    overtimeHours,
+    overtimeWeekdayHours,
+    overtimeWeekendHours,
+    overtimeHolidayHours,
   };
 }

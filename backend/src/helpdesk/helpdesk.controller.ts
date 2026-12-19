@@ -55,12 +55,15 @@ export class HelpdeskTicketsController {
 
   @Get()
   @RequirePermission('helpdesk:view')
-  async list(@Query() query: unknown) {
+  async list(@Query() query: unknown, @Req() req: RequestContext) {
     const parsed = ticketListSchema.safeParse(query);
     if (!parsed.success) {
       throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: parsed.error.issues[0]?.message ?? '参数校验失败' });
     }
-    const result = await this.helpdeskService.listTickets(parsed.data);
+    const result = await this.helpdeskService.listTickets({
+      ...parsed.data,
+      userId: req.user?.id,
+    });
     return { code: 0, message: 'ok', data: result };
   }
 

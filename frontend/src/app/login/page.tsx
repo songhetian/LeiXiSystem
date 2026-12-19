@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { Form, Input, Button, Typography, Message, Alert, Checkbox } from '@arco-design/web-react';
 import { authApi } from '@/services/auth';
-import { useAuthStore } from '@/store/auth';
+import { useAuth } from '@/hooks/use-app-state';
 import { useSystemInfo } from '@/hooks/use-system-info';
 
 /**
@@ -17,7 +17,7 @@ const REMEMBER_KEY = 'lx-remember-username';
 
 export default function LoginPage() {
   const router = useRouter();
-  const setUser = useAuthStore((s) => s.setUser);
+  const { setUser } = useAuth();
   const { info: systemInfo } = useSystemInfo();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -178,7 +178,7 @@ export default function LoginPage() {
               disabled={!canSubmit}
               style={{ fontWeight: 500 }}
             >
-              {loading ? '登录中...' : '登录'}
+              {loading ? '登录中…' : '登录'}
             </Button>
           </Form>
 

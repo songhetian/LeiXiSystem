@@ -32,6 +32,7 @@ jest.mock('@/services/attendance', () => ({
     exportMonthlyUrl: jest.fn(
       (month: string) => `/api/v1/reports/attendance-monthly/export?month=${month}`,
     ),
+    exportCompanyReport: jest.fn(),
   },
 }));
 
@@ -84,7 +85,7 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, error, searchFields, toolbar, pagination, onSearch, onPageChange }: any) => (
+  default: ({ columns, data, rowKey, loading, error, searchFields, toolbar, secondaryActions, pagination, onSearch, onPageChange }: any) => (
     <div data-testid="pro-table" data-loading={loading} data-error={error ?? ''}>
       {searchFields && (
         <div data-testid="search-area">
@@ -97,6 +98,15 @@ jest.mock('@/components/ProTable', () => ({
         <div data-testid="toolbar">
           {toolbar.map((t: any) => (
             <button key={t.key} data-testid={`toolbar-${t.key}`} onClick={t.onClick}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {secondaryActions && (
+        <div data-testid="secondary-actions">
+          {secondaryActions.map((t: any) => (
+            <button key={t.key} data-testid={`secondary-${t.key}`} onClick={t.onClick}>
               {t.label}
             </button>
           ))}
@@ -150,6 +160,8 @@ const mockRecords = [
     absentDays: 0,
     leaveMinutes: 240,
     overtimeHours: 8,
+    outingHours: 1.5,
+    tripHours: 3,
     status: 'draft',
     confirmedBy: null,
     confirmedAt: null,
@@ -216,6 +228,8 @@ describe('AttendanceMonthlyPage', () => {
       expect(screen.getByTestId('col-absentDays')).toHaveTextContent('缺勤天数');
       expect(screen.getByTestId('col-leaveDetails')).toHaveTextContent('请假明细');
       expect(screen.getByTestId('col-overtimeHours')).toHaveTextContent('加班时长');
+      expect(screen.getByTestId('col-tripHours')).toHaveTextContent('出差时长');
+      expect(screen.getByTestId('col-outingHours')).toHaveTextContent('外出时长');
       expect(screen.getByTestId('col-status')).toHaveTextContent('状态');
       expect(screen.getByTestId('col-operation')).toHaveTextContent('操作');
     });
@@ -246,6 +260,8 @@ describe('AttendanceMonthlyPage', () => {
       // 没有分桶明细时回落成汇总小时数：240 分钟 => 4.0h
       expect(screen.getByTestId('cell-1-leaveDetails')).toHaveTextContent('4.0h');
       expect(screen.getByTestId('cell-1-overtimeHours')).toHaveTextContent('8h');
+      expect(screen.getByTestId('cell-1-tripHours')).toHaveTextContent('3h');
+      expect(screen.getByTestId('cell-1-outingHours')).toHaveTextContent('1.5h');
     });
 
     it('renders status tag for monthly status', async () => {
@@ -263,7 +279,7 @@ describe('AttendanceMonthlyPage', () => {
         expect(screen.getByTestId('toolbar-generate')).toBeInTheDocument();
       });
       expect(screen.getByTestId('toolbar-generate')).toHaveTextContent('生成月报');
-      expect(screen.getByTestId('toolbar-export')).toHaveTextContent('导出 Excel');
+      expect(screen.getByTestId('secondary-export')).toHaveTextContent('导出 Excel');
     });
 
     it('renders search fields for filtering', async () => {
@@ -451,7 +467,7 @@ describe('AttendanceMonthlyPage', () => {
       expect(screen.getByTestId('cell-1-operation').querySelector('button')).toBeNull();
       expect(screen.getByTestId('cell-2-operation').querySelector('button')).toBeNull();
       // 导出为查看类动作，不受考勤管理权限点限制
-      expect(screen.getByTestId('toolbar-export')).toBeInTheDocument();
+      expect(screen.getByTestId('secondary-export')).toBeInTheDocument();
     });
   });
 
@@ -461,10 +477,15 @@ describe('AttendanceMonthlyPage', () => {
       const { exportToExcel } = jest.requireMock('@/lib/excel') as any;
       render(<AttendanceMonthlyPage />);
       await waitFor(() => {
-        expect(screen.getByTestId('toolbar-export')).toBeInTheDocument();
+        expect(screen.getByTestId('secondary-export')).toBeInTheDocument();
       });
-      await user.click(screen.getByTestId('toolbar-export'));
+      await user.click(screen.getByTestId('secondary-export'));
       expect(exportToExcel).toHaveBeenCalled();
+      // 导出列包含出差时长/外出时长
+      const [, , columns] = (exportToExcel as jest.Mock).mock.calls[0];
+      const byTitle = (title: string) => columns.find((c: any) => c.title === title);
+      expect(byTitle('出差时长(小时)').value(mockRecords[0])).toBe(3);
+      expect(byTitle('外出时长(小时)').value(mockRecords[0])).toBe(1.5);
     });
 
     it('导出会翻页取全量（后端 pageSize 上限 100，写 10000 会被静默截断成第一页）', async () => {
@@ -488,7 +509,7 @@ describe('AttendanceMonthlyPage', () => {
       render(<AttendanceMonthlyPage />);
       await waitFor(() => expect(screen.getAllByTestId('table-row')).toHaveLength(20));
 
-      await user.click(screen.getByTestId('toolbar-export'));
+      await user.click(screen.getByTestId('secondary-export'));
 
       await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
       const [, , , exported] = (exportToExcel as jest.Mock).mock.calls[0];
@@ -498,6 +519,44 @@ describe('AttendanceMonthlyPage', () => {
         .filter((p: any) => p.pageSize !== 20)
         .map((p: any) => p.page);
       expect(pages).toEqual([1, 2]);
+    });
+  });
+
+  describe('导出公司考勤报表', () => {
+    it('按当前筛选月份转起止日期并带部门调用导出接口', async () => {
+      window.history.replaceState({}, '', '/attendance/reports?month=2026-02&departmentId=1');
+      const createSpy = jest.fn(() => 'blob:monthly-report');
+      const revokeSpy = jest.fn();
+      Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createSpy });
+      Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: revokeSpy });
+      (attendanceApi.exportCompanyReport as jest.Mock).mockResolvedValue(new Blob(['xlsx']));
+
+      const user = userEvent.setup();
+      render(<AttendanceMonthlyPage />);
+      await waitFor(() => expect(screen.getByTestId('secondary-export-company')).toBeInTheDocument());
+      await user.click(screen.getByTestId('secondary-export-company'));
+
+      await waitFor(() =>
+        expect(attendanceApi.exportCompanyReport).toHaveBeenCalledWith({
+          startDate: '2026-02-01',
+          endDate: '2026-02-28',
+          departmentId: 1,
+        }),
+      );
+      expect(createSpy).toHaveBeenCalled();
+      expect(revokeSpy).toHaveBeenCalledWith('blob:monthly-report');
+    });
+
+    it('导出失败时提示错误文案', async () => {
+      const { Message } = jest.requireActual('@arco-design/web-react');
+      const errorSpy = jest.spyOn(Message, 'error').mockImplementation(() => ({}) as any);
+      (attendanceApi.exportCompanyReport as jest.Mock).mockRejectedValueOnce(new Error('导出失败'));
+      const user = userEvent.setup();
+      render(<AttendanceMonthlyPage />);
+      await waitFor(() => expect(screen.getByTestId('secondary-export-company')).toBeInTheDocument());
+      await user.click(screen.getByTestId('secondary-export-company'));
+      await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('导出失败'));
+      errorSpy.mockRestore();
     });
   });
 
@@ -541,14 +600,14 @@ describe('AttendanceMonthlyPage', () => {
       const user = userEvent.setup();
       render(<AttendanceMonthlyPage />);
       await waitFor(() => {
-        expect(screen.getByTestId('toolbar-export')).toBeInTheDocument();
+        expect(screen.getByTestId('secondary-export')).toBeInTheDocument();
       });
 
       (attendanceApi.getMonthlyList as jest.Mock).mockResolvedValueOnce({
         code: 500,
         message: '导出取数失败',
       });
-      await user.click(screen.getByTestId('toolbar-export'));
+      await user.click(screen.getByTestId('secondary-export'));
 
       await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('导出取数失败'));
       expect(exportToExcel).not.toHaveBeenCalled();

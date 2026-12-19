@@ -7,6 +7,7 @@ import { clearDataCache } from '@/hooks/use-cached-data';
 jest.mock('@/services/attendance', () => ({
   attendanceApi: {
     getMyBalances: jest.fn(),
+    getCompTimeBalance: jest.fn(),
   },
 }));
 
@@ -74,8 +75,15 @@ jest.mock('@arco-design/web-react', () => {
   const Tag = ({ color, children }: any) => (
     <span data-testid="tag" data-color={color}>{children}</span>
   );
+  const Card = ({ title, children }: any) => (
+    <div>
+      <h3>{title}</h3>
+      {children}
+    </div>
+  );
+  const Space = ({ children }: any) => <div>{children}</div>;
   const Message = { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() };
-  return { Tag, Message };
+  return { Tag, Card, Space, Message };
 });
 
 const mockBalances = [
@@ -139,6 +147,27 @@ describe('VacationBalancePage', () => {
       code: 0,
       data: mockBalances,
     });
+    (attendanceApi.getCompTimeBalance as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        accruedHours: 24,
+        usedHours: 4,
+        balanceHours: 20,
+        bySource: [
+          { source: 'overtime', accruedDays: 2, usedDays: 0.5, balanceDays: 1.5 },
+          { source: 'manual', accruedDays: 1, usedDays: 0, balanceDays: 1 },
+        ],
+        overtimeRecords: [],
+        leaveRecords: [],
+      },
+    });
+  });
+
+  it('展示调休余额分来源明细（ADR-0044）', async () => {
+    render(<VacationBalancePage />);
+    await waitFor(() => expect(screen.getByText('调休余额（分来源）')).toBeInTheDocument());
+    expect(screen.getByText(/加班转调休：1.5 天/)).toBeInTheDocument();
+    expect(screen.getByText(/手工发放：1 天/)).toBeInTheDocument();
   });
 
   it('不渲染冗余页面大标题（顶部已有全局面包屑）', () => {
@@ -163,10 +192,11 @@ describe('VacationBalancePage', () => {
     expect(screen.getByText('3')).toBeInTheDocument();
   });
 
-  it('renders remaining days tag', async () => {
+  it('renders remaining days as semantic text', async () => {
     render(<VacationBalancePage />);
+    // 10 - 3 = 7.0 天，用语义色文字而非 Arco 默认红绿 Tag
     await waitFor(() => {
-      expect(screen.getAllByTestId('tag').length).toBeGreaterThan(0);
+      expect(screen.getByText('7.0 天')).toBeInTheDocument();
     });
   });
 

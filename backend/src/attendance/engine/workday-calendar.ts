@@ -1,7 +1,7 @@
 // S07b · 考勤日历（domain 纯函数，零框架依赖）
 //
-// 依据：CONTEXT.md「加班费：平日 1.5 / 休息日 2 / 法定节假日 3 倍」、
-//      spec §2.2「加班分钟 = min(加班申请时长, 实际超出班次下班后的打卡时长)」。
+// 依据：CONTEXT.md「加班费：平日 1.5 / 休息日 2 / 法定节假日 3 倍」（ADR-0041 起加班时长
+//      以已批加班申请的起止时间为准，日类型只决定倍率）。
 //
 // 为什么需要独立的日历数据：仅凭星期几判不出「当天算什么日」——
 // 法定节假日逐年由国务院公布，且存在调休上班的周六（原工作日被挪走）、
@@ -16,12 +16,6 @@ export type HolidayDayType = 'holiday' | 'rest' | 'workday';
 /** 业务日以 UTC 午夜存储，日历键一律用 UTC 日期 */
 export function holidayKey(workDate: Date): string {
   return workDate.toISOString().slice(0, 10);
-}
-
-export interface OvertimeMinutesByDayType {
-  weekday: number;
-  weekend: number;
-  holiday: number;
 }
 
 /**
@@ -50,16 +44,4 @@ export function dayTypeFlags(
 ): { isWeekend: boolean; isHoliday: boolean } {
   const t = resolveDayType(workDate, calendar);
   return { isWeekend: t === 'weekend', isHoliday: t === 'holiday' };
-}
-
-/** 把某日的加班分钟归入唯一桶（三桶之和恒等于入参，不重复计入） */
-export function splitOvertimeMinutes(
-  totalMinutes: number,
-  dayType: DayType,
-): OvertimeMinutesByDayType {
-  return {
-    weekday: dayType === 'weekday' ? totalMinutes : 0,
-    weekend: dayType === 'weekend' ? totalMinutes : 0,
-    holiday: dayType === 'holiday' ? totalMinutes : 0,
-  };
 }

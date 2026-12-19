@@ -140,7 +140,15 @@ describe('LoginRateLimitService - Redis 可用时仍走 Redis', () => {
       isEnabled: true,
       isAvailable: jest.fn().mockReturnValue(true),
       get: jest.fn(async (key: string) => (key.includes('user:admin') ? String(counter) : null)),
+      mget: jest.fn(async (keys: string[]) =>
+        keys.map((key) => (key.includes('user:admin') ? String(counter) : null)),
+      ),
       incr: jest.fn(async () => {
+        counter += 1;
+        return counter;
+      }),
+      // 生产实现：Lua 原子完成 INCR + 首次 EXPIRE（1 RTT）
+      incrWithTtl: jest.fn(async (_key: string, _ttl: number) => {
         counter += 1;
         return counter;
       }),
@@ -154,24 +162,27 @@ describe('LoginRateLimitService - Redis 可用时仍走 Redis', () => {
 
   afterEach(() => local.onModuleDestroy());
 
-  it('registerFailure 走 Redis INCR，首次计数时设置窗口过期', async () => {
+  it('registerFailure 用 incrWithTtl 一次 RTT 原子计数（不再分步 incr + expire）', async () => {
     const first = await service.registerFailure('admin');
-    expect(redis.incr).toHaveBeenCalledWith('login:fail:user:admin');
-    expect(redis.expire).toHaveBeenCalledWith('login:fail:user:admin', service.usernameWindowSec);
+    expect(redis.incrWithTtl).toHaveBeenCalledWith('login:fail:user:admin', service.usernameWindowSec);
+    expect(redis.incr).not.toHaveBeenCalled();
+    expect(redis.expire).not.toHaveBeenCalled();
     expect(first.userCount).toBe(1);
 
     await service.registerFailure('admin');
-    // 非首次自增不再刷新过期时间
-    expect(redis.expire).toHaveBeenCalledTimes(1);
+    expect(redis.incrWithTtl).toHaveBeenCalledTimes(2);
     // Redis 可用时不应写本地窗口
     expect(local.get('login:fail:user:admin')).toBeNull();
   });
 
-  it('assertNotBlocked 从 Redis 读取计数，达阈值即 429', async () => {
+  it('assertNotBlocked 用一次 MGET 取用户名与 IP 计数，达阈值即 429', async () => {
     counter = service.usernameMaxAttempts;
 
-    await expectRateLimited(service.assertNotBlocked('admin'));
-    expect(redis.get).toHaveBeenCalledWith('login:fail:user:admin');
+    await expectRateLimited(service.assertNotBlocked('admin', '10.0.0.2'));
+    expect(redis.mget).toHaveBeenCalledWith(['login:fail:user:admin', 'login:fail:ip:10.0.0.2']);
+    // 两个维度合并成一次往返，不再逐个 GET
+    expect(redis.mget).toHaveBeenCalledTimes(1);
+    expect(redis.get).not.toHaveBeenCalled();
   });
 
   it('reset 同时清理 Redis key', async () => {

@@ -4,6 +4,7 @@ import '@testing-library/jest-dom';
 import EmployeeListPage, { toEmployeeListQuery } from '@/features/employee/pages/list';
 import { employeeApi, employeeTagApi } from '@/services/employee';
 import { systemApi } from '@/services/system';
+import { attendanceApi } from '@/services/attendance';
 import { clearDataCache } from '@/hooks/use-cached-data';
 import { clearDictCache } from '@/hooks/use-dict';
 import { useAuthStore } from '@/store/auth';
@@ -65,6 +66,12 @@ jest.mock('@/services/system', () => ({
   },
 }));
 
+jest.mock('@/services/attendance', () => ({
+  attendanceApi: {
+    getAttendanceGroups: jest.fn(),
+  },
+}));
+
 jest.mock('@/lib/excel', () => ({
   exportToExcel: jest.fn(),
 }));
@@ -83,7 +90,7 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, searchFields, toolbar, pagination, onSearch, onPageChange }: any) => (
+  default: ({ columns, data, rowKey, loading, searchFields, toolbar, secondaryActions, pagination, onSearch, onPageChange }: any) => (
     <div data-testid="pro-table" data-loading={loading}>
       {searchFields && (
         <div data-testid="search-area">
@@ -95,6 +102,15 @@ jest.mock('@/components/ProTable', () => ({
       {toolbar && (
         <div data-testid="toolbar">
           {toolbar.map((t: any) => (
+            <button key={t.key} data-testid={`toolbar-${t.key}`} onClick={t.onClick}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {secondaryActions && (
+        <div data-testid="toolbar-secondary">
+          {secondaryActions.map((t: any) => (
             <button key={t.key} data-testid={`toolbar-${t.key}`} onClick={t.onClick}>
               {t.label}
             </button>
@@ -207,7 +223,7 @@ describe('EmployeeListPage', () => {
     clearDictCache();
     jest.clearAllMocks();
     // 默认以管理员视角渲染（写按钮可见）；无权限用例内单独覆盖
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: ADMIN_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: ADMIN_USER }); return typeof sel === 'function' ? sel(state) : state; });
     (employeeApi.getList as jest.Mock).mockResolvedValue({
       code: 0,
       message: 'ok',
@@ -233,6 +249,11 @@ describe('EmployeeListPage', () => {
         { id: 1, name: '工程师' },
         { id: 2, name: '产品经理' },
       ],
+    });
+    (attendanceApi.getAttendanceGroups as jest.Mock).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: { list: [{ id: 1, name: '早班组' }], total: 1 },
     });
     (employeeTagApi.list as jest.Mock).mockResolvedValue({
       code: 0,
@@ -441,6 +462,7 @@ describe('EmployeeListPage', () => {
       expect(screen.getByTestId('modal-field-name')).toBeInTheDocument();
       expect(screen.getByTestId('modal-field-departmentId')).toBeInTheDocument();
       expect(screen.getByTestId('modal-field-positionId')).toBeInTheDocument();
+      expect(screen.getByTestId('modal-field-attendanceGroupId')).toBeInTheDocument();
       expect(screen.getByTestId('modal-field-hireDate')).toBeInTheDocument();
       expect(screen.getByTestId('modal-field-phone')).toBeInTheDocument();
       expect(screen.getByTestId('modal-field-salary')).toBeInTheDocument();
@@ -460,6 +482,7 @@ describe('EmployeeListPage', () => {
       expect(screen.getByTestId('modal-option-departmentId-2')).toHaveTextContent('产品部');
       expect(screen.getByTestId('modal-option-positionId-1')).toHaveTextContent('工程师');
       expect(screen.getByTestId('modal-option-positionId-2')).toHaveTextContent('产品经理');
+      expect(screen.getByTestId('modal-option-attendanceGroupId-1')).toHaveTextContent('早班组');
     });
 
     it('calls employeeApi.create when confirming add', async () => {
@@ -903,7 +926,7 @@ describe('EmployeeListPage', () => {
 
   describe('按钮级权限（PermissionGate）', () => {
     it('普通员工（仅 employee:view）看不到新增/导入/编辑/离职等写按钮', async () => {
-      mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: STAFF_USER });
+      mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: STAFF_USER }); return typeof sel === 'function' ? sel(state) : state; });
       render(<EmployeeListPage />);
       await waitFor(() => {
         expect(screen.getAllByTestId('table-row')).toHaveLength(3);

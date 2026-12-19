@@ -1,6 +1,6 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import AttendanceSettingsPage from '@/app/(dashboard)/attendance/settings/page';
+import AttendanceSettingsPage from '@/features/attendance/pages/settings';
 import { attendanceApi } from '@/services/attendance';
 import { clearDataCache } from '@/hooks/use-cached-data';
 
@@ -8,6 +8,11 @@ jest.mock('@/services/attendance', () => ({
   attendanceApi: {
     getSettings: jest.fn(),
     updateSettings: jest.fn(),
+    getOvertimeRules: jest.fn(),
+    getOvertimeRuleEmployeeOptions: jest.fn(),
+    upsertDepartmentOvertimeRule: jest.fn(),
+    upsertEmployeeOvertimeRule: jest.fn(),
+    deleteOvertimeRule: jest.fn(),
   },
 }));
 
@@ -31,6 +36,10 @@ jest.mock('@arco-design/web-react', () => {
   const InputNumber = ({ value }: any) => (
     <input data-testid="input-number" readOnly value={value ?? ''} />
   );
+  const Select = ({ value }: any) => (
+    <input data-testid="select" readOnly value={Array.isArray(value) ? value.join(',') : value ?? ''} />
+  );
+  const Input = ({ value }: any) => <input data-testid="input" readOnly value={value ?? ''} />;
   const Card = ({ title, children }: any) => (
     <div>
       <h3>{title}</h3>
@@ -58,13 +67,32 @@ jest.mock('@arco-design/web-react', () => {
   );
   const Empty = ({ description }: any) => <div>{description}</div>;
   const Skeleton = () => null;
-  return { Form, InputNumber, Card, Space, Button, Message, Grid, Result, Empty, Skeleton };
+  return { Form, InputNumber, Input, Select, Card, Space, Button, Message, Grid, Result, Empty, Skeleton };
 });
 
 describe('AttendanceSettingsPage（考勤设置）', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     clearDataCache();
+    (attendanceApi.getOvertimeRules as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        global: {
+          overtimeRate: 1.5,
+          overtimeWeekdayRate: null,
+          overtimeWeekendRate: null,
+          overtimeHolidayRate: null,
+          overtimeCompensationMode: 'keep',
+          overtimeKeepExpireAction: 'comp_time',
+          resignPendingAction: 'overtime_pay',
+          compTimeCashoutRate: 1,
+          compTimeCashableSources: 'overtime',
+        },
+        departments: [],
+        employees: [],
+        options: { departments: [], employees: [] },
+      },
+    });
   });
 
   it('加载成功后渲染设置表单', async () => {
@@ -137,5 +165,49 @@ describe('AttendanceSettingsPage（考勤设置）', () => {
 
     await waitFor(() => expect(screen.getByText('网络异常')).toBeInTheDocument());
     expect(screen.queryByText('打卡规则')).not.toBeInTheDocument();
+  });
+
+  it('支持 URL 预填覆盖范围与目标（员工档案快捷跳转）', async () => {
+    window.history.pushState({}, '', '/attendance/settings?scope=employee&targetId=9');
+    (attendanceApi.getSettings as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        lateThreshold: 30,
+        earlyThreshold: 30,
+        earlyClockInMinutes: 60,
+        makeupDaysLimit: 30,
+        makeupMonthlyLimit: 3,
+      },
+    });
+    (attendanceApi.getOvertimeRules as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        global: {
+          overtimeRate: 1.5,
+          overtimeWeekdayRate: null,
+          overtimeWeekendRate: null,
+          overtimeHolidayRate: null,
+          overtimeCompensationMode: 'keep',
+          overtimeKeepExpireAction: 'comp_time',
+          resignPendingAction: 'overtime_pay',
+          compTimeCashoutRate: 1,
+          compTimeCashableSources: 'overtime',
+        },
+        departments: [],
+        employees: [],
+        options: {
+          departments: [],
+          employees: [{ id: 9, name: '张三', employeeNo: 'E009', departmentId: 1 }],
+        },
+      },
+    });
+
+    render(<AttendanceSettingsPage />);
+
+    await waitFor(() => expect(screen.getByText('打卡规则')).toBeInTheDocument());
+    const selects = screen.getAllByTestId('select').map((el) => (el as HTMLInputElement).value);
+    expect(selects).toContain('employee');
+    expect(selects).toContain('9');
+    window.history.pushState({}, '', '/');
   });
 });

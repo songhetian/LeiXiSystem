@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import SystemLogsPage from '@/features/system/pages/logs';
 import { systemApi } from '@/services/system';
@@ -17,8 +17,9 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, searchFields, pagination }: any) => (
-    <div data-testid="pro-table" data-loading={loading}>
+  default: ({ columns, data, rowKey, loading, error, onRetry, searchFields, pagination }: any) => (
+    <div data-testid="pro-table" data-loading={loading} data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       {searchFields && (
         <div data-testid="search-area">
           {searchFields.map((f: any) => (
@@ -87,5 +88,30 @@ describe('系统操作日志页', () => {
     });
     expect(screen.getByTestId('cell-9-createdAt')).toHaveTextContent('2026-09-28 18:36');
     expect(screen.queryByText(/2026-09-28T10:36:44/)).toBeNull();
+  });
+
+  it('日志业务码非 0 时展示错误态，点击重试可恢复', async () => {
+    (systemApi.listLogs as jest.Mock).mockResolvedValueOnce({
+      code: 500,
+      message: '操作日志读取失败',
+      data: null,
+    });
+    render(<SystemLogsPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '操作日志读取失败');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
+      expect(screen.getAllByTestId('table-row')).toHaveLength(1);
+    });
+  });
+
+  it('日志接口 reject 时展示错误信息', async () => {
+    (systemApi.listLogs as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    render(<SystemLogsPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+    });
   });
 });

@@ -82,7 +82,7 @@ export default function TagsPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           notifyError(e, '删除失败');
@@ -114,7 +114,7 @@ export default function TagsPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       notifyError(e, '操作失败');
@@ -123,8 +123,8 @@ export default function TagsPage() {
     }
   };
 
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `员工标签_${todayStr()}.xlsx`,
       '员工标签',
       [
@@ -133,7 +133,7 @@ export default function TagsPage() {
         { title: '排序', value: (t: EmployeeTag) => t.sortOrder },
       ],
       tags,
-    )) {
+    ))) {
       Message.info('当前没有可导出的标签数据');
     }
   };

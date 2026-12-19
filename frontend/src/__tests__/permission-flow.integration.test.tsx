@@ -26,7 +26,7 @@ describe('权限流程集成测试', () => {
   describe('场景1：普通员工登录 → 访问薪资页 → 403', () => {
     it('无 payroll:view 权限的用户访问 /payroll 显示 403', () => {
       mockPathname = '/payroll';
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         isAuthenticated: true,
         checkAuth: () => Promise.resolve(true),
         user: {
@@ -34,7 +34,7 @@ describe('权限流程集成测试', () => {
           name: '普通员工',
           permissions: ['employee:view', 'attendance:view', 'approval:todo:view'],
         },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       render(
         <ProtectedRoute>
@@ -49,11 +49,11 @@ describe('权限流程集成测试', () => {
 
     it('403 页面有返回首页按钮，点击可跳转', () => {
       mockPathname = '/payroll';
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         isAuthenticated: true,
         checkAuth: () => Promise.resolve(true),
         user: { id: 2, name: '普通员工', permissions: ['employee:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       render(
         <ProtectedRoute>
@@ -106,11 +106,11 @@ describe('权限流程集成测试', () => {
     testCases.forEach(({ path, label }) => {
       it(`管理员访问 ${path} (${label}) 正常显示`, () => {
         mockPathname = path;
-        (useAuthStore as unknown as jest.Mock).mockReturnValue({
+        (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
           isAuthenticated: true,
           checkAuth: () => Promise.resolve(true),
           user: { id: 1, name: '管理员', permissions: adminPerms },
-        });
+        }); return typeof sel === 'function' ? sel(state) : state; });
 
         const testId = `page-${path.replace(/\//g, '-')}`;
         render(
@@ -128,11 +128,11 @@ describe('权限流程集成测试', () => {
   describe('场景3：未登录 → 访问任意页面 → 重定向登录', () => {
     it('未登录用户访问受保护页面时重定向到 /login', async () => {
       mockPathname = '/employees';
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         isAuthenticated: false,
         checkAuth: () => Promise.resolve(false),
         user: null,
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       render(
         <ProtectedRoute>
@@ -147,11 +147,11 @@ describe('权限流程集成测试', () => {
 
     it('未登录时显示加载中，而非直接 403', () => {
       mockPathname = '/system';
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         isAuthenticated: false,
         checkAuth: () => new Promise(() => {}),
         user: null,
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       render(
         <ProtectedRoute>
@@ -178,11 +178,11 @@ describe('权限流程集成测试', () => {
         </ProtectedRoute>,
       );
 
-      mockUseAuthStore.mockReturnValue({
+      mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
         isAuthenticated: true,
         checkAuth: () => Promise.resolve(true),
         user: { id: 3, name: '用户A', permissions: ['employee:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       rerender(
         <ProtectedRoute>
@@ -192,11 +192,11 @@ describe('权限流程集成测试', () => {
       expect(screen.getByText('403')).toBeInTheDocument();
 
       // 权限更新后：有薪资权限
-      mockUseAuthStore.mockReturnValue({
+      mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
         isAuthenticated: true,
         checkAuth: () => Promise.resolve(true),
         user: { id: 3, name: '用户A', permissions: ['employee:view', 'payroll:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       rerender(
         <ProtectedRoute>
@@ -216,9 +216,9 @@ describe('权限流程集成测试', () => {
       const { renderHook, act } = require('@testing-library/react');
       const { usePermission } = require('@/hooks/use-permission');
 
-      (useAuthStore as unknown as jest.Mock).mockReturnValue({
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => { const state = ({
         user: { permissions: ['employee:view', 'employee:manage'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
 
       const { result } = renderHook(() => usePermission());
 

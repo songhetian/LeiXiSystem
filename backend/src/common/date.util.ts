@@ -74,9 +74,14 @@ export function calculateTenure(hireDate: Date, now: Date = new Date()): {
 }
 
 export function formatAvgTenure(totalYears: number): string {
-  const years = Math.floor(totalYears);
+  let years = Math.floor(totalYears);
   const remainingMonths = (totalYears - years) * 12;
-  const months = Math.round(remainingMonths);
+  let months = Math.round(remainingMonths);
+  // 月份四舍五入可能到 12（如 1.999 年），必须进位为整年，不能输出「1年12个月」
+  if (months === 12) {
+    years += 1;
+    months = 0;
+  }
 
   const parts: string[] = [];
   if (years > 0) parts.push(`${years}年`);

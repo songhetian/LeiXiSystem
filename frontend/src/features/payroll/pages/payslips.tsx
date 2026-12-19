@@ -14,6 +14,7 @@ import {
 import { payrollApi, PayrollRun } from '@/services/payroll';
 import { notificationApi } from '@/services/notification';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { useDepartments } from '@/hooks/use-departments';
 import { usePermission } from '@/hooks/use-permission';
 import { useSystemInfo } from '@/hooks/use-system-info';
@@ -52,7 +53,10 @@ const statusMap: Record<string, { label: string; color: string }> = {
  */
 export default function PayslipsPage() {
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>(
+    {},
+    { numberKeys: ['departmentId', 'runId'] },
+  );
   const [detailId, setDetailId] = useState<number | null>(null);
   const [detailVisible, setDetailVisible] = useState(false);
   const [notifying, setNotifying] = useState(false);
@@ -350,6 +354,8 @@ export default function PayslipsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
+        searchColumn={4}
         onSearch={handleSearch}
         onReset={handleReset}
         pagination={pageResult}

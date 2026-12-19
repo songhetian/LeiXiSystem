@@ -66,6 +66,8 @@ export function useFetchState<T>(initialData: T | null = null): UseFetchStateRes
   }, []);
 
   const reset = useCallback(() => {
+    // 递增序号：重置后迟到的旧请求不得再把数据/错误写回（否则清空后突然冒出旧数据）
+    seqRef.current += 1;
     setState({ data: initialData, loading: false, error: null });
   }, [initialData]);
 

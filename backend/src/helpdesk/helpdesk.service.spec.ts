@@ -206,3 +206,199 @@ describe('HelpdeskService - 错误码不得复用考勤域 2001（班次语义�
     expect(messageOf(payload.code)).toBe('该 SLA 已被工单使用，无法删除');
   });
 });
+describe('HelpdeskService - listTickets 数据范围隔离', () => {
+  let prisma: ReturnType<typeof createMockPrisma>;
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    prisma.employee.findMany.mockResolvedValue([]);
+    prisma.user = { findMany: jest.fn().mockResolvedValue([]) };
+    prisma.helpdeskTicket.findMany.mockResolvedValue([]);
+    prisma.helpdeskTicket.count.mockResolvedValue(0);
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('全量范围（管理员）不追加范围过滤', async () => {
+    const dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: true, ids: [] }) } as any;
+    const service = new HelpdeskService(prisma, dataScope);
+
+    await service.listTickets({ userId: 1 });
+
+    expect(prisma.helpdeskTicket.findMany.mock.calls[0][0].where).toEqual({});
+  });
+
+  it('部门范围：只返回可见部门成员提交或指派的工单', async () => {
+    const dataScope = {
+      visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [3, 4] }),
+    } as any;
+    prisma.user.findMany.mockResolvedValue([{ id: 10 }, { id: 11 }]);
+    const service = new HelpdeskService(prisma, dataScope);
+
+    await service.listTickets({ userId: 5 });
+
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
+      where: { departmentId: { in: [3, 4] } },
+      select: { id: true },
+    });
+    const where = prisma.helpdeskTicket.findMany.mock.calls[0][0].where;
+    expect(where.AND[0].OR).toEqual([
+      { requesterId: { in: [5, 10, 11] } },
+      { assigneeId: { in: [5, 10, 11] } },
+    ]);
+  });
+
+  it('仅本人范围：只返回自己提交或被指派的工单', async () => {
+    const dataScope = {
+      visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [], selfEmployeeId: 9 }),
+    } as any;
+    const service = new HelpdeskService(prisma, dataScope);
+
+    await service.listTickets({ userId: 5 });
+
+    const where = prisma.helpdeskTicket.findMany.mock.calls[0][0].where;
+    expect(where.AND[0].OR).toEqual([
+      { requesterId: { in: [5] } },
+      { assigneeId: { in: [5] } },
+    ]);
+  });
+
+  it('无可见范围（无部门且未绑定员工）时 fail-closed 返回空集且不查库', async () => {
+    const dataScope = {
+      visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [] }),
+    } as any;
+    const service = new HelpdeskService(prisma, dataScope);
+
+    const result = await service.listTickets({ userId: 5 });
+
+    expect(result.list).toEqual([]);
+    expect(result.total).toBe(0);
+    expect(prisma.helpdeskTicket.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('HelpdeskService - 数据范围边界与过滤组合', () => {
+  let prisma: ReturnType<typeof createMockPrisma>;
+  let service: HelpdeskService;
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    (prisma as any).user = { findMany: jest.fn().mockResolvedValue([]) };
+    prisma.helpdeskTicket.findMany.mockResolvedValue([]);
+    prisma.helpdeskTicket.count.mockResolvedValue(0);
+    prisma.employee.findMany.mockResolvedValue([]);
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('部门范围：可见部门用户与本人去重合并后作为 OR 条件', async () => {
+    const dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [10, 11] }) } as any;
+    service = new HelpdeskService(prisma, dataScope);
+    (prisma as any).user.findMany.mockResolvedValue([{ id: 5 }, { id: 6 }, { id: 6 }, { id: 7 }]);
+
+    await service.listTickets({ userId: 5 });
+
+    expect((prisma as any).user.findMany).toHaveBeenCalledWith({
+      where: { departmentId: { in: [10, 11] } },
+      select: { id: true },
+    });
+    const where = prisma.helpdeskTicket.findMany.mock.calls[0][0].where;
+    expect(where.AND).toEqual([
+      { OR: [{ requesterId: { in: [5, 6, 7] } }, { assigneeId: { in: [5, 6, 7] } }] },
+    ]);
+  });
+
+  it('部门范围但部门内无用户：仍保留本人可见（只看到自己提交/被指派的）', async () => {
+    const dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [10] }) } as any;
+    service = new HelpdeskService(prisma, dataScope);
+    (prisma as any).user.findMany.mockResolvedValue([]);
+
+    await service.listTickets({ userId: 5 });
+
+    const where = prisma.helpdeskTicket.findMany.mock.calls[0][0].where;
+    expect(where.AND[0].OR).toEqual([
+      { requesterId: { in: [5] } },
+      { assigneeId: { in: [5] } },
+    ]);
+  });
+
+  it('部门范围为空且未绑定员工：fail-closed 保留 pageSize 返回空集', async () => {
+    const dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [] }) } as any;
+    service = new HelpdeskService(prisma, dataScope);
+
+    const result = await service.listTickets({ userId: 5, page: 3, pageSize: 25 });
+
+    expect(result).toEqual({ list: [], total: 0, page: 1, pageSize: 25 });
+    expect((prisma as any).user.findMany).not.toHaveBeenCalled();
+    expect(prisma.helpdeskTicket.findMany).not.toHaveBeenCalled();
+    expect(prisma.helpdeskTicket.count).not.toHaveBeenCalled();
+  });
+
+  it('仅本人范围（selfEmployeeId）时不查部门用户，只按本人过滤', async () => {
+    const dataScope = {
+      visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [10, 11], selfEmployeeId: 3 }),
+    } as any;
+    service = new HelpdeskService(prisma, dataScope);
+
+    await service.listTickets({ userId: 5 });
+
+    expect((prisma as any).user.findMany).not.toHaveBeenCalled();
+    const where = prisma.helpdeskTicket.findMany.mock.calls[0][0].where;
+    expect(where.AND[0].OR).toEqual([
+      { requesterId: { in: [5] } },
+      { assigneeId: { in: [5] } },
+    ]);
+  });
+
+  it('全量范围不追加数据范围条件；业务过滤条件保持完整', async () => {
+    const dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: true, ids: [] }) } as any;
+    service = new HelpdeskService(prisma, dataScope);
+
+    await service.listTickets({
+      userId: 5,
+      status: 'open',
+      priority: 'high',
+      assigneeId: 2,
+      page: 2,
+      pageSize: 15,
+    });
+
+    const args = prisma.helpdeskTicket.findMany.mock.calls[0][0];
+    expect(args.where).toEqual({ status: 'open', priority: 'high', assigneeId: 2 });
+    expect(args.skip).toBe(15);
+    expect(args.take).toBe(15);
+  });
+
+  it('业务过滤与部门范围同时存在时 AND 同时保留两者', async () => {
+    const dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: false, ids: [10] }) } as any;
+    service = new HelpdeskService(prisma, dataScope);
+    (prisma as any).user.findMany.mockResolvedValue([{ id: 6 }]);
+
+    await service.listTickets({ userId: 5, status: 'open', priority: 'high' });
+
+    const where = prisma.helpdeskTicket.findMany.mock.calls[0][0].where;
+    expect(where.status).toBe('open');
+    expect(where.priority).toBe('high');
+    expect(where.AND).toEqual([
+      { OR: [{ requesterId: { in: [5, 6] } }, { assigneeId: { in: [5, 6] } }] },
+    ]);
+  });
+
+  it('未传 userId 时不解析数据范围（内部调用兼容），也不追加范围条件', async () => {
+    const dataScope = { visibleScope: jest.fn() } as any;
+    service = new HelpdeskService(prisma, dataScope);
+
+    await service.listTickets({ status: 'open' });
+
+    expect(dataScope.visibleScope).not.toHaveBeenCalled();
+    expect(prisma.helpdeskTicket.findMany.mock.calls[0][0].where).toEqual({ status: 'open' });
+  });
+
+  it('未注入 DataScopeService 时保持旧行为不加范围限制', async () => {
+    service = new HelpdeskService(prisma);
+
+    await service.listTickets({ userId: 5, status: 'open' });
+
+    expect(prisma.helpdeskTicket.findMany.mock.calls[0][0].where).toEqual({ status: 'open' });
+  });
+});

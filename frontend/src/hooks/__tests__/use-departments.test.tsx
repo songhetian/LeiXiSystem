@@ -78,6 +78,22 @@ describe('useDepartments', () => {
       );
     });
   });
+
+  it('业务码非 0 同样显式提示并降级为空数组（不静默）', async () => {
+    (systemApi.listDepartments as jest.Mock).mockResolvedValue({
+      code: 5001,
+      message: '无权访问',
+    });
+    const { result } = renderHook(() => useDepartments());
+
+    await waitFor(() => {
+      expect(notifyError).toHaveBeenCalledWith(
+        expect.any(Error),
+        '部门数据加载失败，请刷新重试',
+      );
+    });
+    expect(result.current.departments).toEqual([]);
+  });
 });
 
 describe('usePositions', () => {
@@ -97,5 +113,18 @@ describe('usePositions', () => {
       expect(result.current.positions).toEqual(mockPositions);
     });
     expect(systemApi.listPositions).toHaveBeenCalledTimes(1);
+  });
+
+  it('业务码非 0 时显式提示并降级为空数组', async () => {
+    (systemApi.listPositions as jest.Mock).mockResolvedValue({ code: 5001, message: '无权访问' });
+    const { result } = renderHook(() => usePositions());
+
+    await waitFor(() => {
+      expect(notifyError).toHaveBeenCalledWith(
+        expect.any(Error),
+        '岗位数据加载失败，请刷新重试',
+      );
+    });
+    expect(result.current.positions).toEqual([]);
   });
 });

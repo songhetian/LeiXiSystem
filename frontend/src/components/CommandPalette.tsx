@@ -6,9 +6,9 @@ import useFocusTrap from '@/hooks/use-focus-trap';
 import { motion, AnimatePresence } from 'framer-motion';
 import { IconSearch, IconCommand, IconUser } from '@arco-design/web-react/icon';
 import { paletteCommandsFor, toneOfGroup } from '@/config/navigation';
-import { usePaletteStore } from '@/store/palette';
-import { useAuthStore } from '@/store/auth';
+import { useAuth, usePalette } from '@/hooks/use-app-state';
 import { employeeApi, type Employee } from '@/services/employee';
+import { useCachedData } from '@/hooks/use-cached-data';
 
 /** 结果条目：页面命令 + 员工实体搜索统一结构 */
 interface PaletteEntry {
@@ -29,19 +29,15 @@ const EMPLOYEE_PAGE_SIZE = 5;
 
 export default function CommandPalette() {
   const router = useRouter();
-  const open = usePaletteStore((s) => s.open);
-  const togglePalette = usePaletteStore((s) => s.toggle);
-  const setOpen = usePaletteStore((s) => s.setOpen);
-  const permissions = useAuthStore((s) => s.user?.permissions);
+  const { open, toggle: togglePalette, setOpen } = usePalette();
+  const { user } = useAuth();
+  const permissions = user?.permissions;
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   // 自绘浮层没有 Arco Modal 那套焦点管理，靠 hook 补齐（打开收焦点 / Tab 循环 / 关闭还焦点）
   const panelRef = useFocusTrap<HTMLDivElement>(open);
   const listRef = useRef<HTMLDivElement>(null);
-  // 员工搜索竞态防护：只有最新一次请求允许写结果
-  const searchSeq = useRef(0);
 
   // 可见页面命令：由导航真值源派生并按权限过滤
   const commands = useMemo(() => paletteCommandsFor(permissions ?? undefined), [permissions]);
@@ -54,48 +50,58 @@ export default function CommandPalette() {
         e.stopPropagation();
         togglePalette();
       }
-      if (e.key === 'Escape' && usePaletteStore.getState().open) {
+      if (e.key === 'Escape' && open) {
         setOpen(false);
       }
     };
     document.addEventListener('keydown', handleKeyDown, true);
     return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [togglePalette, setOpen]);
+  }, [togglePalette, setOpen, open]);
 
-  // 打开时重置查询、选中项与员工结果（焦点交给 useFocusTrap，避免两处各聚焦一次）
+  // 打开时重置查询与选中项（焦点交给 useFocusTrap，避免两处各聚焦一次）
   useEffect(() => {
     if (open) {
       setQuery('');
       setSelectedIndex(0);
-      setEmployees([]);
     }
   }, [open]);
 
   // 卸载时复位开关：登出/路由卸载后 store 不残留 open=true（也隔离测试间状态）
   useEffect(() => () => setOpen(false), [setOpen]);
 
-  // 员工实体搜索：防抖 + RequestID 防竞态；无权限 / 查询过短直接清空
+  // 员工实体搜索：防抖后把关键字作为 cacheKey 走共享缓存（自动去重与防竞态）
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   useEffect(() => {
     const q = query.trim();
-    const canSearch = open && q.length >= MIN_EMPLOYEE_QUERY
-      && (permissions?.includes('employee:view') ?? false);
-    if (!canSearch) {
-      setEmployees([]);
+    if (!open || q.length < MIN_EMPLOYEE_QUERY) {
+      setDebouncedQuery('');
       return;
     }
-    const seq = ++searchSeq.current;
-    const timer = setTimeout(() => {
-      employeeApi
-        .getList({ keyword: q, page: 1, pageSize: EMPLOYEE_PAGE_SIZE })
-        .then((res) => {
-          if (searchSeq.current === seq) setEmployees(res.data?.list ?? []);
-        })
-        .catch(() => {
-          if (searchSeq.current === seq) setEmployees([]);
-        });
-    }, EMPLOYEE_DEBOUNCE_MS);
+    const timer = setTimeout(() => setDebouncedQuery(q), EMPLOYEE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, open, permissions]);
+  }, [query, open]);
+
+  const canSearchEmployees =
+    open &&
+    debouncedQuery === query.trim() &&
+    debouncedQuery.length >= MIN_EMPLOYEE_QUERY &&
+    (permissions?.includes('employee:view') ?? false);
+  const { data: employeeResults, error: employeeError } = useCachedData<Employee[]>(
+    `employees:palette:${debouncedQuery || 'none'}`,
+    async () => {
+      const res = await employeeApi.getList({
+        keyword: debouncedQuery,
+        page: 1,
+        pageSize: EMPLOYEE_PAGE_SIZE,
+      });
+      // 业务码非 0 视为失败，避免静默显示「未找到匹配结果」
+      if (res.code !== 0) throw new Error(res.message || '员工搜索失败');
+      return res.data?.list ?? [];
+    },
+    { enabled: canSearchEmployees, staleTime: 30_000, revalidateOnFocus: false },
+  );
+  const employees = canSearchEmployees ? employeeResults ?? [] : [];
+  const employeeSearchFailed = canSearchEmployees && !!employeeError;
 
   // 模糊匹配搜索（label + group + keywords）
   const filteredCommands = useMemo(() => {
@@ -147,7 +153,8 @@ export default function CommandPalette() {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex((prev) => Math.min(prev + 1, flatList.length - 1));
+      // 结果为空时保持 0，避免选中项变成 -1 后新结果到达无法回车选中
+      setSelectedIndex((prev) => Math.min(prev + 1, Math.max(0, flatList.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIndex((prev) => Math.max(prev - 1, 0));
@@ -210,7 +217,9 @@ export default function CommandPalette() {
             {/* 结果列表 */}
             <div ref={listRef} role="listbox" aria-label="命令结果" className="cmdk-list">
               {flatList.length === 0 ? (
-                <div className="cmdk-empty">未找到匹配结果</div>
+                <div className="cmdk-empty">
+                  {employeeSearchFailed ? '员工搜索失败，请稍后重试' : '未找到匹配结果'}
+                </div>
               ) : (
                 groupedResults.map(([group, items]) => {
                   // 分组与条目同色（业务域色），与侧栏分组点、首页快捷入口是同一套映射

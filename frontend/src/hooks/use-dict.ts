@@ -1,15 +1,9 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useCachedData, invalidateDataCache } from '@/hooks/use-cached-data';
 
 const CACHE_TTL = 5 * 60 * 1000;
-
-interface CacheEntry<T> {
-  data: T;
-  timestamp: number;
-}
-
-const memoryCache: Record<string, CacheEntry<any>> = {};
+const DICT_PREFIX = 'dict:';
 
 interface UseDictOptions<T> {
   key: string;
@@ -17,56 +11,22 @@ interface UseDictOptions<T> {
   ttl?: number;
 }
 
+/**
+ * 字典/参考数据 hook：复用 useCachedData 的共享缓存、并发去重、LRU 与过期清理，
+ * 不再单独维护第二套 memoryCache。key 加 `dict:` 前缀便于按前缀失效。
+ */
 export function useDict<T>({ key, fetcher, ttl = CACHE_TTL }: UseDictOptions<T>) {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { data, loading, revalidate } = useCachedData<T>(`${DICT_PREFIX}${key}`, fetcher, {
+    staleTime: ttl,
+    // 参考数据保持原有语义：不随窗口聚焦自动刷新
+    revalidateOnFocus: false,
+  });
 
-  // 卸载守卫：在途请求返回时不再对已卸载实例 setState（模块级缓存仍照常写入）。
-  // 否则 React 18 会对已卸载组件排队更新，测试中表现为跨用例 act 告警
-  // （与 use-cached-data 同款处理）。
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const load = useCallback(async (force = false) => {
-    const cached = memoryCache[key];
-    if (!force && cached && Date.now() - cached.timestamp < ttl) {
-      if (mountedRef.current) setData(cached.data);
-      return cached.data;
-    }
-
-    if (mountedRef.current) setLoading(true);
-    try {
-      const result = await fetcher();
-      memoryCache[key] = { data: result, timestamp: Date.now() };
-      if (mountedRef.current) setData(result);
-      return result;
-    } finally {
-      if (mountedRef.current) setLoading(false);
-    }
-  }, [key, fetcher, ttl]);
-
-  const refresh = useCallback(() => {
-    return load(true);
-  }, [load]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  return { data, loading, refresh };
+  return { data: data ?? null, loading, refresh: revalidate };
 }
 
 export function clearDictCache(key?: string) {
-  if (key) {
-    delete memoryCache[key];
-  } else {
-    Object.keys(memoryCache).forEach((k) => delete memoryCache[k]);
-  }
+  invalidateDataCache(key ? `${DICT_PREFIX}${key}` : DICT_PREFIX);
 }
 
 export default useDict;

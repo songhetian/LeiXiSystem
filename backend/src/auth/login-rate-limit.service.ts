@@ -38,22 +38,6 @@ export class LoginRateLimitService {
     return this.redis.isEnabled && (this.redis.isAvailable?.() ?? true);
   }
 
-  private async readCount(key: string): Promise<number> {
-    if (this.useRedis()) {
-      const value = await this.redis.get(key);
-      return value ? Number(value) : 0;
-    }
-    const value = this.local?.get(key);
-    return value ? Number(value) : 0;
-  }
-
-  private async bumpCount(key: string, windowSec: number): Promise<number> {
-    if (this.useRedis()) {
-      return this.redis.incr(key);
-    }
-    return this.local?.incr(key, windowSec) ?? 0;
-  }
-
   private usernameKey(identifier: string): string {
     return `login:fail:user:${identifier}`;
   }
@@ -64,43 +48,53 @@ export class LoginRateLimitService {
 
   /** 快速预检（用户名 + IP 任一超限即阻止）；Redis 不可用时用本地窗口兜底 */
   async assertNotBlocked(username: string, ip?: string): Promise<void> {
-    const userCurrent = await this.readCount(this.usernameKey(username));
+    const userKey = this.usernameKey(username);
+    const ipKey = ip ? this.ipKey(ip) : null;
+    let userCurrent = 0;
+    let ipCurrent = 0;
+    if (this.useRedis()) {
+      // 用户名与 IP 两个计数合并成一次 MGET（1 RTT），不再串行两次 GET
+      const values = await this.redis.mget(ipKey ? [userKey, ipKey] : [userKey]);
+      userCurrent = Number(values[0] ?? 0) || 0;
+      ipCurrent = ipKey ? Number(values[1] ?? 0) || 0 : 0;
+    } else {
+      userCurrent = Number(this.local?.get(userKey) ?? 0) || 0;
+      ipCurrent = ipKey ? Number(this.local?.get(ipKey) ?? 0) || 0 : 0;
+    }
+
     if (userCurrent >= this.usernameMaxAttempts) {
       throw new HttpException(
         { code: ERROR_CODES.RATE_LIMIT_EXCEEDED, message: '登录失败次数过多，请 15 分钟后再试' },
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    if (ip) {
-      const ipCurrent = await this.readCount(this.ipKey(ip));
-      if (ipCurrent >= this.ipMaxAttempts) {
-        throw new HttpException(
-          { code: ERROR_CODES.RATE_LIMIT_EXCEEDED, message: '该 IP 登录请求过于频繁，请 15 分钟后再试' },
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
+    if (ip && ipCurrent >= this.ipMaxAttempts) {
+      throw new HttpException(
+        { code: ERROR_CODES.RATE_LIMIT_EXCEEDED, message: '该 IP 登录请求过于频繁，请 15 分钟后再试' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
   }
 
   /**
-   * 记录一次失败（用户名 + IP 双维度）；使用 INCR 原子操作，首次写入时设置窗口过期。
+   * 记录一次失败（用户名 + IP 双维度）。
+   * Redis 可用时用 incrWithTtl 的 Lua 脚本一次 RTT 原子完成「自增 + 首次设置窗口过期」；
+   * 旧的 incr 后再 expire 两步写法在中间失败时会让 key 永不过期（账号被永久锁死）。
    * 返回 { userCount, ipCount } 自增后的计数。
    */
   async registerFailure(username: string, ip?: string): Promise<{ userCount: number; ipCount: number }> {
     const onRedis = this.useRedis();
     const userKey = this.usernameKey(username);
-    const userCount = await this.bumpCount(userKey, this.usernameWindowSec);
-    if (onRedis && userCount === 1) {
-      await this.redis.expire(userKey, this.usernameWindowSec);
-    }
+    const userCount = onRedis
+      ? await this.redis.incrWithTtl(userKey, this.usernameWindowSec)
+      : (this.local?.incr(userKey, this.usernameWindowSec) ?? 0);
 
     let ipCount = 0;
     if (ip) {
       const ipK = this.ipKey(ip);
-      ipCount = await this.bumpCount(ipK, this.ipWindowSec);
-      if (onRedis && ipCount === 1) {
-        await this.redis.expire(ipK, this.ipWindowSec);
-      }
+      ipCount = onRedis
+        ? await this.redis.incrWithTtl(ipK, this.ipWindowSec)
+        : (this.local?.incr(ipK, this.ipWindowSec) ?? 0);
     }
 
     return { userCount, ipCount };
@@ -127,7 +121,7 @@ export class LoginRateLimitService {
   async reset(username: string): Promise<void> {
     const key = this.usernameKey(username);
     this.local?.del(key);
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.del(key);
     }
   }

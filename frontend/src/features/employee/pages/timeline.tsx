@@ -256,7 +256,7 @@ export default function TimelinePage() {
         const res = await employeeApi.getTimeline({ page, pageSize, ...filters });
         return { list: (res.data?.list ?? []) as TimelineRecord[], total: res.data?.total ?? 0 };
       });
-      if (!exportToExcel(
+      if (!(await exportToExcel(
         `人员履历_${todayStr()}.xlsx`,
         '人员履历',
         [
@@ -268,7 +268,7 @@ export default function TimelinePage() {
           { title: '备注', dataIndex: 'reason' },
         ],
         list,
-      )) {
+      ))) {
         Message.info('当前没有可导出的履历数据');
       }
     } catch {

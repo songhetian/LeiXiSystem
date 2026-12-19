@@ -239,8 +239,16 @@ export class ReportsController {
   @Get('export/tasks')
   @HttpCode(200)
   @RequirePermission('reports:view')
-  async listExportTasks(@Req() req: RequestContext) {
-    const data = await this.reportsService.listTasks(req!.user.id);
+  async listExportTasks(
+    @Req() req: RequestContext,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    const data = await this.reportsService.listTasks(
+      req!.user.id,
+      page ? parseInt(page, 10) : undefined,
+      pageSize ? parseInt(pageSize, 10) : undefined,
+    );
     return { code: 0, data };
   }
 

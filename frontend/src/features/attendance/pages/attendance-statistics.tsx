@@ -7,6 +7,7 @@ import ProTable, { ProTableColumn } from '@/components/ProTable';
 import type { SearchFieldConfig } from '@/components/SearchForm';
 import { useDepartments } from '@/hooks/use-departments';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import {
   attendanceApi,
   AttendanceStatParams,
@@ -32,8 +33,15 @@ export default function AttendanceStatisticsPage() {
   // 默认筛选（当前北京时间年月）只在挂载时算一次：
   // “重置”要回到这个默认值，且搜索框首屏应显示同样的月份，而不是空着
   const [defaults] = useState(currentYearMonth);
-  const [query, setQuery] = useState<AttendanceStatParams>(defaults);
+  // 筛选条件写进 URL：刷新/分享链接后仍停留在同一统计口径
+  const [query, setQuery] = useUrlFilters<AttendanceStatParams>(defaults, {
+    numberKeys: ['year', 'month', 'departmentId'],
+  });
   const defaultMonth = `${defaults.year}-${String(defaults.month).padStart(2, '0')}`;
+  const initialMonth =
+    query.year && query.month
+      ? `${query.year}-${String(query.month).padStart(2, '0')}`
+      : defaultMonth;
 
   // SWR 缓存：相同筛选条件来回切页直接复用；失败由 ProTable 展示 error 并提供重试
   const cacheKey = `attendance:statistics:${query.year}-${query.month}:${query.departmentId ?? 'all'}:${query.employeeId ?? 'all'}:${query.keyword ?? ''}`;
@@ -73,9 +81,9 @@ export default function AttendanceStatisticsPage() {
     setQuery(defaults);
   };
 
-  const handleExport = () => {
+  const handleExport = async () => {
     const header = `${query.year}年${query.month}月考勤统计`;
-    if (!exportToExcel(
+    if (!(await exportToExcel(
       `考勤统计_${query.year}-${query.month}.xlsx`,
       header,
       [
@@ -88,7 +96,7 @@ export default function AttendanceStatisticsPage() {
         { title: '加班时长(小时)', dataIndex: 'overtimeHours' },
       ],
       rows,
-    )) {
+    ))) {
       Message.info('当前没有可导出的统计数据');
     }
   };
@@ -146,16 +154,17 @@ export default function AttendanceStatisticsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
-        searchInitialValues={{ month: defaultMonth }}
+        searchInitialValues={{
+          month: initialMonth,
+          departmentId: query.departmentId,
+          keyword: query.keyword,
+        }}
         onSearch={handleSearch}
         onReset={handleReset}
-        searchColumn={3}
-        searchExpandable={false}
+        searchColumn={4}
         searchInlineActions
-        toolbar={[
-          // 导出是查看类工具动作，不占主按钮位（主色留给页面真正的写操作）
-          { key: 'export', label: '导出 Excel', type: 'outline', onClick: handleExport },
-        ]}
+        // 导出是低频动作，放右侧工具区，不占左侧主操作位
+        secondaryActions={[{ key: 'export', label: '导出 Excel', onClick: handleExport }]}
         pagination={false}
       />
     </PageContainer>

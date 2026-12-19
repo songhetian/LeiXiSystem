@@ -123,15 +123,22 @@ export class PerformanceService {
   }
 
   // 绩效周期是公司级时间周期，无部门维度，故不做数据隔离
-  async listCycles() {
-    const list = await this.prisma.performanceCycle.findMany({
-      orderBy: { id: 'asc' },
-      // 关联目标与评估，返回数量统计
-      include: {
-        _count: { select: { goals: true, reviews: true } },
-      },
-    });
-    return { list, total: list.length };
+  async listCycles(page = 1, pageSize = 100) {
+    const safePage = page > 0 ? page : 1;
+    const safePageSize = pageSize > 0 ? Math.min(pageSize, 200) : 100;
+    const [list, total] = await Promise.all([
+      this.prisma.performanceCycle.findMany({
+        orderBy: { id: 'asc' },
+        skip: (safePage - 1) * safePageSize,
+        take: safePageSize,
+        // 关联目标与评估，返回数量统计
+        include: {
+          _count: { select: { goals: true, reviews: true } },
+        },
+      }),
+      this.prisma.performanceCycle.count(),
+    ]);
+    return { list, total: Number(total ?? list.length), page: safePage, pageSize: safePageSize };
   }
 
   /**
@@ -149,15 +156,21 @@ export class PerformanceService {
         message: '绩效周期不存在',
       });
     }
-    const reviews = await this.prisma.performanceReview.findMany({
+    // 数据库侧按等级分组计数，不再把整个周期的评估明细全部加载进内存
+    const groups = await this.prisma.performanceReview.groupBy({
+      by: ['rating'],
       where: { cycleId },
-      select: { rating: true, finalScore: true },
+      _count: { _all: true },
     });
+    const ratings: Array<string | null | undefined> = [];
+    let reviewCount = 0;
+    for (const g of groups ?? []) {
+      const count = Number((g as any)._count?._all ?? 0);
+      reviewCount += count;
+      for (let i = 0; i < count; i++) ratings.push(g.rating);
+    }
     const ratios = (cycle.distributionRatios ?? {}) as RatingRatios;
-    const check = checkRatingDistribution(
-      reviews.map((r) => r.rating),
-      ratios,
-    );
+    const check = checkRatingDistribution(ratings, ratios);
     return {
       cycleId,
       cycleName: cycle.name,
@@ -165,7 +178,7 @@ export class PerformanceService {
       ratios,
       // 未达标率：已定级占比，便于判断「还没评完」还是「真的超标」
       ratedCount: check.total,
-      reviewCount: reviews.length,
+      reviewCount,
       ...check,
     };
   }
@@ -401,7 +414,7 @@ export class PerformanceService {
   }
 
   // ADR-0010：绩效评估与目标同构，按被评估员工的部门归属隔离
-  async listReviews(userId: number, cycleId?: number, employeeId?: number) {
+  async listReviews(userId: number, cycleId?: number, employeeId?: number, page = 1, pageSize = 50) {
     const where: any = {};
     if (cycleId !== undefined) where.cycleId = cycleId;
     if (employeeId !== undefined) where.employeeId = employeeId;
@@ -420,11 +433,18 @@ export class PerformanceService {
       }
     }
 
-    const list = await this.prisma.performanceReview.findMany({
-      where,
-      orderBy: { id: 'asc' },
-    });
-    return { list, total: list.length };
+    const safePage = page > 0 ? page : 1;
+    const safePageSize = pageSize > 0 ? Math.min(pageSize, 200) : 50;
+    const [list, total] = await Promise.all([
+      this.prisma.performanceReview.findMany({
+        where,
+        orderBy: { id: 'asc' },
+        skip: (safePage - 1) * safePageSize,
+        take: safePageSize,
+      }),
+      this.prisma.performanceReview.count({ where }),
+    ]);
+    return { list, total: Number(total ?? list.length), page: safePage, pageSize: safePageSize };
   }
 
   async updateReview(id: number, dto: PerformanceReviewUpdateDto) {
@@ -537,10 +557,17 @@ export class PerformanceService {
    * 显式传入的 employeeId 也会与范围求交集，避免越出可见部门。
    */
   private async scopedEmployeeIds(scope: DataScope, employeeId?: number): Promise<number[]> {
+    // 显式指定员工时用 count 判定归属，避免为查一个人把整个部门员工 id 全量拉出
+    if (employeeId !== undefined) {
+      const count = await this.prisma.employee.count({
+        where: { id: employeeId, departmentId: { in: scope.ids } },
+      });
+      return Number(count ?? 0) > 0 ? [employeeId] : [];
+    }
     const employees = await this.prisma.employee.findMany({
       where: { departmentId: { in: scope.ids } },
       select: { id: true },
     });
-    return employees.map((e) => e.id).filter((id) => employeeId === undefined || id === employeeId);
+    return employees.map((e) => e.id);
   }
 }

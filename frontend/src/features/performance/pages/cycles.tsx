@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useEffect, useMemo } from 'react';
 import { Message, Modal, Button, Select, Input, Form, DatePicker } from '@arco-design/web-react';
 import {
@@ -134,7 +135,7 @@ export default function CyclesPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -173,7 +174,7 @@ export default function CyclesPage() {
         setEditing(null);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -187,8 +188,8 @@ export default function CyclesPage() {
     setEditing(null);
   };
 
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `绩效周期_${todayStr()}.xlsx`,
       '绩效周期',
       [
@@ -210,7 +211,7 @@ export default function CyclesPage() {
         },
       ],
       data,
-    )) {
+    ))) {
       Message.info('当前没有可导出的绩效周期数据');
     }
   };

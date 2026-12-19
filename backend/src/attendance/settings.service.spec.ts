@@ -54,6 +54,18 @@ describe('AttendanceSettingsService', () => {
         lateToAbsentCount: 0,
         makeupMonthlyLimit: 3,
         makeupDaysLimit: 30,
+        // 加班费倍率（ADR-0044）：统一倍率默认 1.5，日类型覆盖为空跟随统一
+        overtimeRate: 1.5,
+        overtimeWeekdayRate: null,
+        overtimeWeekendRate: null,
+        overtimeHolidayRate: null,
+        // 加班补偿默认策略：保留待选；超期自动转调休
+        overtimeCompensationMode: 'keep',
+        overtimeKeepExpireAction: 'comp_time',
+        // 离职结算（ADR-0044）
+        resignPendingAction: 'overtime_pay',
+        compTimeCashoutRate: 1,
+        compTimeCashableSources: 'overtime',
       });
 
       expect(prisma.systemSetting.findMany).toHaveBeenCalledWith({
@@ -95,6 +107,21 @@ describe('AttendanceSettingsService', () => {
       expect(result.makeupMonthlyLimit).toBe(5);
       expect(typeof result.earlyClockInMinutes).toBe('number');
       expect(typeof result.makeupMonthlyLimit).toBe('number');
+    });
+
+    it('日类型覆盖倍率为空串时读作 null（跟随统一倍率），显式存值则作为覆盖值（ADR-0044）', async () => {
+      prisma.systemSetting.findMany.mockResolvedValue([
+        { group: 'attendance', key: 'attendance.overtime_rate', value: '2' },
+        { group: 'attendance', key: 'attendance.overtime_weekday_rate', value: '' },
+        { group: 'attendance', key: 'attendance.overtime_weekend_rate', value: '2.5' },
+      ]);
+
+      const result = await service.getSettings();
+
+      expect(result.overtimeRate).toBe(2);
+      expect(result.overtimeWeekdayRate).toBeNull();
+      expect(result.overtimeWeekendRate).toBe(2.5);
+      expect(result.overtimeHolidayRate).toBeNull();
     });
   });
 
@@ -205,6 +232,20 @@ describe('AttendanceSettingsService', () => {
           where: { key: 'attendance.makeup_days_limit' },
           update: expect.objectContaining({ value: '20' }),
           create: expect.objectContaining({ value: '20', isPublic: true }),
+        }),
+      );
+    });
+
+    it('覆盖倍率传 null 时写空串（清空覆盖、跟随统一倍率）', async () => {
+      prisma.systemSetting.upsert.mockResolvedValue({});
+      prisma.systemSetting.findMany.mockResolvedValue([]);
+
+      await service.updateSettings({ overtimeWeekdayRate: null }, 1);
+
+      expect(prisma.systemSetting.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { key: 'attendance.overtime_weekday_rate' },
+          update: expect.objectContaining({ value: '' }),
         }),
       );
     });

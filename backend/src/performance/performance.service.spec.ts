@@ -11,9 +11,11 @@ function createMockPrisma() {
     // 部门范围需先经 employee 表收敛为员工 id 集合
     employee: {
       findMany: jest.fn().mockResolvedValue([{ id: 301 }, { id: 302 }]),
+      count: jest.fn().mockImplementation(async (args: any) => (args?.where?.id === 99 ? 0 : 1)),
     },
     performanceCycle: {
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
@@ -28,6 +30,8 @@ function createMockPrisma() {
     },
     performanceReview: {
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+      groupBy: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),

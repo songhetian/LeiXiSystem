@@ -1,4 +1,4 @@
-import { Injectable, ForbiddenException } from '@nestjs/common';
+import { Injectable, ForbiddenException, Optional, HttpException, HttpStatus } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
 import { ERROR_CODES } from '../common/error-codes';
@@ -10,10 +10,8 @@ import { beijingDateTime, beijingBusinessDate } from '../common/date.util';
 import {
   dayTypeFlags,
   resolveDayType,
-  splitOvertimeMinutes,
   type HolidayDayType,
 } from './engine/workday-calendar';
-import { capOvertimeByApproval } from './overtime-cap';
 import { loadHolidayCalendar } from './holiday-calendar';
 import { resolveShiftThresholds, type GlobalThresholds } from './engine/shift-thresholds';
 import {
@@ -23,6 +21,7 @@ import {
   type LateLevelThresholds,
 } from './engine/late-level';
 import { AttendanceSettingsService } from './settings.service';
+import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 import {
   AUTO_EXCEPTION_PREFIX,
   exceptionKey,
@@ -44,7 +43,55 @@ export class AttendanceDailyService {
     private dataScope: DataScopeService,
     private monthlyService: AttendanceMonthlyService,
     private settings: AttendanceSettingsService,
+    @Optional() private readonly lockService?: DistributedLockService,
   ) {}
+
+  /**
+   * 日报重算可能被管理员改卡、排班变更、审批监听器、打卡同步、定时任务等多个入口同时触发。
+   * 一次重算可能横跨多员工/多日期，用一把全局重算锁把「读源数据 → 计算 → 写日报/异常」整体串行化，
+   * 避免两个入口都基于旧快照计算后互相覆盖；抢锁采用等待重试，避免正常并发直接失败。
+   */
+  private async withRecalcLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.lockService) return fn();
+    let lastErr: LockAcquisitionError | null = null;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        return await this.lockService.withLock('attendance:daily:recalc', 120_000, fn);
+      } catch (err) {
+        if (!(err instanceof LockAcquisitionError)) throw err;
+        lastErr = err;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    throw new HttpException(
+      { code: lastErr!.code, message: lastErr!.message },
+      HttpStatus.CONFLICT,
+    );
+  }
+
+  /**
+   * 并发重算（定时全量 vs 人工/排班触发）可能同时命中「无日报」并一起走 upsert 的 create 分支，
+   * 后提交者会撞 employeeId_workDate 唯一键。这里捕获 P2002 后改为 update 重试，
+   * 保证重算幂等且不会因一条并发记录拖垮整批。
+   */
+  private async upsertDailyWithRetry(args: {
+    where: { employeeId_workDate: { employeeId: number; workDate: Date } };
+    create: Prisma.AttendanceDailyUncheckedCreateInput;
+    update: Prisma.AttendanceDailyUncheckedUpdateInput;
+  }) {
+    try {
+      await this.prisma.attendanceDaily.upsert(args as any);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        await this.prisma.attendanceDaily.update({
+          where: args.where,
+          data: args.update as any,
+        });
+        return;
+      }
+      throw err;
+    }
+  }
 
   async recalculate(params: {
     employeeId?: number;
@@ -62,6 +109,38 @@ export class AttendanceDailyService {
     });
 
     const scope = await this.dataScope.visibleScope(userId);
+    return this.recalculateWithScope({ employeeId, startDate, endDate, scope });
+  }
+
+  /**
+   * 按员工 + 日期区间重算日报（审批监听器调用：无登录用户上下文，不做数据范围过滤）。
+   * 外出/出差审批状态变化后必须触发，否则日报的 outing/trip 时长不会更新。
+   */
+  async recalculateForEmployee(employeeId: number, startDate: string, endDate: string) {
+    return this.recalculateWithScope({
+      employeeId,
+      startDate,
+      endDate,
+      scope: { all: true, ids: [] },
+    });
+  }
+
+  private async recalculateWithScope(params: {
+    employeeId?: number;
+    startDate: string;
+    endDate: string;
+    scope: { all: boolean; ids: number[]; selfEmployeeId?: number | null };
+  }) {
+    return this.withRecalcLock(() => this.recalculateWithScopeUnlocked(params));
+  }
+
+  private async recalculateWithScopeUnlocked(params: {
+    employeeId?: number;
+    startDate: string;
+    endDate: string;
+    scope: { all: boolean; ids: number[]; selfEmployeeId?: number | null };
+  }) {
+    const { employeeId, startDate, endDate, scope } = params;
 
     const rangeStart = new Date(startDate);
     const rangeEnd = new Date(endDate);
@@ -149,25 +228,29 @@ export class AttendanceDailyService {
       makeupMap.get(key)!.push(makeup);
     }
 
-    // 已批加班申请（折算为分钟）。加班时长严格取 min(申请, 实际)，故必须先备好申请侧。
-    const approvedOvertime = employeeIds.length
-      ? await this.prisma.overtimeRecord.findMany({
+    // 已通过的外出/出差申请：按北京业务日与申请时间区间重叠判断当天是否被覆盖，
+    // 覆盖则记 outing/trip 时长（无打卡的排班工作日按虚拟出勤处理）
+    const approvedFieldWorks = employeeIds.length
+      ? await this.prisma.attendanceFieldWork.findMany({
           where: {
             employeeId: { in: employeeIds },
             status: 'approved',
-            overtimeDate: { gte: rangeStart, lte: rangeEnd },
+            type: { in: ['outing', 'trip'] },
+            startTime: { lt: beijingDateTime(rangeEnd, '00:00', 1) },
+            endTime: { gt: beijingDateTime(rangeStart, '00:00') },
           },
-          select: { employeeId: true, overtimeDate: true, hours: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         })
       : [];
-    const approvedOvertimeMinutes = new Map<string, number>();
-    for (const o of approvedOvertime) {
-      const key = makeupMatchKey(o.employeeId, o.overtimeDate);
-      const minutes = Math.round(Number(o.hours) * 60);
-      approvedOvertimeMinutes.set(key, (approvedOvertimeMinutes.get(key) ?? 0) + minutes);
+    const fieldWorkMap = new Map<number, typeof approvedFieldWorks>();
+    for (const fw of approvedFieldWorks) {
+      const list = fieldWorkMap.get(fw.employeeId) ?? [];
+      list.push(fw);
+      fieldWorkMap.set(fw.employeeId, list);
     }
 
-    // 节假日/调休日历：决定「当天算工作日/休息日/法定」——加班倍率与日报状态都依赖它
+    // 节假日/调休日历：决定「当天算工作日/休息日/法定」——日报状态依赖它
+    // （加班时长不再由打卡推算，统一由已批加班申请确定，见 ADR-0041）
     const calendar = await loadHolidayCalendar(this.prisma, rangeStart, rangeEnd);
 
     // 全局考勤口径（迟到/早退宽限、提前到岗窗口）：与打卡链路共用同一份配置，
@@ -247,7 +330,7 @@ export class AttendanceDailyService {
       const isRestShift = sched.shift.isRest === true;
       const thresholds = resolveShiftThresholds(sched.shift, globalThresholds);
       const result = isRestShift
-        ? // 休息日到岗：只计首末卡跨度作为加班基数，不做迟到早退判定
+        ? // 休息日到岗：只记录首末卡与出勤事实，不做迟到早退判定
           buildRestDayDaily(punchTimes)
         : buildDaily(punchTimes, shiftEngine, {
             lateGrace: thresholds.lateGrace,
@@ -271,12 +354,10 @@ export class AttendanceDailyService {
         }));
 
       // 业务日以 UTC 午夜存储，日类型必须走日历 + UTC 星期几：本地 getDay() 在负时区会读成前一天
-      const dayType = resolveDayType(workDate, calendar);
       const flags = dayTypeFlags(workDate, calendar);
-      // 休息班次把平日视同休息日（状态记 weekend、加班按休息日 2 倍），法定节假日优先级更高
+      // 休息班次把平日视同休息日（状态记 weekend），法定节假日优先级更高
       const isHoliday = flags.isHoliday;
       const isWeekend = isRestShift ? !isHoliday : flags.isWeekend;
-      const overtimeDayType = isRestShift && dayType === 'weekday' ? 'weekend' : dayType;
 
       const dayMakeups: MakeupRecordInput[] = (
         makeupMap.get(makeupMatchKey(sched.employeeId, workDate)) || []
@@ -319,15 +400,33 @@ export class AttendanceDailyService {
             shiftStartMinute,
             shiftEndMinute,
           });
-      // 休息班次到岗算加班不算上班，工作时长记 0，避免与加班时长重复计入人力成本
-      const workMinutes = isRestShift ? 0 : merged.workMinutes;
-
-      // 严格 min(已批申请, 实际超时)：无已批申请 → 不计薪
-      const cappedOvertimeMinutes = capOvertimeByApproval(
-        merged.overtimeMinutes,
-        approvedOvertimeMinutes.get(makeupMatchKey(sched.employeeId, workDate)) ?? null,
+      // 外出/出差覆盖：标准工时取非休息班次跨度（不额外扣休息时长，对齐 Excel 8h/9h）；
+      // 无班次或休息班次按 480 分钟计
+      const fieldWorkType = this.resolveFieldWorkType(
+        fieldWorkMap.get(sched.employeeId) || [],
+        workDate,
       );
-      const overtimeSplit = splitOvertimeMinutes(cappedOvertimeMinutes, overtimeDayType);
+      const standardMinutes = this.shiftSpanMinutes(sched.shift);
+      const outingMinutes = fieldWorkType === 'outing' ? standardMinutes : 0;
+      const tripMinutes = fieldWorkType === 'trip' ? standardMinutes : 0;
+
+      // 休息班次到岗不算上班，工作时长记 0
+      let workMinutes = isRestShift ? 0 : merged.workMinutes;
+      let dailyStatus: $Enums.AttendanceDailyStatus = merged.status as $Enums.AttendanceDailyStatus;
+      if (fieldWorkType && merged.punchCount === 0) {
+        // 无打卡但被已通过外出/出差覆盖：排班工作日按虚拟出勤记标准工时；
+        // 休息日/节假日保持休息状态、不虚增工作日
+        if (isHoliday) {
+          dailyStatus = 'holiday';
+          workMinutes = 0;
+        } else if (isWeekend || isRestShift) {
+          dailyStatus = 'weekend';
+          workMinutes = 0;
+        } else {
+          dailyStatus = 'normal';
+          workMinutes = standardMinutes;
+        }
+      }
 
       // 无薪假天数单独累计：全勤奖只被无薪假取消
       const unpaidLeaveDays = dayLeaves
@@ -341,7 +440,7 @@ export class AttendanceDailyService {
         ? this.combineDateTime(workDate, merged.lastPunch, sched.shift.isNextDay, true)
         : null;
 
-      await this.prisma.attendanceDaily.upsert({
+      await this.upsertDailyWithRetry({
         where: {
           employeeId_workDate: { employeeId: sched.employeeId, workDate },
         },
@@ -355,17 +454,20 @@ export class AttendanceDailyService {
           punchCount: merged.punchCount,
           lateMinutes: merged.lateMinutes,
           earlyMinutes: merged.earlyMinutes,
-          overtimeMinutes: cappedOvertimeMinutes,
-          overtimeWeekdayMinutes: overtimeSplit.weekday,
-          overtimeWeekendMinutes: overtimeSplit.weekend,
-          overtimeHolidayMinutes: overtimeSplit.holiday,
+          // 加班不再从打卡推算（ADR-0041）：日报加班字段统一写 0，加班时长由已批申请确定
+          overtimeMinutes: 0,
+          overtimeWeekdayMinutes: 0,
+          overtimeWeekendMinutes: 0,
+          overtimeHolidayMinutes: 0,
           leaveDays: merged.leaveDays,
           unpaidLeaveDays,
           lateLevel,
           missingIn: missing.missingIn,
           missingOut: missing.missingOut,
           workMinutes,
-          status: merged.status as $Enums.AttendanceDailyStatus,
+          outingMinutes,
+          tripMinutes,
+          status: dailyStatus,
         },
         update: {
           shiftId: sched.shiftId,
@@ -375,29 +477,35 @@ export class AttendanceDailyService {
           punchCount: merged.punchCount,
           lateMinutes: merged.lateMinutes,
           earlyMinutes: merged.earlyMinutes,
-          overtimeMinutes: cappedOvertimeMinutes,
-          overtimeWeekdayMinutes: overtimeSplit.weekday,
-          overtimeWeekendMinutes: overtimeSplit.weekend,
-          overtimeHolidayMinutes: overtimeSplit.holiday,
+          overtimeMinutes: 0,
+          overtimeWeekdayMinutes: 0,
+          overtimeWeekendMinutes: 0,
+          overtimeHolidayMinutes: 0,
           leaveDays: merged.leaveDays,
           unpaidLeaveDays,
           lateLevel,
           missingIn: missing.missingIn,
           missingOut: missing.missingOut,
           workMinutes,
-          status: merged.status as $Enums.AttendanceDailyStatus,
+          outingMinutes,
+          tripMinutes,
+          status: dailyStatus,
         },
       });
       // 异常规则命中（迟到/早退/缺勤/缺卡）。休息班次、请假、节假日、周末不追异常：
       // 这些状态下「只有一次卡」是正常的（根本没要求打卡），追出来只会污染异常队列。
-      if (!isRestShift && !['leave', 'holiday', 'weekend'].includes(merged.status)) {
+      if (
+        !isRestShift &&
+        !(fieldWorkType && merged.punchCount === 0) &&
+        !['leave', 'holiday', 'weekend'].includes(dailyStatus)
+      ) {
         matchedExceptions.push(
           ...matchExceptions(
             {
               employeeId: sched.employeeId,
               departmentId: sched.employee.departmentId ?? null,
               workDate: workDate.toISOString().slice(0, 10),
-              status: merged.status,
+              status: dailyStatus,
               lateMinutes: merged.lateMinutes,
               earlyMinutes: merged.earlyMinutes,
               punchCount: merged.punchCount,
@@ -417,7 +525,15 @@ export class AttendanceDailyService {
       employeeIdByNo,
       scheduledKeys,
       calendar,
-      approvedOvertimeMinutes,
+    });
+
+    // 无排班日被已通过外出/出差覆盖：也要生成/更新日报记录外出/出差时长
+    count += await this.generateUnscheduledFieldWorkDailies({
+      fieldWorkMap,
+      scheduledKeys,
+      rangeStart,
+      rangeEnd,
+      calendar,
     });
 
     await this.syncAutoExceptions({
@@ -527,19 +643,18 @@ export class AttendanceDailyService {
    * 无排班日的到岗记录。
    *
    * 日报原本只按排班循环生成，于是「周末/法定节假日到岗但当天没排班」根本不会产生日报，
-   * 加班费也就无从计算（漏发）。这里按 (员工, 业务日) 补出这些日报：
+   * 出勤事实丢失。这里按 (员工, 业务日) 补出这些日报：
    *  - 只处理日历判定为休息日 / 法定节假日的日子；平日无排班不视作「出勤」；
    *  - 迟到/早退无从判定（没有班次可比对），故恒为 0；
-   *  - 加班同样受 min(已批申请, 实际) 封顶。
+   *  - 加班不再从打卡推算（ADR-0041）：日报加班字段统一写 0，加班走加班申请。
    */
   private async generateUnscheduledRestDayDailies(params: {
     allPunches: Array<{ employeeNo: string; punchTime: Date }>;
     employeeIdByNo: Map<string, number>;
     scheduledKeys: Set<string>;
     calendar: Map<string, HolidayDayType>;
-    approvedOvertimeMinutes: Map<string, number>;
   }): Promise<number> {
-    const { allPunches, employeeIdByNo, scheduledKeys, calendar, approvedOvertimeMinutes } = params;
+    const { allPunches, employeeIdByNo, scheduledKeys, calendar } = params;
 
     // 打卡按 (员工 → 业务日 → 打卡) 归集。业务日取北京时间的日历日。
     const byEmployee = new Map<string, Map<string, typeof allPunches>>();
@@ -570,16 +685,10 @@ export class AttendanceDailyService {
         );
         const merged = mergeLeaveMakeupIntoDaily(base, [], [], { isWeekend, isHoliday });
 
-        const cappedOvertimeMinutes = capOvertimeByApproval(
-          base.overtimeMinutes,
-          approvedOvertimeMinutes.get(makeupMatchKey(employeeId, workDate)) ?? null,
-        );
-        const overtimeSplit = splitOvertimeMinutes(cappedOvertimeMinutes, dayType);
-
         const firstPunch = base.firstPunch ? beijingDateTime(workDate, base.firstPunch) : null;
         const lastPunch = base.lastPunch ? beijingDateTime(workDate, base.lastPunch) : null;
 
-        await this.prisma.attendanceDaily.upsert({
+        await this.upsertDailyWithRetry({
           where: { employeeId_workDate: { employeeId, workDate } },
           create: {
             employeeId,
@@ -591,12 +700,14 @@ export class AttendanceDailyService {
             punchCount: base.punchCount,
             lateMinutes: 0,
             earlyMinutes: 0,
-            overtimeMinutes: cappedOvertimeMinutes,
-            overtimeWeekdayMinutes: overtimeSplit.weekday,
-            overtimeWeekendMinutes: overtimeSplit.weekend,
-            overtimeHolidayMinutes: overtimeSplit.holiday,
+            overtimeMinutes: 0,
+            overtimeWeekdayMinutes: 0,
+            overtimeWeekendMinutes: 0,
+            overtimeHolidayMinutes: 0,
             leaveDays: 0,
             unpaidLeaveDays: 0,
+            outingMinutes: 0,
+            tripMinutes: 0,
             status: merged.status as $Enums.AttendanceDailyStatus,
           },
           update: {
@@ -605,12 +716,14 @@ export class AttendanceDailyService {
             punchCount: base.punchCount,
             lateMinutes: 0,
             earlyMinutes: 0,
-            overtimeMinutes: cappedOvertimeMinutes,
-            overtimeWeekdayMinutes: overtimeSplit.weekday,
-            overtimeWeekendMinutes: overtimeSplit.weekend,
-            overtimeHolidayMinutes: overtimeSplit.holiday,
+            overtimeMinutes: 0,
+            overtimeWeekdayMinutes: 0,
+            overtimeWeekendMinutes: 0,
+            overtimeHolidayMinutes: 0,
             leaveDays: 0,
             unpaidLeaveDays: 0,
+            outingMinutes: 0,
+            tripMinutes: 0,
             status: merged.status as $Enums.AttendanceDailyStatus,
           },
         });
@@ -618,6 +731,109 @@ export class AttendanceDailyService {
       }
     }
 
+    return count;
+  }
+
+  /** 判断某业务日是否被已通过外出/出差覆盖；同日同时有出差与外出时优先出差 */
+  private resolveFieldWorkType(
+    records: Array<{ type: string; startTime: Date; endTime: Date }>,
+    workDate: Date,
+  ): 'outing' | 'trip' | null {
+    const dayStart = beijingDateTime(workDate, '00:00');
+    const dayEnd = beijingDateTime(workDate, '00:00', 1);
+    const hit = records.find(
+      (r) => r.startTime < dayEnd && r.endTime > dayStart && r.type === 'trip',
+    );
+    if (hit) return 'trip';
+    const outing = records.find(
+      (r) => r.startTime < dayEnd && r.endTime > dayStart && r.type === 'outing',
+    );
+    return outing ? 'outing' : null;
+  }
+
+  /** 班次跨度分钟（end-start，跨天自动 +1440；不扣休息时长，对齐 Excel 8h/9h） */
+  private shiftSpanMinutes(shift: {
+    startTime?: string;
+    endTime?: string;
+    isNextDay?: boolean;
+    isRest?: boolean;
+  } | null): number {
+    if (!shift || shift.isRest || !shift.startTime || !shift.endTime) return 480;
+    const start = this.toMinuteOfDay(shift.startTime);
+    let end = this.toMinuteOfDay(shift.endTime);
+    if (end <= start) end += 1440;
+    const span = end - start;
+    return span > 0 ? span : 480;
+  }
+
+  /**
+   * 无排班日的外出/出差日报：确保被审批覆盖的日期也有日报行，记录 outing/trip 时长。
+   * 休息日/节假日保持休息状态且工作时长记 0；平日（无排班）按正常出勤记 480 分钟。
+   */
+  private async generateUnscheduledFieldWorkDailies(params: {
+    fieldWorkMap: Map<number, Array<{ type: string; startTime: Date; endTime: Date }>>;
+    scheduledKeys: Set<string>;
+    rangeStart: Date;
+    rangeEnd: Date;
+    calendar: Map<string, HolidayDayType>;
+  }): Promise<number> {
+    const { fieldWorkMap, scheduledKeys, rangeStart, rangeEnd, calendar } = params;
+    let count = 0;
+    for (const [employeeId, records] of fieldWorkMap) {
+      for (
+        let cursor = new Date(rangeStart);
+        cursor <= rangeEnd;
+        cursor = new Date(cursor.getTime() + 86_400_000)
+      ) {
+        const workDate = new Date(cursor);
+        if (scheduledKeys.has(makeupMatchKey(employeeId, workDate))) continue;
+        const type = this.resolveFieldWorkType(records, workDate);
+        if (!type) continue;
+
+        const { isWeekend, isHoliday } = dayTypeFlags(workDate, calendar);
+        const standardMinutes = 480;
+        const outingMinutes = type === 'outing' ? standardMinutes : 0;
+        const tripMinutes = type === 'trip' ? standardMinutes : 0;
+        const restDay = isWeekend || isHoliday;
+        const status: $Enums.AttendanceDailyStatus = isHoliday
+          ? 'holiday'
+          : isWeekend
+            ? 'weekend'
+            : 'normal';
+
+        await this.upsertDailyWithRetry({
+          where: { employeeId_workDate: { employeeId, workDate } },
+          create: {
+            employeeId,
+            workDate,
+            shiftId: null,
+            scheduleId: null,
+            firstPunch: null,
+            lastPunch: null,
+            punchCount: 0,
+            lateMinutes: 0,
+            earlyMinutes: 0,
+            overtimeMinutes: 0,
+            overtimeWeekdayMinutes: 0,
+            overtimeWeekendMinutes: 0,
+            overtimeHolidayMinutes: 0,
+            leaveDays: 0,
+            unpaidLeaveDays: 0,
+            workMinutes: restDay ? 0 : standardMinutes,
+            outingMinutes,
+            tripMinutes,
+            status,
+          },
+          update: {
+            outingMinutes,
+            tripMinutes,
+            workMinutes: restDay ? 0 : standardMinutes,
+            status,
+          },
+        });
+        count++;
+      }
+    }
     return count;
   }
 

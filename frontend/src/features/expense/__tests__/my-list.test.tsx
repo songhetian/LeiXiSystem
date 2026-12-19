@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import MyReimbursementPage from '@/features/expense/pages/my-list';
@@ -38,8 +38,9 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, searchFields, toolbar, pagination, onSearch, onPageChange, onRowClick }: any) => (
-    <div data-testid="pro-table" data-loading={loading}>
+  default: ({ columns, data, rowKey, loading, error, onRetry, searchFields, toolbar, pagination, onSearch, onPageChange, onRowClick }: any) => (
+    <div data-testid="pro-table" data-loading={loading} data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       {searchFields && (
         <div data-testid="search-area">
           {searchFields.map((f: any) => (
@@ -467,6 +468,34 @@ describe('MyReimbursementPage', () => {
         expect(screen.getAllByTestId('table-row')).toHaveLength(1);
       });
       expect(screen.getByText('-120.00')).toHaveClass('lx-money-negative');
+    });
+  });
+
+  describe('错误态与重试', () => {
+    it('列表接口 reject 时展示错误信息，点击重试可恢复', async () => {
+      (reimbursementApi.getMyReimbursements as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+      render(<MyReimbursementPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+      });
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
+        expect(screen.getAllByTestId('table-row').length).toBeGreaterThan(0);
+      });
+    });
+
+    it('列表业务码非 0 时按错误态处理（不展示成「暂无报销」）', async () => {
+      (reimbursementApi.getMyReimbursements as jest.Mock).mockResolvedValueOnce({
+        code: 500,
+        message: '报销列表读取失败',
+        data: null,
+      });
+      render(<MyReimbursementPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '报销列表读取失败');
+      });
+      expect(screen.queryAllByTestId('table-row')).toHaveLength(0);
     });
   });
 });

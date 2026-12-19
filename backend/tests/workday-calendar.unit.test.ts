@@ -4,7 +4,6 @@
 import { describe, it, expect } from '@jest/globals';
 import {
   resolveDayType,
-  splitOvertimeMinutes,
   holidayKey,
   type HolidayDayType,
 } from '../src/attendance/engine/workday-calendar';
@@ -37,12 +36,5 @@ describe('考勤日历 · 日类型判定（P0-2）', () => {
   it('日历键按 UTC 日期取（业务日以 UTC 午夜存储）', () => {
     expect(holidayKey(new Date('2026-09-30T00:00:00Z'))).toBe('2026-09-30');
     expect(holidayKey(new Date('2026-10-01T00:00:00Z'))).toBe('2026-10-01');
-  });
-
-  it('加班分钟按日类型归入唯一桶（不得重复计入）', () => {
-    expect(splitOvertimeMinutes(120, 'weekday')).toEqual({ weekday: 120, weekend: 0, holiday: 0 });
-    expect(splitOvertimeMinutes(120, 'weekend')).toEqual({ weekday: 0, weekend: 120, holiday: 0 });
-    expect(splitOvertimeMinutes(120, 'holiday')).toEqual({ weekday: 0, weekend: 0, holiday: 120 });
-    expect(splitOvertimeMinutes(0, 'weekend')).toEqual({ weekday: 0, weekend: 0, holiday: 0 });
   });
 });

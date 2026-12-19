@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Alert, Button, Input, Message, Modal, Space } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -8,6 +9,7 @@ import StatusTag from '@/components/StatusTag';
 import { PermissionGate } from '@/components/PermissionGate';
 import { SearchFieldConfig } from '@/components/SearchForm';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { formatDate } from '@/lib/format';
 import {
   attendanceApi,
@@ -35,7 +37,7 @@ const REVIEW_STATUS_MAP: Record<string, { label: string; color: string }> = {
 const PUNCH_TYPE_LABEL: Record<string, string> = { in: '上班', out: '下班' };
 
 const searchFields: SearchFieldConfig[] = [
-  { key: 'employeeNo', label: '工号', type: 'input', placeholder: '精确工号' },
+  // 首行常驻：位置结论 / 审核状态 / 日期区间；精确工号折进「展开」
   {
     key: 'locationStatus',
     label: '位置结论',
@@ -59,6 +61,7 @@ const searchFields: SearchFieldConfig[] = [
   },
   { key: 'startDate', label: '开始日期', type: 'date', placeholder: '请选择日期' },
   { key: 'endDate', label: '结束日期', type: 'date', placeholder: '请选择日期' },
+  { key: 'employeeNo', label: '工号', type: 'input', placeholder: '精确工号' },
 ];
 
 type ReviewAction = 'approve' | 'void';
@@ -73,7 +76,7 @@ type ReviewAction = 'approve' | 'void';
 export default function LocationReviewPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [searchParams, setSearchParams] = useState<Omit<LocationReviewListParams, 'page' | 'pageSize'>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Omit<LocationReviewListParams, 'page' | 'pageSize'>>({});
   const [target, setTarget] = useState<{ row: LocationReviewRow; action: ReviewAction } | null>(null);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -130,10 +133,10 @@ export default function LocationReviewPage() {
         closeReview();
         await revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
-      Message.error(e instanceof Error ? e.message : '操作失败');
+      notifyError(e, '操作失败');
     } finally {
       setSubmitting(false);
     }
@@ -220,6 +223,8 @@ export default function LocationReviewPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
+        searchColumn={4}
         onSearch={handleSearch}
         onReset={handleReset}
         pagination={pagination}

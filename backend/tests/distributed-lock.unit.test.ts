@@ -10,12 +10,16 @@ function makeRedisMock(store: Record<string, string> = {}) {
       storeObj[k] = v;
       return Promise.resolve('OK');
     }),
-    eval: jest.fn((_script: string, _numKeys: number, key: string, owner: string) => {
-      if (storeObj[key] === owner) {
-        delete storeObj[key];
+    eval: jest.fn((_script: string, _numKeys: number, key: string, owner: string, ttl?: string) => {
+      if (storeObj[key] !== owner) {
+        return Promise.resolve(0);
+      }
+      // 续期脚本带第 5 个参数（新 TTL）：比对通过即延长，不删除锁
+      if (typeof ttl === 'string') {
         return Promise.resolve(1);
       }
-      return Promise.resolve(0);
+      delete storeObj[key];
+      return Promise.resolve(1);
     }),
     get: jest.fn((k: string) => Promise.resolve(storeObj[k] || null)),
     pexpire: jest.fn(() => Promise.resolve(1)),
@@ -174,11 +178,11 @@ describe('DistributedLockService', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      const callsBefore = client.pexpire.mock.calls.length;
+      const callsBefore = client.eval.mock.calls.length;
       jest.advanceTimersByTime(11000);
       await Promise.resolve();
       await Promise.resolve();
-      const callsAfter = client.pexpire.mock.calls.length;
+      const callsAfter = client.eval.mock.calls.length;
       expect(callsAfter).toBeGreaterThan(callsBefore);
 
       resolveFn!();
@@ -196,11 +200,11 @@ describe('DistributedLockService', () => {
       await lock.withLock('payroll:2026-07', 30000, async () => 'fast');
       await Promise.resolve();
 
-      client.pexpire.mockClear();
+      client.eval.mockClear();
       jest.advanceTimersByTime(30000);
       await Promise.resolve();
 
-      expect(client.pexpire).not.toHaveBeenCalled();
+      expect(client.eval).not.toHaveBeenCalled();
       jest.useRealTimers();
     });
   });

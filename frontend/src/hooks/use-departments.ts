@@ -21,7 +21,13 @@ export function useDepartments() {
     () =>
       systemApi
         .listDepartments()
-        .then((res) => (res.code === 0 && res.data ? res.data : []))
+        .then((res) => {
+          if (res.code === 0 && res.data) return res.data;
+          // 业务码非 0 与 reject 同样需要显式提示，不能静默变空
+          const err = new Error(res.message || '部门数据加载失败');
+          notifyError(err, '部门数据加载失败，请刷新重试');
+          return [] as ReferenceItem[];
+        })
         .catch((e) => {
           notifyError(e, '部门数据加载失败，请刷新重试');
           return [] as ReferenceItem[];
@@ -38,7 +44,12 @@ export function usePositions() {
     () =>
       systemApi
         .listPositions()
-        .then((res) => (res.code === 0 && res.data ? res.data : []))
+        .then((res) => {
+          if (res.code === 0 && res.data) return res.data;
+          const err = new Error(res.message || '岗位数据加载失败');
+          notifyError(err, '岗位数据加载失败，请刷新重试');
+          return [] as ReferenceItem[];
+        })
         .catch((e) => {
           notifyError(e, '岗位数据加载失败，请刷新重试');
           return [] as ReferenceItem[];

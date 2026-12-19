@@ -11,6 +11,8 @@ export const BUSINESS_WORKFLOWS = [
   { code: 'leave', module: 'attendance', name: '请假审批' },
   { code: 'overtime', module: 'attendance', name: '加班审批' },
   { code: 'punch_makeup', module: 'attendance', name: '补卡审批' },
+  { code: 'outing', module: 'attendance', name: '外出申请' },
+  { code: 'business_trip', module: 'attendance', name: '出差申请' },
   { code: 'attendance_appeal', module: 'attendance', name: '考勤申诉审批' },
   { code: 'reimbursement', module: 'reimbursement', name: '报销审批' },
   { code: 'onboarding', module: 'employees', name: '入职审批' },

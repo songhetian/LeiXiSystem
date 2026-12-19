@@ -90,4 +90,32 @@ describe('MoneyUtil · 定点金额工具（以「分」为单位的整数运算
       expect(round2(-1.235)).toBe(fromCents(toCents(-1.235)));
     });
   });
+
+  describe('toCents — 极小/极大有限金额（科学计数法边界）', () => {
+    it('小于 1e-6 的金额（字符串含 e 记法）应归 0 而不是 NaN', () => {
+      expect(toCents(1e-7)).toBe(0);
+      expect(toCents(-1e-7)).toBe(0);
+      expect(toCents(0.0000001)).toBe(0);
+      expect(round2(1e-7)).toBe(0);
+    });
+
+    it('超过 1e21 的极大金额不产生 NaN，按可表示范围转换', () => {
+      expect(toCents(1e21)).toBe(1e23);
+      expect(toCents(-1e21)).toBe(-1e23);
+      expect(Number.isFinite(round2(1e21))).toBe(true);
+      expect(round2(1e21) / 1e21).toBeCloseTo(1, 10);
+      expect(Number.isFinite(toCents(1e21))).toBe(true);
+    });
+
+    it('超出 Number 可表示分范围的极大值（MAX_VALUE）收敛为 0 而非 Infinity', () => {
+      expect(toCents(Number.MAX_VALUE)).toBe(0);
+      expect(Number.isFinite(round2(Number.MAX_VALUE))).toBe(true);
+    });
+
+    it('极小值不污染定点累加：sumCents([1e-7, 100]) = 10000', () => {
+      expect(sumCents([1e-7, 100])).toBe(10000);
+      expect(sumCents([1e-7, -1e-7])).toBe(0);
+      expect(sumCents([1e21, 100])).toBe(1e23 + 10000);
+    });
+  });
 });

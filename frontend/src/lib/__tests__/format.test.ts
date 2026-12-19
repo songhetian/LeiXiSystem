@@ -43,6 +43,14 @@ describe('formatDate', () => {
   it('无法解析的值返回占位符，不泄漏原文', () => {
     expect(formatDate('not-a-date')).toBe('-');
   });
+
+  it('支持 Date 实例、时间戳 0 与非法 Date', () => {
+    expect(formatDate(new Date('2026-09-01T00:00:00.000Z'))).toBe('2026-09-01');
+    expect(formatDate(0)).toBe('1970-01-01');
+    expect(formatDate(new Date('invalid'))).toBe('-');
+    expect(formatDate(NaN)).toBe('-');
+    expect(formatDate({})).toBe('-');
+  });
 });
 
 describe('formatDateTime', () => {
@@ -107,5 +115,12 @@ describe('formatMoney', () => {
     expect(formatMoney(null)).toBe('--');
     expect(formatMoney(undefined)).toBe('--');
     expect(formatMoney(Infinity)).toBe('--');
+  });
+
+  it('极限金额：超大数不会拼出 undefined，-0 归一为 0.00', () => {
+    expect(formatMoney(-0)).toBe('0.00');
+    expect(formatMoney(Number.MAX_SAFE_INTEGER)).toBe('9,007,199,254,740,991.00');
+    expect(formatMoney(1e21)).not.toContain('undefined');
+    expect(formatMoney(1e21).endsWith('.00')).toBe(true);
   });
 });

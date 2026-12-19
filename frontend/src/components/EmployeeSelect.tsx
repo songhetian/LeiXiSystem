@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useMemo } from 'react';
+import { useState, useRef, useMemo, useEffect } from 'react';
 import { Select } from '@arco-design/web-react';
 import type { ComponentProps } from 'react';
 import { employeeApi, type Employee } from '@/services/employee';
@@ -9,12 +9,7 @@ import { useCachedData } from '@/hooks/use-cached-data';
 
 type ArcoSelectProps = ComponentProps<typeof Select>;
 
-export interface EmployeeSelectProps {
-  /** 选中的员工 ID（单选）或 ID 数组（多选） */
-  value?: number | number[];
-  onChange?: (value: number | number[], employee?: Employee | Employee[]) => void;
-  /** 模式：单选 / 多选 */
-  mode?: 'single' | 'multiple';
+interface EmployeeSelectBaseProps {
   /** 按部门筛选 */
   departmentId?: number;
   /** 占位文本 */
@@ -31,6 +26,23 @@ export interface EmployeeSelectProps {
   id?: string;
 }
 
+export interface SingleEmployeeSelectProps extends EmployeeSelectBaseProps {
+  mode?: 'single';
+  /** 选中的员工 ID */
+  value?: number;
+  onChange?: (value: number, employee?: Employee) => void;
+}
+
+export interface MultipleEmployeeSelectProps extends EmployeeSelectBaseProps {
+  mode: 'multiple';
+  /** 选中的员工 ID 数组 */
+  value?: number[];
+  onChange?: (value: number[], employees: Employee[]) => void;
+}
+
+/** 按 mode 区分的联合类型：单选/多选的 value 与 onChange 类型各自精确 */
+export type EmployeeSelectProps = SingleEmployeeSelectProps | MultipleEmployeeSelectProps;
+
 interface OptionData {
   label: string;
   value: number;
@@ -46,18 +58,18 @@ function toOption(emp: Employee): OptionData {
   };
 }
 
-export default function EmployeeSelect({
-  value,
-  onChange,
-  mode = 'single',
-  departmentId,
-  placeholder = '搜索员工姓名或工号',
-  disabled = false,
-  allowClear = true,
-  style,
-  className,
-  id,
-}: EmployeeSelectProps) {
+export default function EmployeeSelect(props: EmployeeSelectProps) {
+  const {
+    mode = 'single',
+    departmentId,
+    placeholder = '搜索员工姓名或工号',
+    disabled = false,
+    allowClear = true,
+    style,
+    className,
+    id,
+  } = props;
+  const value = props.value;
   // 搜索词（防抖后才进 cacheKey，避免每次按键都发请求）
   const [keyword, setKeyword] = useState('');
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -97,17 +109,26 @@ export default function EmployeeSelect({
     }, 300);
   };
 
+  // 卸载时清掉在途防抖定时器，避免组件卸载后仍触发 setKeyword
+  useEffect(
+    () => () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    },
+    [],
+  );
+
   // 选中项变化
   const handleChange = (val: number | number[]) => {
     if (isMultiple) {
-      const arr = val as number[];
+      const arr = Array.isArray(val) ? val : val == null ? [] : [val];
       const emps = arr
         .map((id) => options.find((o) => o.value === id)?.raw)
         .filter(Boolean) as Employee[];
-      onChange?.(val, emps);
+      (props as MultipleEmployeeSelectProps).onChange?.(arr, emps);
     } else {
-      const emp = options.find((o) => o.value === val)?.raw;
-      onChange?.(val, emp);
+      const idVal = Array.isArray(val) ? val[0] : val;
+      const emp = options.find((o) => o.value === idVal)?.raw;
+      (props as SingleEmployeeSelectProps).onChange?.(idVal, emp);
     }
   };
 

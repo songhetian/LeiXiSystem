@@ -139,9 +139,9 @@ describe('ShiftsPage', () => {
   beforeEach(() => {
     clearDataCache();
     jest.clearAllMocks();
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['attendance:view', 'attendance:manage'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
     (attendanceApi.getShiftList as jest.Mock).mockResolvedValue({
       code: 0,
       data: { list: mockShifts, total: 3 },
@@ -192,9 +192,9 @@ describe('ShiftsPage', () => {
     });
 
     it('staff（无 attendance:manage）新建/编辑/启停/删除按钮全部不渲染', async () => {
-      mockUseAuthStore.mockReturnValue({
+      mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
         user: { id: 2, username: 'staff', name: '王小明', permissions: ['attendance:view'] },
-      });
+      }); return typeof sel === 'function' ? sel(state) : state; });
       render(<ShiftsPage />);
       await waitFor(() => expect(screen.getByText('早班')).toBeInTheDocument());
 

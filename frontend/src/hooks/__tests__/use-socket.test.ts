@@ -101,11 +101,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
     // 再清空 mock 调用记录，保证断言干净
     jest.clearAllMocks();
     clearAccessTokenCookie();
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: false,
       user: null,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
   });
 
   afterEach(() => {
@@ -116,11 +116,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
   });
 
   it('已登录时通过 cookie 鉴权创建到 /ws 命名空间的连接', () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
 
@@ -139,11 +139,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('收到 notification 事件时弹出 Arco Message 并派发 socket-notification 事件', () => {
     setAccessTokenCookie('my-jwt-token');
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     const dispatchSpy = jest.spyOn(window, 'dispatchEvent');
 
@@ -174,11 +174,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('组件卸载时不断开连接（跨页面导航持久），disconnectSocket 才真正清理', () => {
     setAccessTokenCookie('my-jwt-token');
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
     expect(getSocket()).not.toBeNull();
@@ -201,11 +201,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('未登录时不建连，并清理已有连接', () => {
     setAccessTokenCookie('my-jwt-token');
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: false,
       user: null,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
 
@@ -215,11 +215,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('已登录时即使 JS 无法读取 HttpOnly cookie 也能建连（cookie 由浏览器自动携带）', () => {
     // HttpOnly cookie 无法被 JS 读取，但 withCredentials:true 让浏览器在 WS 握手时自动携带
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
 
@@ -229,11 +229,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('收到 kicked_out 事件时静默后续 401、断开连接、登出并带原因跳登录页', () => {
     setAccessTokenCookie('my-jwt-token');
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
 
@@ -262,11 +262,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('kicked_out 事件重复派发时只处理一次（kickedOutRef 防抖）', () => {
     setAccessTokenCookie('my-jwt-token');
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
 
@@ -288,11 +288,11 @@ describe('useSocket · Socket.IO 实时通知（T-socket）', () => {
 
   it('后端未下发 message 时同样跳转到带原因的登录页', () => {
     setAccessTokenCookie('my-jwt-token');
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       isAuthenticated: true,
       user: authenticatedUser,
       logout: mockLogout,
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     mounted = renderHook(() => useSocket());
 

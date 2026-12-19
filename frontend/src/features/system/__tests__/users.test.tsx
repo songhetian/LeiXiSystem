@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import SystemUsersPage from '@/features/system/pages/users';
 import { systemApi } from '@/services/system';
@@ -33,8 +33,9 @@ jest.mock('@/components/PageContainer', () => ({
 // 精简 ProTable：渲染工具栏按钮 + 行数据（columns.render 直接调用），便于断言按钮级权限
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, toolbar }: any) => (
-    <div data-testid="pro-table">
+  default: ({ columns, data, rowKey, toolbar, error, onRetry }: any) => (
+    <div data-testid="pro-table" data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       {(toolbar || []).map((a: any) => (
         <button key={a.key} onClick={a.onClick}>{a.label}</button>
       ))}
@@ -77,9 +78,9 @@ describe('用户管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
   });
 
   it('admin（含 system:user:manage）渲染新建/编辑/分配角色/删除按钮', async () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:user:manage'] },
-    } as any);
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
     render(<SystemUsersPage />);
     expect(await screen.findByText('系统管理员')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '新建用户' })).toBeInTheDocument();
@@ -89,9 +90,9 @@ describe('用户管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
   });
 
   it('无 system:user:manage 时新建/编辑/分配角色/删除按钮不渲染', async () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 2, username: 'staff', name: '王小明', permissions: ['system:user:view'] },
-    } as any);
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
     render(<SystemUsersPage />);
     // 列表数据仍可见（只读），但全部写操作按钮被 PermissionGate 隐藏
     expect(await screen.findByText('系统管理员')).toBeInTheDocument();
@@ -99,5 +100,34 @@ describe('用户管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
     expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '分配角色' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument();
+  });
+
+  it('用户列表业务码非 0 时展示错误态，点击重试可恢复', async () => {
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
+      user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:user:manage'] },
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
+    (systemApi.listUsers as jest.Mock).mockResolvedValueOnce({
+      code: 500,
+      message: '用户列表读取失败',
+      data: null,
+    });
+    render(<SystemUsersPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '用户列表读取失败');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('系统管理员')).toBeInTheDocument();
+    expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
+  });
+
+  it('用户列表接口 reject 时展示错误信息', async () => {
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
+      user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:user:view'] },
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
+    (systemApi.listUsers as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    render(<SystemUsersPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+    });
   });
 });

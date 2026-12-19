@@ -49,6 +49,21 @@ function createMockPrisma() {
       findFirst: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
     },
+    // 加班费倍率（ADR-0043/0044）：createRun 读取全局设置与规则，空集合 = 默认统一 1.5
+    systemSetting: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+    overtimeCompensationRule: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    department: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    resignSettlement: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     salaryItem: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
@@ -423,7 +438,9 @@ describe('PayrollService', () => {
     it('在职口径含试用期：probation 员工缺已确认月报同样阻断（不静默漏发）', async () => {
       // 模拟真实过滤：只返回 where 条件命中的员工（正式 1 + 试用期 2）
       prisma.employee.findMany.mockImplementation((args: any) => {
-        const statuses: string[] = args?.where?.status?.in ?? ['active'];
+        const where = args?.where;
+        const statuses: string[] =
+          where?.status?.in ?? where?.OR?.find((c: any) => c.status?.in)?.status?.in ?? ['active'];
         const pool = [
           { id: 1, employeeNo: 'E001', name: '张三', status: 'active' },
           { id: 2, employeeNo: 'E002', name: '李四', status: 'probation' },
@@ -452,6 +469,54 @@ describe('PayrollService', () => {
 
       await expect(service.createRun('2025-01', 1)).rejects.toMatchObject({
         response: { code: ERROR_CODES.PAYROLL_MONTHLY_EMPLOYEE_MISSING },
+      });
+    });
+
+    it('离职日期在计薪月内的离职员工缺已确认月报同样阻断；非当月离职不要求', async () => {
+      prisma.employee.findMany.mockImplementation((args: any) => {
+        const where = args?.where;
+        const statuses: string[] = where?.OR?.find((c: any) => c.status?.in)?.status?.in ?? [];
+        const resignCond = where?.OR?.find((c: any) => c.status === 'resigned')?.resignDate;
+        const pool = [
+          { id: 1, employeeNo: 'E001', name: '张三', status: 'active' },
+          { id: 3, employeeNo: 'E003', name: '王五', status: 'resigned', resignDate: new Date('2025-01-20T00:00:00.000Z') },
+          { id: 4, employeeNo: 'E004', name: '赵六', status: 'resigned', resignDate: new Date('2024-12-20T00:00:00.000Z') },
+        ];
+        return Promise.resolve(
+          pool.filter((e) => {
+            if (e.status === 'resigned') {
+              if (!resignCond || !e.resignDate) return false;
+              return e.resignDate >= resignCond.gte && e.resignDate <= resignCond.lte;
+            }
+            return statuses.includes(e.status);
+          }),
+        );
+      });
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: '22',
+          overtimeWeekdayHours: '0',
+          overtimeWeekendHours: '0',
+          overtimeHolidayHours: '0',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 5000 },
+        },
+      ]);
+
+      // 2025-01 离职的王五缺月报 → 阻断（且只列王五，不列 2024-12 离职的赵六）
+      await expect(service.createRun('2025-01', 1)).rejects.toMatchObject({
+        response: {
+          code: ERROR_CODES.PAYROLL_MONTHLY_EMPLOYEE_MISSING,
+          detail: expect.stringContaining('王五'),
+        },
       });
     });
 
@@ -494,6 +559,71 @@ describe('PayrollService', () => {
       const perf = created.find((d: any) => d.itemCode === 'performanceBonus');
       // finalized 的 A 评级生效：800 × 1.2 = 960（不是 manager_reviewed 的 S 1200）
       expect(perf?.amount.toNumber()).toBe(960);
+    });
+
+    it('加班费倍率按员工有效规则：员工级 overtimeRate=2 覆盖全局统一 1.5（ADR-0044）', async () => {
+      prisma.overtimeCompensationRule.findMany.mockResolvedValue([
+        { scope: 'employee', targetId: 1, overtimeRate: new Prisma.Decimal(2) },
+      ]);
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: 22,
+          overtimeWeekdayHours: '4',
+          overtimeWeekendHours: '0',
+          overtimeHolidayHours: '0',
+          overtimePayWeekdayHours: '4',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 4350 },
+        },
+      ]);
+
+      await service.createRun('2025-01', 1);
+
+      // 4 × (4350/21.75/8) × 2 = 200
+      expect(itemCents('overtime')).toBe(toCents(200));
+    });
+
+    it('离职当月生成独立薪资项「调休折现」comp_time_cashout（ADR-0044）', async () => {
+      prisma.resignSettlement.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          resignDate: new Date('2025-01-20T00:00:00.000Z'),
+          cashoutAmount: new Prisma.Decimal(2000),
+        },
+      ]);
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          workDays: 22,
+          absentDays: 0,
+          lateCount: 0,
+          earlyCount: 0,
+          unpaidLeaveMinutes: 0,
+          shouldWorkDays: 22,
+          overtimeWeekdayHours: '0',
+          overtimeWeekendHours: '0',
+          overtimeHolidayHours: '0',
+          overtimePayWeekdayHours: '0',
+          overtimePayWeekendHours: '0',
+          overtimePayHolidayHours: '0',
+          employee: { id: 1, name: '张三', salary: 5000 },
+        },
+      ]);
+
+      await service.createRun('2025-01', 1);
+
+      expect(itemCents('comp_time_cashout')).toBe(toCents(2000));
+      // 仅读取有效（未作废）结算单，复职后旧结算单不得重复折现
+      expect(prisma.resignSettlement.findMany).toHaveBeenCalledWith({
+        where: { employeeId: { in: [1] }, voidedAt: null },
+      });
     });
   });
 
@@ -1211,6 +1341,100 @@ describe('PayrollService', () => {
         response: { code: 5003, message: '无权为其他员工添加调整项' },
       });
       expect(prisma.payrollAdjustment.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createRun — 空数据 / 大批量分块 / 事务失败边界', () => {
+    let service: PayrollService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+
+    function monthly(employeeId: number, salary: number, overrides: Record<string, unknown> = {}) {
+      return {
+        employeeId,
+        workDays: 22,
+        shouldWorkDays: 22,
+        absentDays: 0,
+        lateCount: 0,
+        earlyCount: 0,
+        unpaidLeaveMinutes: 0,
+        overtimePayWeekdayHours: 0,
+        overtimePayWeekendHours: 0,
+        overtimePayHolidayHours: 0,
+        employee: { id: employeeId, name: `员工${employeeId}`, salary },
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      service = new PayrollService(
+        prisma as any,
+        createMockDataScope() as any,
+        createMockPayslipService() as any,
+        createMockNotificationService() as any,
+        createMockLockService() as any,
+        createMockEventEmitter() as any,
+      );
+      prisma.payrollRun.findUnique.mockResolvedValue(null);
+      prisma._mockTx.payrollRun.create.mockResolvedValue({ id: 1, month: '2025-09', status: 'draft' });
+      prisma._mockTx.payrollDetail.createMany.mockResolvedValue({ count: 1 });
+      prisma._mockTx.payrollRun.update.mockImplementation(async (args: any) => args.data);
+    });
+
+    it('当月无任何已确认月报时抛 3017 且不开启事务', async () => {
+      prisma.attendanceMonthly.findMany.mockResolvedValue([]);
+
+      await expect(service.createRun('2025-09', 1)).rejects.toMatchObject({
+        response: { code: ERROR_CODES.PAYROLL_MONTHLY_NOT_CONFIRMED },
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma._mockTx.payrollRun.create).not.toHaveBeenCalled();
+    });
+
+    it('334 名员工（1002 条明细）按每批 1000 条分两次 createMany 写入', async () => {
+      const monthlies = Array.from({ length: 334 }, (_, i) => monthly(i + 1, 5000));
+      prisma.attendanceMonthly.findMany.mockResolvedValue(monthlies as any);
+      prisma.employee.findMany.mockResolvedValue([]);
+      prisma._mockTx.payrollDetail.createMany.mockResolvedValue({ count: 1000 });
+
+      await service.createRun('2025-09', 1);
+
+      expect(prisma._mockTx.payrollDetail.createMany).toHaveBeenCalledTimes(2);
+      expect(prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data).toHaveLength(1000);
+      expect(prisma._mockTx.payrollDetail.createMany.mock.calls[1][0].data).toHaveLength(2);
+      const updateData = prisma._mockTx.payrollRun.update.mock.calls[0][0].data;
+      expect(updateData.totalEmployees).toBe(334);
+    });
+
+    it('应出勤为 0 且有 1 天无薪假：分母兜底为 1，缺勤扣完全部基本工资且无 NaN', async () => {
+      prisma.attendanceMonthly.findMany.mockResolvedValue([
+        monthly(1, 5000, {
+          workDays: 0,
+          shouldWorkDays: 0,
+          absentDays: 0,
+          unpaidLeaveMinutes: 480,
+        }),
+      ] as any);
+      prisma.employee.findMany.mockResolvedValue([]);
+
+      await service.createRun('2025-09', 1);
+
+      const details = prisma._mockTx.payrollDetail.createMany.mock.calls[0][0].data;
+      const base = details.find((d: any) => d.itemCode === 'base');
+      const absent = details.find((d: any) => d.itemCode === 'absent');
+      expect(base.amount.toNumber()).toBe(5000);
+      expect(absent.amount.toNumber()).toBe(-5000);
+      expect(details.every((d: any) => Number.isFinite(d.amount.toNumber()))).toBe(true);
+      expect(prisma._mockTx.payrollRun.update.mock.calls[0][0].data.totalAmount.toNumber()).toBe(0);
+    });
+
+    it('$transaction 直接失败时错误原样抛出，不留下批次写入', async () => {
+      prisma.attendanceMonthly.findMany.mockResolvedValue([monthly(1, 5000)] as any);
+      prisma.employee.findMany.mockResolvedValue([]);
+      prisma.$transaction.mockRejectedValue(new Error('tx timeout'));
+
+      await expect(service.createRun('2025-09', 1)).rejects.toThrow('tx timeout');
+      expect(prisma._mockTx.payrollRun.create).not.toHaveBeenCalled();
     });
   });
 });

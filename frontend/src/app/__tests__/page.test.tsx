@@ -4,6 +4,8 @@ import '@testing-library/jest-dom';
 import HomePage from '@/app/(dashboard)/page';
 import { dashboardApi } from '@/services/dashboard';
 import { attendanceApi } from '@/services/attendance';
+import { approvalApi } from '@/services/approval';
+import { broadcastApi } from '@/services/broadcast';
 import { clearDataCache } from '@/hooks/use-cached-data';
 
 const mockedGetStats = dashboardApi.getStats as jest.Mock;
@@ -76,6 +78,27 @@ jest.mock('@/services/dashboard', () => ({
     // 组织看板（管理员可见）依赖这两个接口，缺 mock 会在渲染期抛「不是函数」
     getDepartmentStats: jest.fn().mockResolvedValue({ code: 0, data: [] }),
     getAttendanceTrend: jest.fn().mockResolvedValue({ code: 0, data: [] }),
+  },
+}));
+
+// 审批分段面板的「我的申请 / 已办」数量请求：默认空列表，测试按需覆盖
+jest.mock('@/services/approval', () => ({
+  approvalApi: {
+    listMySubmissions: jest
+      .fn()
+      .mockResolvedValue({ code: 0, data: { list: [], total: 0, page: 1, pageSize: 3 } }),
+    listMyApproved: jest
+      .fn()
+      .mockResolvedValue({ code: 0, data: { list: [], total: 0, page: 1, pageSize: 3 } }),
+  },
+}));
+
+// 右列公告面板：默认无公告，避免落到真实 axios 请求
+jest.mock('@/services/broadcast', () => ({
+  broadcastApi: {
+    getPublicList: jest
+      .fn()
+      .mockResolvedValue({ code: 0, data: { list: [], total: 0, page: 1, pageSize: 4 } }),
   },
 }));
 
@@ -279,7 +302,7 @@ describe('HomePage', () => {
     await user.click(screen.getByText('员工管理'));
     expect(mockPush).toHaveBeenCalledWith('/employees');
     await user.click(screen.getByText('报销申请'));
-    expect(mockPush).toHaveBeenCalledWith('/expense/my');
+    expect(mockPush).toHaveBeenCalledWith('/expense?tab=my');
   });
 });
 
@@ -383,18 +406,28 @@ describe('HomePage — 工作台四区块渲染 stats 新字段', () => {  befor
   });
 
   it('我的申请进度渲染 mySubmissionsTop 并按状态映射文案与颜色', async () => {
+    const user = userEvent.setup();
     render(<HomePage />);
+    await waitFor(() => expect(screen.getByRole('tab', { name: /我的申请/ })).toBeInTheDocument());
+    await user.click(screen.getByRole('tab', { name: /我的申请/ }));
     await waitFor(() => expect(screen.getByText('年假申请（2天）')).toBeInTheDocument());
     expect(screen.getByText('已通过')).toBeInTheDocument();
     expect(screen.getByText('审批中')).toBeInTheDocument();
   });
 
-  it('stats 为 null 时四区块走空态（待办显示「暂无待办」，考勤概览显示 —）', async () => {
+  it('stats 为 null 时各区块走空态（待办 / 通知 / 申请 / 已办 / 考勤概览）', async () => {
     mockedGetStats.mockResolvedValue({ code: 0, data: null });
+    const user = userEvent.setup();
     render(<HomePage />);
     await waitFor(() => expect(screen.getByText('暂无待办')).toBeInTheDocument());
     expect(screen.getByText('暂无通知')).toBeInTheDocument();
-    expect(screen.getByText('暂无申请')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /我的申请/ }));
+    await waitFor(() => expect(screen.getByText('暂无申请')).toBeInTheDocument());
+
+    await user.click(screen.getByRole('tab', { name: /已办/ }));
+    await waitFor(() => expect(screen.getByText('暂无已办')).toBeInTheDocument());
+
     // myWeek 为 null → 四个 KPI 值显示 '—'
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
   });
@@ -541,9 +574,11 @@ describe('HomePage — 角色差异化与今日状态', () => {
     const user = userEvent.setup();
     render(<HomePage />);
 
+    await waitFor(() => expect(screen.getByRole('tab', { name: /我的申请/ })).toBeInTheDocument());
+    await user.click(screen.getByRole('tab', { name: /我的申请/ }));
     await waitFor(() => expect(screen.getByText('年假申请（2天）')).toBeInTheDocument());
     await user.click(screen.getByText('年假申请（2天）'));
-    expect(mockPush).toHaveBeenCalledWith('/approval/submissions');
+    expect(mockPush).toHaveBeenCalledWith('/approval/mine?tab=submissions');
   });
 
   it('hero 展示数据更新时间，让「0 人」这类数值可自证新鲜度', async () => {
@@ -643,5 +678,149 @@ describe('HomePage — 整页跟随部门筛选', () => {
 
     expect(screen.getByRole('button', { name: '客服部' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '研发部' })).toBeNull();
+  });
+});
+
+// ============================================================
+// 工作台 Workplace 改造：分段审批面板 / 公告 / 部门环形图
+// ============================================================
+
+describe('HomePage — 工作台 Workplace 改造', () => {
+  const mockedListApproved = approvalApi.listMyApproved as jest.Mock;
+  const mockedListSubmissions = approvalApi.listMySubmissions as jest.Mock;
+  const mockedBroadcasts = broadcastApi.getPublicList as jest.Mock;
+  const mockedGetDeptStats = dashboardApi.getDepartmentStats as jest.Mock;
+
+  const emptyPage = (pageSize: number) => ({
+    code: 0,
+    data: { list: [], total: 0, page: 1, pageSize },
+  });
+
+  beforeEach(() => {
+    clearDataCache();
+    mockPush.mockClear();
+    mockIsAdmin = true;
+    mockedGetStats.mockResolvedValue({ code: 0, data: { ...FULL_STATS } });
+    mockedListApproved.mockResolvedValue(emptyPage(3));
+    mockedListSubmissions.mockResolvedValue(emptyPage(3));
+    mockedBroadcasts.mockResolvedValue(emptyPage(4));
+    mockedGetDeptStats.mockResolvedValue({ code: 0, data: [] });
+  });
+
+  afterEach(() => {
+    mockedGetStats.mockResolvedValue({ code: 0, data: null });
+    mockedListApproved.mockResolvedValue(emptyPage(3));
+    mockedListSubmissions.mockResolvedValue(emptyPage(3));
+    mockedBroadcasts.mockResolvedValue(emptyPage(4));
+    mockedGetDeptStats.mockResolvedValue({ code: 0, data: [] });
+  });
+
+  it('待办分段带数量，切到已办显示已办条目并可直达单据', async () => {
+    const user = userEvent.setup();
+    mockedListApproved.mockResolvedValue({
+      code: 0,
+      data: {
+        list: [
+          {
+            id: 51,
+            instanceId: 9,
+            title: '王五的采购申请',
+            workflowName: '采购审批',
+            workflowCode: 'purchase',
+            applicantName: '王五',
+            nodeName: '部门审批',
+            action: 'approve',
+            instanceStatus: 'approved',
+            handledAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        total: 5,
+        page: 1,
+        pageSize: 3,
+      },
+    });
+    render(<HomePage />);
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /待办/ })).toHaveTextContent('2'),
+    );
+    await waitFor(() => expect(screen.getByRole('tab', { name: /已办/ })).toHaveTextContent('5'));
+
+    await user.click(screen.getByRole('tab', { name: /已办/ }));
+    await waitFor(() => expect(screen.getByText('王五的采购申请')).toBeInTheDocument());
+    await user.click(screen.getByText('王五的采购申请'));
+    expect(mockPush).toHaveBeenCalledWith('/approval/instances/9');
+  });
+
+  it('我的申请分段展示总数（来自列表接口 total）', async () => {
+    mockedListSubmissions.mockResolvedValue({
+      code: 0,
+      data: {
+        list: [
+          {
+            id: 61,
+            instanceId: 7,
+            title: '病假申请',
+            module: 'attendance',
+            workflowName: '请假审批',
+            currentNodeName: '部门审批',
+            status: 'pending',
+            submitTime: new Date().toISOString(),
+          },
+        ],
+        total: 4,
+        page: 1,
+        pageSize: 3,
+      },
+    });
+    render(<HomePage />);
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: /我的申请/ })).toHaveTextContent('4'),
+    );
+  });
+
+  it('右列公告面板渲染已发布公告并可跳公告中心', async () => {
+    const user = userEvent.setup();
+    mockedBroadcasts.mockResolvedValue({
+      code: 0,
+      data: {
+        list: [
+          {
+            id: 71,
+            title: '春节放假安排',
+            content: '...',
+            status: 'published',
+            recipientType: 'all',
+            priority: 'important',
+            publishedAt: new Date().toISOString(),
+            read: false,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 4,
+      },
+    });
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByText('春节放假安排')).toBeInTheDocument());
+    await user.click(screen.getByText('春节放假安排'));
+    expect(mockPush).toHaveBeenCalledWith('/broadcasts');
+  });
+
+  it('部门人力分布用环形图 + 图例呈现（人数与占比）', async () => {
+    mockedGetDeptStats.mockResolvedValue({
+      code: 0,
+      data: [
+        { id: 2, name: '研发部', count: 8 },
+        { id: 3, name: '客服部', count: 4 },
+      ],
+    });
+    render(<HomePage />);
+    await waitFor(() =>
+      expect(screen.getByRole('img', { name: '部门人数分布，共 12 人' })).toBeInTheDocument(),
+    );
+    expect(screen.getByText('8 人')).toBeInTheDocument();
+    expect(screen.getByText('67%')).toBeInTheDocument();
+    expect(screen.getByText('33%')).toBeInTheDocument();
   });
 });

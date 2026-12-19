@@ -1,4 +1,4 @@
-import { Injectable, ConflictException, Logger, UnprocessableEntityException, BadRequestException, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, ConflictException, Logger, UnprocessableEntityException, BadRequestException, NotFoundException, ForbiddenException, Optional, HttpException, HttpStatus } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
 import { ERROR_CODES } from '../common/error-codes';
@@ -17,6 +17,7 @@ import {
   type ShiftWindow,
 } from './engine/schedule-conflict';
 import { resolveRotationShift } from './engine/rotation';
+import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 
 /** 排班写入三元组（单条创建 / 批量 / 编辑统一入参） */
 type ScheduleInput = { employeeId: number; shiftId: number; workDate: Date };
@@ -30,36 +31,91 @@ export class SchedulesService {
     private readonly prisma: PrismaService,
     private readonly dataScope: DataScopeService,
     private readonly dailyService: AttendanceDailyService,
+    @Optional() private readonly lockService?: DistributedLockService,
   ) {}
+
+  /**
+   * 排班写操作统一串行化：跨天重叠校验是「读前一天排班 → 判冲突 → 写今天」，
+   * 两个并发请求（如同时排 12-05 和 12-06 的跨天班）可能都读到旧数据而同时通过校验。
+   * 与班次删除共用同一把 schedule:write 锁；抢锁短暂等待重试，避免高并发直接失败。
+   */
+  private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.lockService) return fn();
+    let lastErr: LockAcquisitionError | null = null;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        return await this.lockService.withLock('schedule:write', 30_000, fn);
+      } catch (err) {
+        if (!(err instanceof LockAcquisitionError)) throw err;
+        lastErr = err;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    throw new HttpException(
+      { code: lastErr!.code, message: lastErr!.message },
+      HttpStatus.CONFLICT,
+    );
+  }
+
+  /**
+   * 并发 upsert 同一 (employeeId, workDate) 时，双方都可能走 create 分支，
+   * 后提交者撞唯一键 P2002；此时退化为 update 覆盖，语义与 upsert 一致。
+   */
+  private async upsertSchedule(db: any, item: ScheduleInput) {
+    const where = {
+      employeeId_workDate: { employeeId: item.employeeId, workDate: item.workDate },
+    };
+    try {
+      return await db.schedule.upsert({
+        where,
+        create: {
+          employeeId: item.employeeId,
+          shiftId: item.shiftId,
+          workDate: item.workDate,
+        },
+        update: { shiftId: item.shiftId },
+      });
+    } catch (e) {
+      if (errorCode(e) === 'P2002') {
+        return db.schedule.update({
+          where,
+          data: { shiftId: item.shiftId },
+        });
+      }
+      throw e;
+    }
+  }
 
   async create(dto: { employeeId: number; shiftId: number; workDate: string }, userId: number) {
     // 数据隔离：经理只能给本部门员工排班（ADR-0010）
     await this.assertInScope(dto.employeeId, userId);
     const workDate = new Date(dto.workDate);
-    await this.assertNoCrossDayOverlap([
-      { employeeId: dto.employeeId, shiftId: dto.shiftId, workDate },
-    ]);
-    try {
-      // upsert：同一员工同一天已有排班则覆盖为本次班次，而非抛出“排班重复”
-      const saved = await this.prisma.schedule.upsert({
-        where: { employeeId_workDate: { employeeId: dto.employeeId, workDate } },
-        create: { employeeId: dto.employeeId, shiftId: dto.shiftId, workDate },
-        update: { shiftId: dto.shiftId },
-      });
-      const recalcSkipped = await this.recalcAffected(
-        [{ employeeId: dto.employeeId, workDate }],
-        userId,
-      );
-      return { ...saved, recalcSkipped };
-    } catch (e) {
-      if (errorCode(e) === 'P2003') {
-        throw new UnprocessableEntityException({
-          code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
-          message: '员工或班次不存在',
+    const saved = await this.withWriteLock(async () => {
+      await this.assertNoCrossDayOverlap([
+        { employeeId: dto.employeeId, shiftId: dto.shiftId, workDate },
+      ]);
+      try {
+        // upsert：同一员工同一天已有排班则覆盖为本次班次，而非抛出“排班重复”
+        return await this.upsertSchedule(this.prisma, {
+          employeeId: dto.employeeId,
+          shiftId: dto.shiftId,
+          workDate,
         });
+      } catch (e) {
+        if (errorCode(e) === 'P2003') {
+          throw new UnprocessableEntityException({
+            code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
+            message: '员工或班次不存在',
+          });
+        }
+        throw e;
       }
-      throw e;
-    }
+    });
+    const recalcSkipped = await this.recalcAffected(
+      [{ employeeId: dto.employeeId, workDate }],
+      userId,
+    );
+    return { ...saved, recalcSkipped };
   }
 
   // 批量排班：事务内逐条 upsert，冲突覆盖而非报错（幂等）
@@ -80,35 +136,32 @@ export class SchedulesService {
       });
     }
     const rows = Array.from(deduped.values());
-    await this.assertNoCrossDayOverlap(rows);
-
-    try {
-      const count = await this.prisma.$transaction(async (tx) => {
-        let n = 0;
-        for (const item of rows) {
-          await tx.schedule.upsert({
-            where: { employeeId_workDate: { employeeId: item.employeeId, workDate: item.workDate } },
-            create: { employeeId: item.employeeId, shiftId: item.shiftId, workDate: item.workDate },
-            update: { shiftId: item.shiftId },
-          });
-          n++;
-        }
-        return n;
-      });
-      const recalcSkipped = await this.recalcAffected(
-        rows.map((item) => ({ employeeId: item.employeeId, workDate: item.workDate })),
-        userId,
-      );
-      return { count, recalcSkipped };
-    } catch (e) {
-      if (errorCode(e) === 'P2003') {
-        throw new UnprocessableEntityException({
-          code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
-          message: '员工或班次不存在',
+    const count = await this.withWriteLock(async () => {
+      await this.assertNoCrossDayOverlap(rows);
+      try {
+        return await this.prisma.$transaction(async (tx) => {
+          let n = 0;
+          for (const item of rows) {
+            await this.upsertSchedule(tx, item);
+            n++;
+          }
+          return n;
         });
+      } catch (e) {
+        if (errorCode(e) === 'P2003') {
+          throw new UnprocessableEntityException({
+            code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
+            message: '员工或班次不存在',
+          });
+        }
+        throw e;
       }
-      throw e;
-    }
+    });
+    const recalcSkipped = await this.recalcAffected(
+      rows.map((item) => ({ employeeId: item.employeeId, workDate: item.workDate })),
+      userId,
+    );
+    return { count, recalcSkipped };
   }
 
   /**
@@ -361,38 +414,39 @@ export class SchedulesService {
     if (dto.shiftId !== undefined) data.shiftId = dto.shiftId;
     if (dto.workDate !== undefined) data.workDate = new Date(dto.workDate);
 
-    // 换成夜班 / 挪到别的日期都可能与前一天跨天班次撞车，编辑同样要过重叠校验
-    await this.assertNoCrossDayOverlap([
-      {
-        employeeId: targetEmployeeId,
-        shiftId: dto.shiftId ?? schedule.shiftId,
-        workDate: dto.workDate ? new Date(dto.workDate) : schedule.workDate,
-      },
-    ]);
-
-    try {
-      const saved = await this.prisma.schedule.update({ where: { id }, data });
-      // 原日期与新日期都要重算：把排班挪走后，原日期可能变成缺勤/休息
-      const recalcSkipped = await this.recalcAffected(
-        [
-          { employeeId: schedule.employeeId, workDate: schedule.workDate },
-          { employeeId: targetEmployeeId, workDate: saved.workDate },
-        ],
-        userId,
-      );
-      return { ...saved, recalcSkipped };
-    } catch (e) {
-      if (errorCode(e) === 'P2002') {
-        throw new ConflictException({ code: 2002, message: '该员工当日已排班' });
+    const saved = await this.withWriteLock(async () => {
+      // 换成夜班 / 挪到别的日期都可能与前一天跨天班次撞车，编辑同样要过重叠校验
+      await this.assertNoCrossDayOverlap([
+        {
+          employeeId: targetEmployeeId,
+          shiftId: dto.shiftId ?? schedule.shiftId,
+          workDate: dto.workDate ? new Date(dto.workDate) : schedule.workDate,
+        },
+      ]);
+      try {
+        return await this.prisma.schedule.update({ where: { id }, data });
+      } catch (e) {
+        if (errorCode(e) === 'P2002') {
+          throw new ConflictException({ code: 2002, message: '该员工当日已排班' });
+        }
+        if (errorCode(e) === 'P2003') {
+          throw new UnprocessableEntityException({
+            code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
+            message: '员工或班次不存在',
+          });
+        }
+        throw e;
       }
-      if (errorCode(e) === 'P2003') {
-        throw new UnprocessableEntityException({
-          code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
-          message: '员工或班次不存在',
-        });
-      }
-      throw e;
-    }
+    });
+    // 原日期与新日期都要重算：把排班挪走后，原日期可能变成缺勤/休息
+    const recalcSkipped = await this.recalcAffected(
+      [
+        { employeeId: schedule.employeeId, workDate: schedule.workDate },
+        { employeeId: targetEmployeeId, workDate: saved.workDate },
+      ],
+      userId,
+    );
+    return { ...saved, recalcSkipped };
   }
 
   async remove(id: number, userId: number) {
@@ -402,7 +456,7 @@ export class SchedulesService {
     }
     await this.assertInScope(schedule.employeeId, userId);
 
-    await this.prisma.schedule.delete({ where: { id } });
+    await this.withWriteLock(() => this.prisma.schedule.delete({ where: { id } }));
     const recalcSkipped = await this.recalcAffected(
       [{ employeeId: schedule.employeeId, workDate: schedule.workDate }],
       userId,
@@ -427,7 +481,9 @@ export class SchedulesService {
       rows.map((r) => r.employeeId),
       userId,
     );
-    const { count } = await this.prisma.schedule.deleteMany({ where: { id: { in: uniqueIds } } });
+    const { count } = await this.withWriteLock(() =>
+      this.prisma.schedule.deleteMany({ where: { id: { in: uniqueIds } } }),
+    );
     const recalcSkipped = await this.recalcAffected(
       rows.map((r) => ({ employeeId: r.employeeId, workDate: r.workDate })),
       userId,

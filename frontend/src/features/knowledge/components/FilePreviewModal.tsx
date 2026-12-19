@@ -96,7 +96,7 @@ export default function FilePreviewModal({ file, title, visible = true, onClose 
       case 'image':
         return (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '65vh', background: 'var(--lx-bg-secondary)', overflow: 'auto' }}>
-            <img src={file.url} alt={file.name} style={{ maxWidth: '100%', maxHeight: '100%' }} />
+            <img src={file.url} alt={file.name} width={800} height={600} style={{ maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto' }} />
           </div>
         );
       case 'video':

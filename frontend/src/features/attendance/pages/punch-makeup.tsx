@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Space, Button } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -9,10 +10,10 @@ import ModalForm, { FormFieldConfig } from '@/components/ModalForm';
 import { SearchFieldConfig } from '@/components/SearchForm';
 import { ConfirmButton } from '@/components/ConfirmButton';
 import { punchMakeupApi, PunchMakeupRecord, PunchMakeupType } from '@/services/attendance';
-import { exportToExcel } from '@/lib/excel';
-import { fetchAllPages } from '@/lib/fetch-all';
+import { exportPagedExcel } from '@/lib/fetch-all';
 import { todayStr, formatDateTime } from '@/lib/format';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { LEAVE_STATUS_MAP as STATUS_MAP } from '@/features/attendance/lib/status-maps';
 
 // 值域必须与后端 punch-makeup-type.ts 一致（C3：上班卡=当日首次打卡，下班卡=当日最后一次打卡）
@@ -24,7 +25,7 @@ const PUNCH_TYPE_OPTIONS: { label: string; value: PunchMakeupType }[] = [
 // color 使用 StatusTag 语义色（Arco Design Pro 标准）
 export default function PunchMakeupPage() {
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
 
   const [modalVisible, setModalVisible] = useState(false);
   const [editing, setEditing] = useState<PunchMakeupRecord | null>(null);
@@ -62,32 +63,25 @@ export default function PunchMakeupPage() {
 
   // 导出补卡记录到 Excel
   const handleExport = async () => {
-    try {
-      // 后端 pageSize 上限 100，写 10000 会被静默截断成第一页：必须翻页取全量
-      const list = await fetchAllPages<PunchMakeupRecord>(async (page, pageSize) => {
+    const typeLabel = (v: string) => PUNCH_TYPE_OPTIONS.find((o) => o.value === v)?.label ?? v;
+    await exportPagedExcel<PunchMakeupRecord>({
+      fileName: `补卡申请_${todayStr()}.xlsx`,
+      sheetName: '补卡申请',
+      fetchPage: async (page, pageSize) => {
         const res = await punchMakeupApi.list({ page, pageSize, ...searchParams });
         return { list: (res.data?.list ?? []) as PunchMakeupRecord[], total: res.data?.total ?? 0 };
-      });
-      const typeLabel = (v: string) => PUNCH_TYPE_OPTIONS.find((o) => o.value === v)?.label ?? v;
-      if (!exportToExcel(
-        `补卡申请_${todayStr()}.xlsx`,
-        '补卡申请',
-        [
-          { title: '补卡日期', dataIndex: 'punchDate' },
-          { title: '打卡类型', value: (r: PunchMakeupRecord) => typeLabel(r.punchType) },
-          { title: '应打卡时间', dataIndex: 'originalTime' },
-          { title: '实际打卡时间', dataIndex: 'makeupTime' },
-          { title: '补卡原因', dataIndex: 'reason' },
-          { title: '状态', value: (r: PunchMakeupRecord) => STATUS_MAP[r.status]?.label ?? r.status },
-          { title: '创建时间', value: (r: PunchMakeupRecord) => formatDateTime(r.createdAt) },
-        ],
-        list,
-      )) {
-        Message.info('当前没有可导出的补卡记录');
-      }
-    } catch {
-      Message.error('导出失败');
-    }
+      },
+      emptyMessage: '当前没有可导出的补卡记录',
+      columns: [
+        { title: '补卡日期', dataIndex: 'punchDate' },
+        { title: '打卡类型', value: (r: PunchMakeupRecord) => typeLabel(r.punchType) },
+        { title: '应打卡时间', dataIndex: 'originalTime' },
+        { title: '实际打卡时间', dataIndex: 'makeupTime' },
+        { title: '补卡原因', dataIndex: 'reason' },
+        { title: '状态', value: (r: PunchMakeupRecord) => STATUS_MAP[r.status]?.label ?? r.status },
+        { title: '创建时间', value: (r: PunchMakeupRecord) => formatDateTime(r.createdAt) },
+      ],
+    });
   };
 
   const openCreate = () => {
@@ -110,7 +104,7 @@ export default function PunchMakeupPage() {
           setModalVisible(false);
           revalidate();
         } else {
-          Message.error(res.message || '修改失败');
+          notifyError(res, '修改失败');
         }
       } else {
         const res = await punchMakeupApi.create({
@@ -125,7 +119,7 @@ export default function PunchMakeupPage() {
           setModalVisible(false);
           revalidate();
         } else {
-          Message.error(res.message || '创建失败');
+          notifyError(res, '创建失败');
         }
       }
     } catch (e) {
@@ -142,7 +136,7 @@ export default function PunchMakeupPage() {
         Message.success('删除成功');
         revalidate();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       Message.error('删除失败');
@@ -156,7 +150,7 @@ export default function PunchMakeupPage() {
         Message.success('提交成功');
         revalidate();
       } else {
-        Message.error(res.message || '提交失败');
+        notifyError(res, '提交失败');
       }
     } catch (e) {
       Message.error('提交失败');
@@ -252,7 +246,6 @@ export default function PunchMakeupPage() {
 
   const toolbar: ProTableToolbarAction[] = [
     { key: 'add', label: '申请补卡', type: 'primary', onClick: openCreate },
-    { key: 'export', label: '导出 Excel', onClick: handleExport },
   ];
 
   return (
@@ -265,9 +258,12 @@ export default function PunchMakeupPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
+        searchColumn={4}
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}
+        secondaryActions={[{ key: 'export', label: '导出 Excel', onClick: handleExport }]}
         pagination={pageResult}
         onPageChange={handlePageChange}
       />

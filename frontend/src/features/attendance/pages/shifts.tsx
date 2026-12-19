@@ -1,6 +1,7 @@
 ﻿'use client';
 
-import { useState } from 'react';
+import { notifyError } from '@/lib/request';
+import { useMemo, useState } from 'react';
 import { Message, Modal, Button } from '@arco-design/web-react';
 import {
   IconClockCircle,
@@ -134,7 +135,7 @@ export default function ShiftsPage() {
         Message.success(record.isActive ? '已禁用该班次' : '已启用该班次');
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -152,7 +153,7 @@ export default function ShiftsPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -189,7 +190,7 @@ export default function ShiftsPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -204,8 +205,8 @@ export default function ShiftsPage() {
   };
 
   // 导出当前（筛选后的）班次数据
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `班次管理_${todayStr()}.xlsx`,
       '班次',
       [
@@ -223,12 +224,47 @@ export default function ShiftsPage() {
         { title: '描述', dataIndex: 'description' },
       ],
       data,
-    )) {
+    ))) {
       Message.info('当前没有可导出的班次数据');
     }
   };
 
   const filteredCount = data.length;
+
+  // 弹窗初值保持稳定引用（新建时的随机色也只取一次），避免父组件重渲染重置正在编辑的表单
+  const shiftFormInitialValues = useMemo<ShiftFormValues>(
+    () =>
+      editingShift
+        ? {
+            name: editingShift.name,
+            departmentId: editingShift.departmentId ? String(editingShift.departmentId) : 'global',
+            startTime: editingShift.startTime,
+            endTime: editingShift.endTime,
+            isNextDay: editingShift.isNextDay,
+            restDuration: editingShift.restDuration ?? 60,
+            lateThreshold: editingShift.lateThreshold ?? 30,
+            earlyThreshold: editingShift.earlyThreshold ?? 30,
+            useGlobalThreshold: editingShift.useGlobalThreshold !== false,
+            description: editingShift.description || '',
+            isActive: editingShift.isActive !== false,
+            color: editingShift.color || '#2E6F8E',
+          }
+        : {
+            name: '',
+            departmentId: 'global',
+            startTime: '',
+            endTime: '',
+            isNextDay: false,
+            restDuration: 60,
+            lateThreshold: 30,
+            earlyThreshold: 30,
+            useGlobalThreshold: true,
+            description: '',
+            isActive: true,
+            color: VIBRANT_COLORS[Math.floor(Math.random() * VIBRANT_COLORS.length)],
+          },
+    [editingShift, modalVisible],
+  );
 
   return (
     <PageContainer >
@@ -266,7 +302,7 @@ export default function ShiftsPage() {
           </div>
         ) : data.length === 0 ? (
           <div className="text-center py-16 bg-surface border border-border-1 rounded-md text-text-3">
-            {loading ? '加载中...' : '暂无班次，点击右上角新建班次'}
+            {loading ? '加载中…' : '暂无班次，点击右上角新建班次'}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -377,33 +413,7 @@ export default function ShiftsPage() {
         visible={modalVisible}
         title={editingShift ? '编辑班次' : '新建班次'}
         departments={departments}
-        initialValues={editingShift ? {
-          name: editingShift.name,
-          departmentId: editingShift.departmentId ? String(editingShift.departmentId) : 'global',
-          startTime: editingShift.startTime,
-          endTime: editingShift.endTime,
-          isNextDay: editingShift.isNextDay,
-          restDuration: editingShift.restDuration ?? 60,
-          lateThreshold: editingShift.lateThreshold ?? 30,
-          earlyThreshold: editingShift.earlyThreshold ?? 30,
-          useGlobalThreshold: editingShift.useGlobalThreshold !== false,
-          description: editingShift.description || '',
-          isActive: editingShift.isActive !== false,
-          color: editingShift.color || '#2E6F8E',
-        } : {
-          name: '',
-          departmentId: 'global',
-          startTime: '',
-          endTime: '',
-          isNextDay: false,
-          restDuration: 60,
-          lateThreshold: 30,
-          earlyThreshold: 30,
-          useGlobalThreshold: true,
-          description: '',
-          isActive: true,
-          color: VIBRANT_COLORS[Math.floor(Math.random() * VIBRANT_COLORS.length)],
-        }}
+        initialValues={shiftFormInitialValues}
         confirmLoading={modalLoading}
         onOk={handleModalOk}
         onCancel={handleModalCancel}

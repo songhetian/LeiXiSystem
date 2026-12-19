@@ -12,6 +12,7 @@ function build(rateLimitMock: any, user: any = null) {
   const jwtMock: any = { signAsync: jest.fn().mockResolvedValue('tok') };
   const redisMock: any = {
     isEnabled: false,
+    isAvailable: jest.fn(() => false),
     get: jest.fn().mockResolvedValue(null),
     setex: jest.fn().mockResolvedValue('OK'),
     del: jest.fn().mockResolvedValue(1),

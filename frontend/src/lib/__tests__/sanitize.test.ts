@@ -40,5 +40,39 @@ describe('sanitize', () => {
       const clean = sanitizeHtml(dirty);
       expect(clean).not.toContain('javascript:');
     });
+
+    it('大小写/空白混淆的 javascript: 协议同样被移除', () => {
+      const dirty = '<a href="  JaVaScRiPt:alert(1)">click</a>';
+      const clean = sanitizeHtml(dirty);
+      expect(clean.toLowerCase()).not.toContain('javascript:');
+    });
+
+    it('移除 svg onload 与 style 中的表达式注入', () => {
+      const dirty = '<svg onload="alert(1)"></svg><div style="background:expression(alert(1))">x</div>';
+      const clean = sanitizeHtml(dirty);
+      expect(clean).not.toContain('onload');
+      expect(clean).not.toContain('expression(');
+      expect(clean).toContain('x');
+    });
+
+    it('移除 data:text/html 危险链接', () => {
+      const dirty = '<a href="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">x</a>';
+      const clean = sanitizeHtml(dirty);
+      expect(clean).not.toContain('data:text/html');
+    });
+
+    it('允许白名单内的安全属性（title/class/colspan）', () => {
+      const clean = sanitizeHtml('<table><tr><td colspan="2" class="c" title="t">值</td></tr></table>');
+      expect(clean).toContain('colspan="2"');
+      expect(clean).toContain('class="c"');
+      expect(clean).toContain('title="t"');
+    });
+
+    it('超长内容与特殊字符不抛错且保留文本', () => {
+      const text = '中文&<>"'.repeat(2000);
+      const clean = sanitizeHtml(`<p>${text}</p>`);
+      expect(clean).toContain('中文');
+      expect(clean.startsWith('<p>')).toBe(true);
+    });
   });
 });

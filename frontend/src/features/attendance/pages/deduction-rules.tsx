@@ -93,7 +93,7 @@ export default function DeductionRulesPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -127,7 +127,7 @@ export default function DeductionRulesPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -142,8 +142,8 @@ export default function DeductionRulesPage() {
   };
 
   // 导出当前扣款规则
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `扣款规则_${todayStr()}.xlsx`,
       '扣款规则',
       [
@@ -158,7 +158,7 @@ export default function DeductionRulesPage() {
         { title: '描述', dataIndex: 'description' },
       ],
       data,
-    )) {
+    ))) {
       Message.info('当前没有可导出的扣款规则');
     }
   };

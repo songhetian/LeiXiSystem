@@ -7,7 +7,19 @@ import { PunchLogsService } from './punch-logs.service';
 import { PunchSyncService } from './punch-sync.service';
 import { punchImportSchema, type PunchImportDto } from './dto/punch-import.dto';
 import { parsePagination } from '../common/pagination.util';
+import { ERROR_CODES } from '../common/error-codes';
+import { z } from 'zod';
 import type { RequestContext } from '../types/fastify';
+
+const adminModifySchema = z.object({
+  employeeId: z.number().int().positive('员工ID必填'),
+  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式应为 YYYY-MM-DD'),
+  punchType: z.enum(['in', 'out']),
+  newTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '时间格式应为 HH:mm'),
+  result: z.enum(['normal', 'outing', 'trip']),
+  reason: z.string().trim().min(1, '修改原因必填').max(500),
+  note: z.string().trim().max(500).optional(),
+});
 
 @Controller('attendance/punch')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -43,6 +55,42 @@ export class PunchLogsController {
   async syncNow() {
     const result = await this.punchSyncService.syncNow();
     return { code: 0, message: 'ok', data: result };
+  }
+
+  @Post('admin-modify')
+  @HttpCode(200)
+  @RequirePermission('attendance:manage')
+  async adminModify(@Body() body: unknown, @Req() req: RequestContext) {
+    const parsed = adminModifySchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: parsed.error.issues[0]?.message ?? '参数校验失败',
+      });
+    }
+    const data = await this.punchLogsService.adminModify(req.user.id, parsed.data);
+    return { code: 0, message: 'ok', data };
+  }
+
+  @Get('modifications')
+  @RequirePermission('attendance:view')
+  async modifications(
+    @Req() req: RequestContext,
+    @Query('employeeId') employeeId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    const { page: pageNum, pageSize: pageSizeNum } = parsePagination({ page, pageSize });
+    const data = await this.punchLogsService.listModifications(req.user.id, {
+      employeeId: employeeId ? parseInt(employeeId) : undefined,
+      startDate,
+      endDate,
+      page: pageNum,
+      pageSize: pageSizeNum,
+    });
+    return { code: 0, message: 'ok', data };
   }
 
   @Get()

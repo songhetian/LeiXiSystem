@@ -33,8 +33,20 @@ function loadMockUserFromStorage(): { user: User; isMockUser: boolean } | null {
     const stored = localStorage.getItem(MOCK_USER_STORAGE_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
-      if (parsed.user && parsed.isMockUser) {
-        return parsed;
+      // 校验结构而非只判真值：脏数据（user 是字符串/缺 permissions）不能把页面
+      // 置为「已登录但 user 不可用」的半损坏状态
+      const u = parsed?.user;
+      if (
+        parsed?.isMockUser === true &&
+        u &&
+        typeof u === 'object' &&
+        typeof u.id === 'number' &&
+        typeof u.username === 'string' &&
+        typeof u.name === 'string' &&
+        Array.isArray(u.permissions) &&
+        u.permissions.every((p: unknown) => typeof p === 'string')
+      ) {
+        return { user: u as User, isMockUser: true };
       }
     }
   } catch {
@@ -126,7 +138,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const res = await authApi.me();
       if (res.code === 0 && res.data?.user) {
-        set({ user: res.data.user, isAuthenticated: true });
+        set({ user: res.data.user, isAuthenticated: true, isMockUser: false });
         // 刷新页面后内存里的 CSRF token 没了（登录时那颗已随内存消失），
         // 这里补取一次，避免首个写请求先吃一个 5013 再靠重放兜底。
         // 不 await：拿不到也不影响页面渲染，写请求会自己重放一次。

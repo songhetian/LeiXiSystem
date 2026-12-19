@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Space, Button } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -10,6 +11,7 @@ import { ConfirmButton } from '@/components/ConfirmButton';
 import { payrollApi, PayrollRun } from '@/services/payroll';
 import { SearchFieldConfig } from '@/components/SearchForm';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { usePermission } from '@/hooks/use-permission';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import RunDetailsModal from '@/features/payroll/components/RunDetailsModal';
@@ -67,7 +69,7 @@ export default function PayrollRunsPage() {
   // 11.6-3：无权限的写操作按钮一律不渲染（而非 disabled）
   const canManage = can('payroll:manage');
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
 
   const [createModalVisible, setCreateModalVisible] = useState(false);
   const [createLoading, setCreateLoading] = useState(false);
@@ -129,7 +131,7 @@ export default function PayrollRunsPage() {
         setCreateModalVisible(false);
         revalidate();
       } else {
-        Message.error(result.message || '创建失败');
+        notifyError(result, '创建失败');
       }
     } catch {
       Message.error('创建失败');
@@ -149,7 +151,7 @@ export default function PayrollRunsPage() {
         Message.success('发布成功');
         revalidate();
       } else {
-        Message.error(result.message || '发布失败');
+        notifyError(result, '发布失败');
       }
     } catch {
       Message.error('发布失败');
@@ -163,7 +165,7 @@ export default function PayrollRunsPage() {
         Message.success('撤回成功');
         revalidate();
       } else {
-        Message.error(result.message || '撤回失败');
+        notifyError(result, '撤回失败');
       }
     } catch {
       Message.error('撤回失败');
@@ -255,6 +257,7 @@ export default function PayrollRunsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}
@@ -273,7 +276,6 @@ export default function PayrollRunsPage() {
         <RunDetailsModal
           run={detailRun}
           visible={!!detailRun}
-          canManage={canManage}
           onCancel={() => setDetailRun(null)}
           onChanged={revalidate}
         />

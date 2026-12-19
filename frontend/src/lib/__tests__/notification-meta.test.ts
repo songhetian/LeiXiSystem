@@ -33,7 +33,7 @@ describe('notificationTargetPath · 点击通知跳转业务对象', () => {
 
   it('审批超时提醒是汇总通知，回待办审批列表', () => {
     expect(notificationTargetPath({ type: 'approval_overdue', relatedType: 'approval_overdue' })).toBe(
-      '/approval/todo',
+      '/approval/mine?tab=todo',
     );
   });
 
@@ -48,18 +48,18 @@ describe('notificationTargetPath · 点击通知跳转业务对象', () => {
       '/broadcasts',
     );
     expect(notificationTargetPath({ type: 'attendance', relatedType: 'leave_record', relatedId: 5 })).toBe(
-      '/attendance/vacation/leave',
+      '/attendance/vacation?tab=leave',
     );
   });
 
   it('relatedType 缺失时按 type 退到该业务列表页', () => {
-    expect(notificationTargetPath({ type: 'approval' })).toBe('/approval/todo');
-    expect(notificationTargetPath({ type: 'attendance' })).toBe('/attendance/vacation/leave');
+    expect(notificationTargetPath({ type: 'approval' })).toBe('/approval/mine?tab=todo');
+    expect(notificationTargetPath({ type: 'attendance' })).toBe('/attendance/vacation?tab=leave');
   });
 
   it('审批实例缺 relatedId 时退回待办列表，不拼出 /undefined 路由', () => {
     expect(notificationTargetPath({ type: 'approval', relatedType: 'approval_instance' })).toBe(
-      '/approval/todo',
+      '/approval/mine?tab=todo',
     );
   });
 

@@ -198,10 +198,14 @@ describe('BudgetsPage（预算管理）', () => {
 
   it('新建预算提交 amount / note（提交 totalAmount / remark 会被后端 zod 挡回 400）', async () => {
     render(<BudgetsPage />);
-    await waitFor(() => expect(screen.getByText('+ 新建预算')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '新建预算' })).toBeInTheDocument(),
+    );
 
-    fireEvent.click(screen.getByText('+ 新建预算'));
-    await waitFor(() => expect(screen.getByText('新建预算')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '新建预算' }));
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText('请输入预算总额')).toBeInTheDocument(),
+    );
 
     // 类别：点击下拉后选择预设值（表格里也有「差旅」单元格，需限定 role=option）
     fireEvent.click(screen.getByPlaceholderText('选择或输入预算类别'));

@@ -39,6 +39,17 @@ describe('leaveDateKeys', () => {
     expect(leaveDateKeys(7, undefined, '2026-08-12')).toEqual([]);
     expect(leaveDateKeys(7, '2026-08-10', undefined)).toEqual([]);
   });
+
+  it('跨月/跨年展开正确，非法日期串返回空数组', () => {
+    expect(leaveDateKeys(1, '2026-12-30', '2027-01-02')).toEqual([
+      '1_2026-12-30',
+      '1_2026-12-31',
+      '1_2027-01-01',
+      '1_2027-01-02',
+    ]);
+    expect(leaveDateKeys(1, 'not-a-date', '2026-08-12')).toEqual([]);
+    expect(toDateOnly('2026-13-45')).toBe('');
+  });
 });
 
 describe('fullDayLeaveKeys — 只有整天假才禁止排班', () => {

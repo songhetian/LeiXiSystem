@@ -166,7 +166,7 @@ export default function RoleWorkflowPage() {
         );
         await revalidate();
       } else {
-        Message.error(res.message || '保存失败');
+        notifyError(res, '保存失败');
       }
     } catch (e) {
       notifyError(e, '保存失败');
@@ -219,7 +219,7 @@ export default function RoleWorkflowPage() {
         await revalidate();
       } else {
         // 批量失败必须留在弹窗里：关掉弹窗用户就看不到到底哪一步没成
-        Message.error(res.message || '批量保存失败');
+        notifyError(res, '批量保存失败');
       }
     } catch (e) {
       notifyError(e, '批量保存失败');
@@ -359,7 +359,7 @@ export default function RoleWorkflowPage() {
 
       <DataState
         loading={loading && workflows.length === 0}
-        skeleton
+        loadingVariant="skeleton"
         skeletonType="card"
         skeletonRows={4}
         loadingText="正在加载流程角色配置"

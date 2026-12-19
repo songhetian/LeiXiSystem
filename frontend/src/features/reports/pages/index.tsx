@@ -1,5 +1,6 @@
 ﻿'use client';
 
+import { notifyError } from '@/lib/request';
 import { useEffect, useState } from 'react';
 import { Message, Card, Statistic, Grid, Button, Space, DatePicker } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -51,7 +52,8 @@ export default function ReportsPage() {
       if (res.code !== 0) throw new Error(res.message || '考勤月报读取失败');
       return res;
     },
-    { staleTime: 30_000 },
+    // 重报表页：关闭聚焦自动重取，避免切窗反复跑重聚合查询（手动刷新/切月仍会重新请求）
+    { staleTime: 30_000, revalidateOnFocus: false },
   );
   const attendance = attRes?.code === 0 && attRes.data ? attRes.data : undefined;
 
@@ -66,7 +68,7 @@ export default function ReportsPage() {
       if (res.code !== 0) throw new Error(res.message || '人力成本读取失败');
       return res;
     },
-    { staleTime: 30_000 },
+    { staleTime: 30_000, revalidateOnFocus: false },
   );
   const labor = laborRes?.code === 0 && laborRes.data ? laborRes.data : undefined;
 
@@ -83,7 +85,7 @@ export default function ReportsPage() {
       if (res.code !== 0) throw new Error(res.message || '员工结构读取失败');
       return res;
     },
-    { staleTime: 60_000 },
+    { staleTime: 60_000, revalidateOnFocus: false },
   );
   const structure = structRes?.code === 0 && structRes.data ? structRes.data : undefined;
 
@@ -103,7 +105,7 @@ export default function ReportsPage() {
       if (res.code !== 0) throw new Error(res.message || '导出任务读取失败');
       return { code: res.code, data: res.data ?? undefined };
     },
-    { staleTime: 10_000 },
+    { staleTime: 10_000, revalidateOnFocus: false },
   );
   const tasks = tasksRes?.code === 0 && tasksRes.data ? tasksRes.data.list ?? [] : [];
 
@@ -135,11 +137,11 @@ export default function ReportsPage() {
         Message.success('导出任务已提交，生成完成后可下载');
         void tasksRevalidate();
       } else {
-        Message.error(res.message || '导出失败');
+        notifyError(res, '导出失败');
       }
     } catch (e) {
       // 透出后端原因（如「该月尚未生成考勤月报」），而不是笼统的「导出失败」
-      Message.error(e instanceof Error ? e.message : '导出失败');
+      notifyError(e, '导出失败');
     }
   };
 
@@ -151,10 +153,10 @@ export default function ReportsPage() {
         Message.success('已重新提交导出任务');
         void tasksRevalidate();
       } else {
-        Message.error(res.message || '重试失败');
+        notifyError(res, '重试失败');
       }
     } catch (e) {
-      Message.error(e instanceof Error ? e.message : '重试失败');
+      notifyError(e, '重试失败');
     }
   };
 

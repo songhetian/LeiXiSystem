@@ -38,7 +38,7 @@ describe('TagsPage 按钮级权限', () => {
   beforeEach(() => {
     clearDataCache();
     jest.clearAllMocks();
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: ADMIN_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: ADMIN_USER }); return typeof sel === 'function' ? sel(state) : state; });
     (employeeTagApi.list as jest.Mock).mockResolvedValue({ code: 0, data: { list: mockTags } });
   });
 
@@ -51,7 +51,7 @@ describe('TagsPage 按钮级权限', () => {
   });
 
   it('无 employee:tag:manage 时写按钮不渲染，导出仍可用', async () => {
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: STAFF_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: STAFF_USER }); return typeof sel === 'function' ? sel(state) : state; });
     render(<TagsPage />);
     await waitFor(() => expect(employeeTagApi.list).toHaveBeenCalled());
     expect(await screen.findByText('优秀员工')).toBeInTheDocument();

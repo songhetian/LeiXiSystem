@@ -37,7 +37,13 @@ function createMockPrisma() {
 }
 
 function createMockRedis(enabled = false) {
-  return { isEnabled: enabled, get: jest.fn(), set: jest.fn(), del: jest.fn() };
+  return {
+    isEnabled: enabled,
+    isAvailable: jest.fn(() => enabled),
+    get: jest.fn(),
+    set: jest.fn(),
+    del: jest.fn(),
+  };
 }
 
 function createMockSettingsService(level = 'medium') {
@@ -453,6 +459,18 @@ describe('SystemUserService — 密码强度校验', () => {
       ).rejects.toThrow(NotFoundException);
       expect(prisma.user.create).not.toHaveBeenCalled();
     });
+
+    it('传入不存在的角色 ID 时抛 NotFoundException 且不创建用户', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.department.findUnique.mockResolvedValue({ id: 10, name: '技术部' });
+      prisma.role.findMany.mockResolvedValue([{ id: 1 }]);
+      await expect(
+        service.createUser({
+          username: 'hr', password: 'abcd1234', name: '人事', departmentId: 10, roleIds: [1, 999],
+        }),
+      ).rejects.toThrow(NotFoundException);
+      expect(prisma.user.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('updateUser', () => {
@@ -505,6 +523,7 @@ describe('SystemUserService — 密码强度校验', () => {
     });
 
     it('分配角色时先清空旧绑定再创建新绑定', async () => {
+      prisma.role.findMany.mockResolvedValue([{ id: 1 }, { id: 2 }]);
       const result = await service.assignRoles(1, [1, 2]);
       expect(prisma.userRole.deleteMany).toHaveBeenCalledWith({ where: { userId: 1 } });
       expect(prisma.userRole.createMany).toHaveBeenCalledWith({
@@ -517,7 +536,7 @@ describe('SystemUserService — 密码强度校验', () => {
     });
 
     it('传入空角色数组时只清空不创建，并清除权限缓存（Redis 未启用时也要失效内存缓存）', async () => {
-      const redis = { isEnabled: false, del: jest.fn() };
+      const redis = { isEnabled: false, isAvailable: jest.fn(() => false), del: jest.fn() };
       const settingsService = createMockSettingsService('medium');
       const cache = createMockPermCache();
       const svc = new SystemUserService(prisma as any, redis as any, settingsService as any, cache as any, createMockDataScope() as any);
@@ -726,6 +745,7 @@ describe('SystemUserService — 密码强度校验', () => {
 
     it('assignRoles 修改用户角色后失效其数据可见范围缓存', async () => {
       prisma.user.findUnique.mockResolvedValue({ id: 1, username: 'u1' });
+      prisma.role.findMany.mockResolvedValue([{ id: 2 }]);
       prisma.userRole.deleteMany.mockResolvedValue({ count: 0 });
       prisma.userRole.createMany.mockResolvedValue({ count: 1 });
 
@@ -807,6 +827,155 @@ describe('SystemUserService — 密码强度校验', () => {
       await service.deleteDepartment(4);
 
       expect(dataScope.invalidateCache).toHaveBeenCalledWith(31);
+    });
+  });
+
+  describe('角色 / 权限分配的校验与原子性', () => {
+    let svc: SystemUserService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      prisma.$transaction = jest.fn(async (cb: any) => cb(prisma) as any);
+      svc = new SystemUserService(
+        prisma as any,
+        createMockRedis(false) as any,
+        createMockSettingsService('medium') as any,
+        createMockPermCache() as any,
+        createMockDataScope() as any,
+      );
+    });
+
+    it('assignRoles 传入不存在的角色 ID：抛 NotFound 且不清空用户原有角色', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 1, username: 'test' });
+      prisma.role.findMany.mockResolvedValue([{ id: 1 }]);
+
+      await expect(svc.assignRoles(1, [1, 999])).rejects.toThrow(NotFoundException);
+
+      expect(prisma.userRole.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.userRole.createMany).not.toHaveBeenCalled();
+    });
+
+    it('assignRoles 重复角色 ID 去重后写入，不触发联合主键冲突', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 1, username: 'test' });
+      prisma.role.findMany.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+      prisma.userRole.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.userRole.createMany.mockResolvedValue({ count: 2 });
+
+      await svc.assignRoles(1, [1, 2, 1]);
+
+      expect(prisma.userRole.createMany).toHaveBeenCalledWith({
+        data: [
+          { userId: 1, roleId: 1 },
+          { userId: 1, roleId: 2 },
+        ],
+      });
+    });
+
+    it('assignPermissions 传入不存在的权限 ID：抛 BadRequest 且不清空角色原有权限', async () => {
+      prisma.role.findUnique.mockResolvedValue({ id: 5, code: 'custom' });
+      prisma.permission.findMany.mockResolvedValue([{ id: 1 }]);
+
+      await expect(svc.assignPermissions(5, [1, 999])).rejects.toThrow(BadRequestException);
+
+      expect(prisma.rolePermission.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.rolePermission.createMany).not.toHaveBeenCalled();
+    });
+
+    it('assignPermissions 重复权限 ID 去重后写入', async () => {
+      prisma.role.findUnique.mockResolvedValue({ id: 5, code: 'custom' });
+      prisma.permission.findMany.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+      prisma.rolePermission.deleteMany.mockResolvedValue({ count: 0 });
+      prisma.rolePermission.createMany.mockResolvedValue({ count: 2 });
+      prisma.userRole.findMany.mockResolvedValue([]);
+
+      await svc.assignPermissions(5, [2, 1, 2]);
+
+      expect(prisma.rolePermission.createMany).toHaveBeenCalledWith({
+        data: [
+          { roleId: 5, permissionId: 2 },
+          { roleId: 5, permissionId: 1 },
+        ],
+      });
+    });
+  });
+
+  describe('停用 / 删除用户 / 重置密码后旧会话立即失效', () => {
+    let svc: SystemUserService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+    let redis: ReturnType<typeof createMockRedis>;
+    let local: { set: jest.Mock; get: jest.Mock; del: jest.Mock };
+    let emitter: { emit: jest.Mock };
+    let permCache: ReturnType<typeof createMockPermCache>;
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      prisma.$transaction = jest.fn(async (cb: any) => cb(prisma) as any);
+      redis = createMockRedis(true);
+      redis.set.mockResolvedValue(undefined);
+      local = { set: jest.fn(), get: jest.fn(), del: jest.fn() };
+      emitter = { emit: jest.fn() };
+      permCache = createMockPermCache();
+      svc = new SystemUserService(
+        prisma as any,
+        redis as any,
+        createMockSettingsService('medium') as any,
+        permCache as any,
+        createMockDataScope() as any,
+        local as any,
+        emitter as any,
+      );
+    });
+
+    it('停用用户：写会话撤销哨兵（Redis + 进程内镜像）并推送踢下线事件', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 5, username: 'bob', status: 'active' });
+      prisma.user.update.mockResolvedValue({ id: 5, status: 'disabled' });
+
+      await svc.updateUser(5, { status: 'disabled' });
+
+      expect(redis.set).toHaveBeenCalledWith('user:session:5', '__revoked__', expect.any(Number));
+      expect(local.set).toHaveBeenCalledWith('user:session:5', '__revoked__', expect.any(Number));
+      expect(emitter.emit).toHaveBeenCalledWith(
+        'auth.session_replaced',
+        expect.objectContaining({ userId: 5 }),
+      );
+    });
+
+    it('管理员重置密码：同样撤销旧会话', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 5, username: 'bob', status: 'active' });
+      prisma.user.update.mockResolvedValue({ id: 5 });
+
+      await svc.updateUser(5, { password: 'abcd1234' });
+
+      expect(redis.set).toHaveBeenCalledWith('user:session:5', '__revoked__', expect.any(Number));
+      expect(emitter.emit).toHaveBeenCalledWith(
+        'auth.session_replaced',
+        expect.objectContaining({ userId: 5 }),
+      );
+    });
+
+    it('仅改姓名：不撤销会话、不推送踢下线', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 5, username: 'bob', status: 'active' });
+      prisma.user.update.mockResolvedValue({ id: 5 });
+
+      await svc.updateUser(5, { name: '新名字' });
+
+      expect(redis.set).not.toHaveBeenCalled();
+      expect(local.set).not.toHaveBeenCalled();
+      expect(emitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('删除用户：撤销旧会话', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 6, username: 'carol', deletedAt: null });
+      prisma.user.update.mockResolvedValue({ id: 6, deletedAt: new Date() });
+
+      await svc.deleteUser(6);
+
+      expect(redis.set).toHaveBeenCalledWith('user:session:6', '__revoked__', expect.any(Number));
+      expect(emitter.emit).toHaveBeenCalledWith(
+        'auth.session_replaced',
+        expect.objectContaining({ userId: 6 }),
+      );
     });
   });
 });

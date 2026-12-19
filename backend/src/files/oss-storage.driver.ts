@@ -68,6 +68,25 @@ export class OssStorageDriver implements StorageDriver {
     return { url: `/${key}`, fileName: basename(originalName) };
   }
 
+  /** 流式上传 OSS：不整体读入内存，边读边传 */
+  async saveStream(
+    stream: import('stream').Readable,
+    originalName: string,
+    bizType: string = 'common',
+  ): Promise<{ url: string; fileName: string }> {
+    if (!SAFE_BIZ_TYPE.test(bizType)) {
+      throw new BadRequestException({ code: 4000, message: '非法的业务目录' });
+    }
+    const ext = extname(basename(originalName)).toLowerCase();
+    const timestamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+    const random = randomBytes(4).toString('hex');
+    const name = `${timestamp}-${random}${ext}`;
+    const key = `uploads/${bizType}/${name}`;
+
+    await this.client.putStream(key, stream);
+    return { url: `/${key}`, fileName: basename(originalName) };
+  }
+
   async readStream(fileUrl: string): Promise<{ stream: import('stream').Readable }> {
     const key = String(fileUrl).replace(/^\/+/, '');
     const result = await this.client.get(key);

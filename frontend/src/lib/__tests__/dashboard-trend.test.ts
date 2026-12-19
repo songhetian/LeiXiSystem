@@ -144,4 +144,30 @@ describe('dashboard-trend — ECharts option', () => {
     expect(option.xAxis.data).toEqual([]);
     expect(option.series).toHaveLength(4);
   });
+
+  it('formatter 越界/空参数返回空串，不抛错', () => {
+    const option = buildTrendOption(points, PALETTE);
+    const formatter = option.tooltip.formatter as (p: Array<{ dataIndex: number }>) => string;
+    expect(formatter([{ dataIndex: 99 }])).toBe('');
+    expect(formatter(undefined as any)).toBe('');
+    expect(formatter([{ dataIndex: -1 }])).toBe('');
+  });
+
+  it('weekdayLabel 非法日期返回空串；shortDate 超短串原样返回', () => {
+    expect(weekdayLabel('2026-99-99')).toBe('');
+    expect(weekdayLabel('')).toBe('');
+    expect(shortDate('')).toBe('');
+    expect(shortDate('12-01')).toBe('12-01');
+  });
+
+  it('summarizeTrend 空数组返回全 0 与 rate=null', () => {
+    expect(summarizeTrend([])).toEqual({
+      present: 0,
+      late: 0,
+      leave: 0,
+      absent: 0,
+      total: 0,
+      rate: null,
+    });
+  });
 });

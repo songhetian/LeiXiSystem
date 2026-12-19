@@ -319,6 +319,31 @@ describe('ScheduleCalendarPage（排班日历）', () => {
     expect(rows[0].emp?.name).toBe('张三');
   });
 
+  it('概览统计按当前筛选计算：员工数 / 已排班 / 请假 / 覆盖率', async () => {
+    (attendanceApi.getScheduleMatrix as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        employees: [
+          { id: 1, name: '张三', employeeNo: 'E001', departmentId: 1 },
+          { id: 2, name: '李四', employeeNo: 'E002', departmentId: 1 },
+        ],
+        schedules: [{ id: 11, employeeId: 1, shiftId: 1, workDate: D1 }],
+      },
+    });
+
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('已排班')).toBeInTheDocument());
+
+    const stat = (label: string) => screen.getByText(label).parentElement?.textContent ?? '';
+    expect(stat('当前员工')).toBe('当前员工2人');
+    expect(stat('已排班')).toBe('已排班1人次');
+    const daysInMonth = new Date(NOW.getFullYear(), NOW.getMonth() + 1, 0).getDate();
+    expect(stat('排班覆盖率')).toBe(
+      `排班覆盖率${Math.round((1 / (2 * daysInMonth)) * 100)}%`,
+    );
+  });
+
   it('日期格是可聚焦按钮，可读名称包含员工、日期与状态', async () => {
     render(<ScheduleCalendarPage />);
     await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());

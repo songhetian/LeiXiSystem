@@ -179,7 +179,7 @@ export default function VacationTypeSettingsPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '保存失败');
+        notifyError(res, '保存失败');
       }
     } catch (e) {
       notifyError(e, '保存失败');
@@ -200,7 +200,7 @@ export default function VacationTypeSettingsPage() {
             Message.success('已删除');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           notifyError(e, '删除失败');

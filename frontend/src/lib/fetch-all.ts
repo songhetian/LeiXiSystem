@@ -5,6 +5,8 @@
  * 页面里写 `pageSize: 10000` 会被静默截断成 100 —— 导出看起来成功、实际只导出了
  * 第一页，数据越多丢得越多、且没有任何提示。导出/全量统计一律走这里翻页收集。
  */
+import { Message } from '@arco-design/web-react';
+import { exportToExcel, ExportColumn } from '@/lib/excel';
 
 export interface PagePayload<T> {
   list: T[];
@@ -37,4 +39,35 @@ export async function fetchAllPages<T>(
     if (list.length === 0 || all.length >= total) break;
   }
   return all;
+}
+
+export interface ExportPagedExcelParams<T> {
+  fileName: string;
+  sheetName: string;
+  columns: ExportColumn<T>[];
+  /** 分页拉取函数（pageSize 由 fetchAllPages 控制） */
+  fetchPage: (page: number, pageSize: number) => Promise<PagePayload<T>>;
+  /** 无数据时的提示文案 */
+  emptyMessage?: string;
+  /** 导出失败时的提示文案（默认「导出失败」） */
+  errorMessage?: string;
+}
+
+/**
+ * 分页列表全量导出 Excel 的统一入口。
+ * 统一处理：翻页取全量 → 导出文件 → 空数据提示 / 失败提示。
+ * 各页面不再各写一套 fetchAllPages + exportToExcel + try/catch。
+ */
+export async function exportPagedExcel<T>(params: ExportPagedExcelParams<T>): Promise<boolean> {
+  try {
+    const list = await fetchAllPages<T>(params.fetchPage);
+    if (!(await exportToExcel(params.fileName, params.sheetName, params.columns, list))) {
+      Message.info(params.emptyMessage ?? '当前没有可导出的数据');
+      return false;
+    }
+    return true;
+  } catch {
+    Message.error(params.errorMessage ?? '导出失败');
+    return false;
+  }
 }

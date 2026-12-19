@@ -8,6 +8,12 @@ import { getContrastColor } from '@/lib/contrast';
 
 const FormItem = Form.Item;
 
+/** 初始值都是原始字段：按内容比较，忽略父组件重渲染产生的新对象引用 */
+function sameShiftValues(a: ShiftFormValues, b: ShiftFormValues): boolean {
+  const keys = Object.keys(a) as (keyof ShiftFormValues)[];
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+}
+
 const VIBRANT_COLORS = [
   '#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E2',
   '#F8B739', '#52B788', '#E74C3C', '#3498DB', '#9B59B6', '#1ABC9C', '#F39C12', '#E67E22',
@@ -66,11 +72,17 @@ export default function ShiftForm({
     fieldRefs.current[field] = el;
   };
 
+  const seedRef = useRef<ShiftFormValues | null>(null);
   useEffect(() => {
-    if (visible) {
+    if (!visible) {
+      seedRef.current = null;
+      setInternalLoading(false);
+      return;
+    }
+    if (!seedRef.current || !sameShiftValues(initialValues, seedRef.current)) {
+      seedRef.current = initialValues;
       form.setFieldsValue({ ...initialValues });
       setUseGlobalThreshold(initialValues.useGlobalThreshold ?? true);
-      setInternalLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialValues, form]);

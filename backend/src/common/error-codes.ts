@@ -85,6 +85,8 @@ export const ERROR_CODES = {
   SOCIAL_PLAN_NOT_FOUND: 2027,
   // 同员工同月份重复参保登记（唯一键冲突）
   SOCIAL_ENROLLMENT_CONFLICT: 2028,
+  // 围栏外打卡但没有已通过的外出/出差审批（外勤打卡需要审批）
+  PUNCH_FIELD_WORK_APPROVAL_REQUIRED: 2029,
 
   // 考勤域-补卡 2101~2199
   MAKEUP_NOT_FOUND: 2101,

@@ -591,6 +591,11 @@
   top: calc(var(--lx-header-height, 60px) + 12px) !important;
 }
 
+/* 登录页没有主区顶栏：Toast 回收到视口顶部 24px，避免空出一截 */
+body:has(.lx-login-page) .arco-message-wrapper-top {
+  top: 24px !important;
+}
+
 .arco-notification-wrapper-topRight {
   top: calc(var(--lx-header-height, 60px) + 12px) !important;
 }
@@ -601,45 +606,100 @@
 
 /* ---- Message / Toast 完整样式 ---- */
 .arco-message {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  max-width: min(560px, calc(100vw - 32px));
+  min-height: 44px;
+  padding: 11px 16px 11px 14px;
   border-radius: var(--lx-radius-md);
+  border: 1px solid var(--lx-border-1);
+  background: var(--lx-bg-card);
   box-shadow: var(--lx-shadow-dropdown);
-  padding: 10px 16px;
+  color: var(--lx-text-1);
   font-size: var(--lx-font-sm);
   font-weight: var(--lx-font-normal);
-  border: none;
+  line-height: 1.5;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 左侧 3px 状态色条：白底/暗色卡片上语义一眼可辨，比整块浅色透明底更清晰 */
+.arco-message::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--lx-toast-accent, var(--lx-info));
 }
 
 .arco-message-info {
-  background: var(--lx-info-bg);
-  color: var(--lx-info);
+  --lx-toast-accent: var(--lx-info);
+  --lx-toast-icon-bg: var(--lx-info-bg);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-1);
 }
 
 .arco-message-success {
-  background: var(--lx-success-bg);
-  color: var(--lx-success);
+  --lx-toast-accent: var(--lx-success);
+  --lx-toast-icon-bg: var(--lx-success-bg);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-1);
 }
 
 .arco-message-warning {
-  background: var(--lx-warning-bg);
-  color: var(--lx-warning);
+  --lx-toast-accent: var(--lx-warning);
+  --lx-toast-icon-bg: var(--lx-warning-bg);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-1);
 }
 
 .arco-message-error {
-  background: var(--lx-danger-bg);
-  color: var(--lx-danger);
+  --lx-toast-accent: var(--lx-danger);
+  --lx-toast-icon-bg: var(--lx-danger-bg);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-1);
 }
 
 /* `normal` 是 Message 的合法类型（Message/index.js:36 messageTypes 含 'normal'），
    notice 会把 type 直接拼进类名（_class/notice.js:122），故此规则有效 ——
    arco.css 里没有它只是因为 Arco 未给 normal 定义样式，别当死类删。 */
 .arco-message-normal {
+  --lx-toast-accent: var(--lx-border-2, var(--lx-border-1));
+  --lx-toast-icon-bg: var(--lx-fill-2, var(--lx-bg-card));
   background: var(--lx-bg-card);
   color: var(--lx-text-1);
-  border: 1px solid var(--lx-border-1);
+}
+
+.arco-message-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border-radius: 50%;
+  background: var(--lx-toast-icon-bg, var(--lx-info-bg));
+  color: var(--lx-toast-accent, var(--lx-info));
+  font-size: 14px;
 }
 
 .arco-message-content {
+  flex: 1;
+  min-width: 0;
+  color: var(--lx-text-1);
   font-weight: var(--lx-font-normal);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.arco-message-close-btn {
+  color: var(--lx-text-3, var(--lx-text-2));
+  flex-shrink: 0;
 }
 
 /* ---- Notification 完整样式 ---- */
@@ -1389,13 +1449,6 @@
   line-height: 1.2;
 }
 
-.side-logo-sub {
-  font-size: var(--lx-font-xs);
-  color: var(--lx-text-4);
-  margin-top: 2px;
-  line-height: 1;
-}
-
 .side-menu {
   flex: 1;
   overflow-y: auto;
@@ -1420,26 +1473,28 @@
   font-family: inherit;
   text-align: left;
   align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  color: var(--lx-sider-text);
+  gap: 8px;
+  /* 左内边距 = 域图标 16px + 域头横向 8px + 间距 8px，页面文字与域文字严格对齐 */
+  padding: 7px 8px 7px 32px;
+  min-height: 32px;
+  color: var(--lx-text-2);
   cursor: pointer;
-  transition: color var(--lx-transition-fast), background-color var(--lx-transition-fast), border-color var(--lx-transition-fast);
-  font-size: var(--lx-font-sm); /* 13.5→sm(13)，归 token */
+  transition: color var(--lx-transition-fast), background-color var(--lx-transition-fast);
+  font-size: var(--lx-font-sm);
   font-weight: 400;
-  border-radius: var(--lx-radius-md);
+  border-radius: var(--lx-radius-sm);
   margin: 1px 0;
   position: relative;
 }
 
 .side-item:hover {
-  background: var(--lx-sider-bg-hover);
-  color: var(--lx-sider-text-hover);
+  background: var(--lx-surface-muted);
+  color: var(--lx-text-1);
 }
 
 .side-item.active {
   background: var(--lx-sider-bg-active);
-  color: var(--lx-sider-text-active);
+  color: var(--lx-primary-700);
   font-weight: 500;
 }
 
@@ -1466,30 +1521,34 @@
   text-align: center;
 }
 
-/* ---- 侧栏（2026-12-14 二级重构）：域可折叠 + 域内小标题 + 页面 ----
-   一屏内的信息密度靠「层级」而不是靠留白：一级域 8px 行高、
-   二级页面 6px 行高，域与域之间用 6px 间距分开。 */
+/* ---- 侧栏（2026-12-15 两层）：业务域小标题 + 页面 ----
+   页面合并到 22 个入口后不再需要「分组标题」这一层。层级靠字号与颜色区分：
+   域标题 12px 灰字（不可点击区域感），页面 13px 正文色；域之间 12px 间距。 */
 .side-menu {
-  padding: 6px 8px 12px;
+  padding: 8px 10px 12px;
 }
 
 .side-domain + .side-domain {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
-/* 一级：业务域（可折叠） */
+/* 一级：业务域标题（小字 + 单色图标，可整域收起） */
 .side-domain-head {
   display: flex;
   width: 100%;
+  min-height: 28px;
   align-items: center;
-  gap: 10px;
-  padding: 7px 8px;
+  gap: 8px;
+  padding: 4px 8px;
   border: none;
   background: transparent;
   font-family: inherit;
-  font-size: var(--lx-font-sm);
+  font-size: var(--lx-font-xs);
   font-weight: 500;
-  color: var(--lx-sider-text);
+  letter-spacing: 0.02em;
+  /* 分组标题也是要读的文字：12px 下必须走 --lx-text-3（≥4.5:1），
+     用 --lx-text-4 会掉到 2.6:1 */
+  color: var(--lx-text-3);
   text-align: left;
   border-radius: var(--lx-radius-sm);
   cursor: pointer;
@@ -1497,45 +1556,39 @@
 }
 
 .side-domain-head:hover {
-  background: var(--lx-sider-bg-hover);
-  color: var(--lx-sider-text-hover);
+  background: var(--lx-surface-muted);
+  color: var(--lx-text-1);
 }
 
-.side-domain-head.open {
-  color: var(--lx-sider-text-hover);
-}
-
-/* 当前页面所在域：域头文字染上域色调，扫一眼就知道自己在哪个域里 */
+.side-domain-head.open,
 .side-domain-head.in-active-domain {
-  color: var(--lx-sider-text-hover);
+  color: var(--lx-text-2);
 }
 
-/* 单项域（工作台）：域头即直达链接。选中态与页面项一致（浅品牌底药丸） */
+/* 单项域（工作台）：域头即直达链接，视觉上仍是一行普通条目 */
 .side-domain-head.is-link.active {
   background: var(--lx-sider-bg-active);
-  color: var(--lx-sider-text-active);
+  color: var(--lx-primary-700);
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
 }
 
-/* 域图标 tile：28px 圆角小方块，取业务分类色（GROUP_TONE）做低透明度底 +
-   深档前景（4.5:1）。这是侧栏唯一的"彩色面积"，替代已删除的数字角标。 */
+/* 域图标：16px 单色线性图标，不做彩色 tile。
+   彩色方块是三层结构用来区分域的手段，两层结构里它只会让侧栏变花。 */
 .sd-icon {
-  width: 28px;
-  height: 28px;
+  width: 16px;
+  height: 16px;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 15px;
-  border-radius: var(--lx-radius-sm);
-  background: var(--domain-tone-bg, transparent);
-  color: var(--domain-tone, var(--lx-sider-text));
-  transition: background-color var(--lx-transition-fast);
+  color: inherit;
+  opacity: 0.85;
 }
 
-/* 单项域选中时 tile 反白：底色转品牌深档，保证图标在选中药丸上仍可见 */
 .side-domain-head.is-link.active .sd-icon {
-  background: var(--lx-sider-text-active);
-  color: var(--lx-text-white);
+  opacity: 1;
 }
 
 .sd-label {
@@ -1554,7 +1607,7 @@
   align-items: center;
   justify-content: center;
   font-size: 10px;
-  color: var(--lx-sider-group-text);
+  color: var(--lx-text-3);
   transform: rotate(-90deg);
   transition: transform var(--lx-transition-fast);
 }
@@ -1564,91 +1617,25 @@
 }
 
 .side-domain-body {
-  position: relative;
-  padding: 2px 0 6px;
+  padding: 2px 0 4px;
 }
 
-/* 域内竖向树形引导线：把「分组标题 + 页面」串成一条纵向轴。
-   没有这条线时，二级页面与分组标题左对齐、同字号，整屏读起来就是一段纯文字
-   （2026-12-15 截图取证）。线的位置 = 域图标中心（28/2 + 8 内边距 ≈ 35px）。 */
-.side-domain-body::before {
-  content: '';
-  position: absolute;
-  left: 35px;
-  top: 8px;
-  bottom: 10px;
-  width: 1px;
-  background: var(--lx-sider-border);
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-/* 二级：域内分组标题（不可点击，只承担扫读） */
-.side-section + .side-section {
-  margin-top: 6px;
-}
-
-.side-section-title {
-  margin: 4px 0 1px;
-  padding: 2px 10px 2px 47px;
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--lx-sider-group-text);
-}
-
-.side-section:first-child .side-section-title {
-  margin-top: 0;
-}
-
-/* 三级：页面条目。
-   关键改动：每条前面加一个「树节点圆点」——纯文字列表无法表达可点击性，
-   而给 40+ 个页面各配一个图标会让侧栏变成杂乱的图标墙，圆点是成本最低的层级信号。 */
-.side-item {
-  position: relative;
-  padding: 7px 10px 7px 47px;
-  margin: 2px 0;
-  border-radius: var(--lx-radius-sm);
-  font-size: var(--lx-font-sm);
-}
-
-.side-item::before {
-  content: '';
-  position: absolute;
-  left: 33px;
-  top: 50%;
-  width: 4px;
-  height: 4px;
-  margin-top: -2px;
-  border-radius: var(--lx-radius-full);
-  background: var(--lx-sider-group-text);
-  opacity: 0.55;
-  transition:
-    background-color var(--lx-transition-fast),
-    opacity var(--lx-transition-fast),
-    transform var(--lx-transition-fast);
-}
-
-.side-item:hover::before {
-  background: var(--lx-sider-text-hover);
-  opacity: 1;
-  transform: scale(1.15);
-}
-
-/* 选中：圆点变品牌色实心 + 文字加重，与「当前在哪一页」在视觉上一次锁定 */
-.side-item.active {
-  font-weight: 600;
-}
-
+/* 页面条目选中态：浅品牌底 + 左侧 2px 竖条（Carbon / Linear 的通用做法）。
+   竖条是"当前所在页"的唯一强信号，不再叠圆点、不再给整域上色。 */
 .side-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 16px;
+  margin-top: -8px;
+  border-radius: var(--lx-radius-full);
   background: var(--lx-primary);
-  opacity: 1;
-  transform: scale(1.4);
 }
 
 /* 折叠态：只剩域图标，居中一行一个。
-   注意 Logo 文字也必须隐藏——否则在 64px 宽的窄栏里逐字换行，
+   注意 Logo 文字也必须隐藏——否则在 72px 宽的窄栏里逐字换行，
    会出现"系统名竖排溢出、压住导航"的观感（2026-12-14 截图取证过）。 */
 .app-sider.collapsed .side-logo-text {
   display: none;
@@ -1660,32 +1647,39 @@
   gap: 0;
 }
 
-/* 侧栏搜索入口：与顶栏 Ctrl K 同一个命令面板 */
+.app-sider.collapsed .sd-icon {
+  width: 20px;
+  height: 20px;
+  font-size: 18px;
+  opacity: 1;
+}
+
+/* 侧栏搜索入口：与顶栏 Ctrl K 同一个命令面板。
+   做成一条与菜单项同构的浅底行（不做胶囊）：它首先是一条菜单，其次才是入口。 */
 .side-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 8px 6px;
-  padding: 6px 12px;
-  border: 1px solid var(--lx-sider-border);
-  /* 搜索入口做成胶囊：侧栏里唯一的"输入位"，圆到头更符合直觉 */
-  border-radius: var(--lx-radius-full);
+  margin: 0 10px 6px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--lx-radius-sm);
   background: var(--lx-surface-muted);
-  color: var(--lx-sider-text);
+  color: var(--lx-text-3);
   font: inherit;
   font-size: var(--lx-font-xs);
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--lx-transition-fast), background-color var(--lx-transition-fast);
+  transition: background-color var(--lx-transition-fast), color var(--lx-transition-fast);
 }
 
 .side-search:hover {
-  border-color: var(--lx-primary);
   background: var(--lx-sider-bg-hover);
+  color: var(--lx-text-1);
 }
 
 .side-search-icon {
-  font-size: var(--lx-font-md);
+  font-size: var(--lx-font-sm);
   flex: none;
   opacity: 0.85;
 }
@@ -1701,11 +1695,11 @@
 .side-search-kbd {
   flex: none;
   padding: 0 4px;
-  border: 1px solid var(--lx-sider-border);
+  border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-2xs);
   font-size: 10px;
   line-height: 15px;
-  color: var(--lx-sider-group-text);
+  color: var(--lx-text-3);
 }
 
 /* 折叠态只剩图标，搜索入口无处安放（图标行会与菜单图标混淆），整块隐藏 */
@@ -1717,15 +1711,13 @@
    侧栏不再有「既是分组又是入口」的可展开枝干，一级是域、二级是分组标题、三级是页面。 */
 
 .side-footer {
-  /* 卡片化：与菜单区脱开一条缝，用户身份变成一块独立的"名片" */
-  margin: 8px 10px 10px;
+  /* 一条发丝线把「用户身份」与菜单分开即可：侧栏已经足够安静，
+     再套一张卡片会让底部比导航更抢眼 */
   padding: 10px 12px;
-  border: 1px solid var(--lx-sider-border);
-  border-radius: var(--lx-radius-lg);
-  background: var(--lx-sider-bg);
+  border-top: 1px solid var(--lx-sider-border);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -1742,18 +1734,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.side-user-role {
-  display: inline-block;
-  font-size: var(--lx-font-xs);
-  color: var(--lx-primary);
-  background: var(--lx-primary-bg);
-  padding: 1px 6px;
-  border-radius: var(--lx-radius-xs);
-  margin-top: 4px;
-  line-height: 1.4;
-  font-weight: 500;
 }
 
 .side-logout-btn {
@@ -2399,11 +2379,52 @@
   position: relative;
 }
 
-.page-content-card {
-  background: var(--lx-bg-card);
-  border-radius: var(--lx-radius-lg);
-  padding: 20px 24px;
-  border: 1px solid var(--lx-border-1);
+/* ========================================
+   合并页的页内 Tab
+   ------------------------------------------------------------
+   页面合并后，一个侧栏入口下有几个相关页面（考勤报表 = 日报/月报/统计/审计）。
+   Tab 是这一层唯一的导航，所以只保留一条细下划线 + 品牌色选中态，
+   不再给标题加底块或边框 —— 页面上已经有足够多的容器了。
+   ======================================== */
+.lx-merged-tabs .arco-tabs-header-nav-line::before {
+  background-color: var(--lx-border-1);
+}
+
+.lx-merged-tabs .arco-tabs-header-title {
+  font-size: var(--lx-font-sm);
+  font-weight: 400;
+  color: var(--lx-text-3);
+  padding-bottom: 10px;
+  margin-right: 24px;
+  transition: color var(--lx-transition-fast);
+}
+
+.lx-merged-tabs .arco-tabs-header-title:hover {
+  color: var(--lx-text-1);
+}
+
+.lx-merged-tabs .arco-tabs-header-title-active,
+.lx-merged-tabs .arco-tabs-header-title-active:hover {
+  color: var(--lx-primary-700);
+  font-weight: 500;
+}
+
+.lx-merged-tabs .arco-tabs-header-ink {
+  height: 2px;
+  background: var(--lx-primary);
+}
+
+.lx-merged-tabs .arco-tabs-content {
+  padding-top: 16px;
+}
+
+/* 子页自带的 PageContainer 标题会与 Tab 重复（目前只有打卡页有），嵌入时隐藏 */
+.lx-merged-tabs .page-header {
+  display: none;
+}
+
+.lx-merged-empty {
+  padding: 64px 0;
 }
 
 /* ========================================
@@ -2659,4 +2680,863 @@ body.arco-theme-dark {
   --color-primary-light-2: #2a3757;
   --color-primary-light-3: #24304f;
   --color-primary-dark-1: #5d84e0;
+}
+
+/* ============================================================
+   2026-12-15 视觉升级：蓝紫渐变 + 悬浮卡片（ADR-0040）
+   ------------------------------------------------------------
+   这一层只覆盖「形态与色」，不覆盖布局尺寸：圆角、阴影、底色全部取 token，
+   主题切换与暗色模式自动跟随。放在文件末尾，是为了让存量零散规则不必
+   逐条改写（它们多数只声明布局），新规则同权重靠后生效。
+   ============================================================ */
+
+/* ---------- 外壳：侧栏与主区各自浮在渐变底上 ---------- */
+.app-layout {
+  gap: 10px;
+  padding: 10px;
+  background: var(--lx-bg-page-gradient);
+}
+
+.app-sider {
+  height: calc(100dvh - 20px);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+  overflow: hidden;
+}
+
+/* 移动端抽屉贴视口边（fixed 定位不受 layout padding 影响，需要单独收边） */
+.lx-sider-drawer {
+  height: 100dvh;
+  border-radius: 0 var(--lx-radius-lg) var(--lx-radius-lg) 0;
+  box-shadow: var(--lx-shadow-dropdown);
+}
+
+.app-main {
+  border-radius: var(--lx-radius-lg);
+}
+
+.app-header {
+  background: var(--lx-bg-card);
+  border-bottom: none;
+}
+
+.page-tabs {
+  background: var(--lx-bg-card);
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+.app-content {
+  background: var(--lx-bg-page-gradient);
+}
+
+/* 小屏没有悬浮侧栏，外壳恢复整屏贴边 */
+@media (max-width: 1023px) {
+  .app-layout {
+    padding: 0;
+    gap: 0;
+  }
+  .app-main,
+  .app-header,
+  .app-content {
+    border-radius: 0;
+  }
+}
+
+/* ---------- 侧栏：悬浮白卡 + 浅紫选中块 ---------- */
+.side-logo {
+  padding: 0 16px;
+  border-bottom: none;
+}
+
+.side-logo-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--lx-radius-sm);
+  background: var(--lx-primary-gradient);
+  box-shadow: var(--lx-shadow-brand);
+}
+
+.side-search {
+  background: var(--lx-bg-tertiary);
+}
+
+.side-domain + .side-domain {
+  margin-top: 10px;
+}
+
+.side-domain-head {
+  padding: 4px 10px;
+}
+
+/* 选中态改用圆角浅紫块（参考稿的侧栏选中形态），竖条取消：
+   两种"当前页"信号叠在一起，只会让浅底块看起来被切开。 */
+.side-item {
+  padding: 7px 10px 7px 34px;
+  border-radius: var(--lx-radius-sm);
+}
+
+/* 侧栏条目是 <a>（支持新标签打开），需要显式去掉链接默认样式 */
+.side-item,
+.side-domain-head {
+  text-decoration: none;
+}
+
+.side-item.active {
+  background: var(--lx-sider-bg-active);
+  color: var(--lx-sider-text-active);
+}
+
+.side-item.active::before {
+  display: none;
+}
+
+.side-footer {
+  border-top: 1px solid var(--lx-border-2);
+}
+
+/* ---------- 按钮：主按钮渐变 + 品牌柔光 ---------- */
+.arco-btn {
+  border-radius: var(--lx-radius-sm);
+  font-weight: 500;
+}
+
+.arco-btn-size-default {
+  height: 34px;
+  padding: 0 14px;
+}
+
+.arco-btn-primary:not(.arco-btn-disabled) {
+  background: var(--lx-primary-gradient);
+  border: none;
+  box-shadow: var(--lx-shadow-brand);
+}
+
+.arco-btn-primary:not(.arco-btn-disabled):hover {
+  background: var(--lx-primary-gradient-hover);
+}
+
+/* ---------- 输入 / 选择：浅底圆角，聚焦时转白底 + 品牌环 ---------- */
+.arco-input-inner-wrapper,
+.arco-textarea-wrapper,
+.arco-select-view,
+.arco-picker,
+.arco-input-tag,
+.arco-mentions {
+  border-radius: var(--lx-radius-sm);
+  border-color: var(--lx-border-1);
+  background: var(--lx-bg-soft);
+}
+
+.arco-input-inner-wrapper:hover,
+.arco-textarea-wrapper:hover,
+.arco-select-view:hover,
+.arco-picker:hover {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-border-3);
+}
+
+.arco-input-inner-wrapper:focus-within,
+.arco-textarea-wrapper:focus-within,
+.arco-select-view:focus-within,
+.arco-picker:focus-within {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-primary);
+  box-shadow: 0 0 0 3px var(--lx-primary-bg);
+}
+
+/* ---------- 表格：圆角容器 + 无竖线 + 浅紫 hover ---------- */
+.arco-table-container {
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  background: var(--lx-bg-card);
+  overflow: hidden;
+}
+
+.arco-table-th {
+  background: var(--lx-bg-secondary) !important;
+  color: var(--lx-text-2);
+  font-weight: 500;
+  border-bottom: 1px solid var(--lx-border-1) !important;
+}
+
+/* Arco 表头默认用伪元素画竖向分隔线，参考稿里是一条干净的横线 */
+.arco-table-th:not(:last-child)::after {
+  display: none;
+}
+
+.arco-table-td {
+  border-bottom: 1px solid var(--lx-border-2) !important;
+}
+
+.arco-table-tr:hover .arco-table-td {
+  background: var(--lx-bg-hover) !important;
+}
+
+.arco-table-border .arco-table-th,
+.arco-table-border .arco-table-td,
+.arco-table-cell {
+  border-right: none;
+}
+
+/* ---------- 卡片 / 弹窗 / 标签 / 分页 ---------- */
+.arco-card {
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+}
+
+.arco-modal {
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-modal);
+}
+
+.arco-modal-header {
+  border-bottom: none;
+}
+
+.arco-drawer {
+  border-radius: var(--lx-radius-lg) 0 0 var(--lx-radius-lg);
+}
+
+.arco-tag {
+  border-radius: var(--lx-radius-full);
+}
+
+.arco-pagination-item {
+  border-radius: var(--lx-radius-xs);
+}
+
+.arco-pagination-item-active {
+  background: var(--lx-primary-gradient);
+  border-color: transparent;
+}
+
+.arco-tabs-header-title-active {
+  color: var(--lx-primary-700);
+}
+
+/* ---------- 工作台：渐变 hero + 悬浮卡片 + 渐变快捷入口 ---------- */
+.dsh-hero {
+  padding: 22px 24px;
+  border: none;
+  border-radius: var(--lx-radius-lg);
+  background: var(--lx-primary-gradient);
+  box-shadow: var(--lx-shadow-brand);
+  color: var(--lx-text-white);
+}
+
+.dsh-hero::before {
+  display: none;
+}
+
+/* 右上角柔光球：给纯色渐变一点方向感，不用图片/纹理 */
+.dsh-hero::after {
+  content: '';
+  position: absolute;
+  right: -70px;
+  top: -90px;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+}
+
+.dsh-hero-title,
+.dsh-hero-desc,
+.dsh-hero-chip,
+.dsh-hero-chip-muted,
+.dsh-hero-chip b {
+  position: relative;
+  color: var(--lx-text-white);
+}
+
+.dsh-hero-desc,
+.dsh-hero-chip-muted {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.dsh-stat {
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+  background: var(--lx-bg-card);
+}
+
+.dsh-stat:hover {
+  background: var(--lx-bg-card);
+  box-shadow: var(--lx-shadow-card-hover);
+}
+
+.dsh-panel {
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+}
+
+/* 快捷入口：参考稿的「彩色浅底卡片 + 彩色图标块」。
+   每张卡是浅色同相底（6 组色相轮转），左侧 36px 饱和渐变方块 + 白色图标，
+   卡片本身就是点击区（不是一条列表行），所以整卡 hover 抬升。 */
+.dsh-quick-grid {
+  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .dsh-quick-grid {
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    gap: 8px;
+  }
+}
+
+.dsh-quick-item {
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--lx-radius-md);
+  background: var(--quick-soft, var(--lx-bg-soft));
+  color: var(--lx-text-1);
+  transition:
+    background-color var(--lx-transition-base),
+    box-shadow var(--lx-transition-base),
+    transform var(--lx-transition-base);
+}
+
+.dsh-quick-item:hover {
+  background: var(--quick-soft, var(--lx-bg-soft));
+  box-shadow: var(--lx-shadow-card);
+  transform: translateY(-1px);
+}
+
+/* 六组色相轮转：data-tone 由页面按下标注入，保证同一入口每次颜色稳定 */
+.dsh-quick-item[data-tone='0'] {
+  --quick-grad: linear-gradient(135deg, var(--lx-quick-1) 0%, var(--lx-quick-1-to) 100%);
+  --quick-soft: var(--lx-quick-1-soft);
+}
+.dsh-quick-item[data-tone='1'] {
+  --quick-grad: linear-gradient(135deg, var(--lx-quick-2) 0%, var(--lx-quick-2-to) 100%);
+  --quick-soft: var(--lx-quick-2-soft);
+}
+.dsh-quick-item[data-tone='2'] {
+  --quick-grad: linear-gradient(135deg, var(--lx-quick-3) 0%, var(--lx-quick-3-to) 100%);
+  --quick-soft: var(--lx-quick-3-soft);
+}
+.dsh-quick-item[data-tone='3'] {
+  --quick-grad: linear-gradient(135deg, var(--lx-quick-4) 0%, var(--lx-quick-4-to) 100%);
+  --quick-soft: var(--lx-quick-4-soft);
+}
+.dsh-quick-item[data-tone='4'] {
+  --quick-grad: linear-gradient(135deg, var(--lx-quick-5) 0%, var(--lx-quick-5-to) 100%);
+  --quick-soft: var(--lx-quick-5-soft);
+}
+.dsh-quick-item[data-tone='5'] {
+  --quick-grad: linear-gradient(135deg, var(--lx-quick-6) 0%, var(--lx-quick-6-to) 100%);
+  --quick-soft: var(--lx-quick-6-soft);
+}
+
+.dsh-quick-ic {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--lx-radius-sm);
+  font-size: 18px;
+  color: var(--lx-text-white);
+  background: var(--quick-grad, var(--lx-primary-gradient));
+  box-shadow: 0 4px 10px rgba(23, 32, 84, 0.12);
+}
+
+.dsh-quick-label {
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
+  color: var(--lx-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+
+/* ============================================================
+   工作台 Workplace 布局（2026-12 借鉴 Arco Design Pro Workplace）
+   主区 + 右列 280px；欢迎区 / KPI / 趋势同卡分区；
+   右列快捷入口 2 列图标块、公告、通知、部门环形图
+   ============================================================ */
+.dsh-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .dsh-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dsh-main {
+  min-width: 0;
+}
+
+.dsh-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dsh-side-block {
+  margin-bottom: 16px;
+}
+
+/* 概览大卡：渐变 hero 贴近卡片上沿，KPI 与趋势作为分区落在同一张卡里 */
+.dsh-overview {
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+
+.dsh-overview .dsh-hero {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.dsh-overview-body {
+  padding: 16px 18px 4px;
+}
+
+.dsh-overview .dsh-stat {
+  /* 卡中卡只做浅底分区，不再叠加第二层投影与描边 */
+  border-color: transparent;
+  box-shadow: none;
+  background: var(--lx-bg-secondary);
+}
+
+.dsh-overview .dsh-stat:hover {
+  background: var(--lx-bg-hover);
+  box-shadow: none;
+}
+
+.dsh-overview-section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--lx-border-2);
+}
+
+/* 右列快捷入口：2 列图标块（Arco Pro Shortcuts），上图下文 */
+.dsh-quick-grid.is-side {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 6px;
+  text-align: center;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-label {
+  width: 100%;
+  text-align: center;
+}
+
+/* 审批分段条：面板头与列表之间的筛选 */
+.dsh-feed-tabs {
+  margin-bottom: 6px;
+}
+
+/* 右列 280px 内本周考勤概览改为 2x2，避免四列被挤到放不下 */
+.dsh-side .dsh-kpi {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 8px;
+  padding: 4px 0 2px;
+}
+
+.dsh-side .dsh-kpi-divider {
+  display: none;
+}
+
+.dsh-side .dsh-kpi-item {
+  text-align: left;
+  min-width: 0;
+}
+
+/* 部门人数分布环形图 */
+.dsh-donut-wrap {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  margin: 4px auto 12px;
+}
+
+.dsh-donut {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dsh-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.dsh-donut-total {
+  font-size: var(--lx-font-xl);
+  font-weight: 600;
+  color: var(--lx-text-1);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-donut-cap {
+  margin-top: 2px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+
+.dsh-donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dsh-donut-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-2);
+}
+
+.dsh-donut-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--lx-radius-full);
+  flex-shrink: 0;
+}
+
+.dsh-donut-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-donut-count {
+  color: var(--lx-text-1);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-donut-pct {
+  width: 34px;
+  text-align: right;
+  color: var(--lx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   工作台深度视觉优化（2026-12-16）
+   在 Workplace 布局基础上细化层级：hero 光感与纹理、KPI 白卡描边悬浮、
+   快捷入口图标块质感、今日状态等高、列表页外壳与次要操作按钮收敛
+   ============================================================ */
+
+/* ---- 概览 hero：多层柔光 + 极淡点阵，标题抬一级 ---- */
+.dsh-overview .dsh-hero {
+  padding: 24px 26px;
+  background:
+    radial-gradient(520px 260px at 88% -40%, rgba(255, 255, 255, 0.24), transparent 62%),
+    radial-gradient(320px 220px at 104% 118%, rgba(255, 255, 255, 0.14), transparent 66%),
+    radial-gradient(rgba(255, 255, 255, 0.1) 1px, transparent 1px),
+    linear-gradient(135deg, var(--lx-accent-from) 0%, var(--lx-accent-to) 100%);
+  background-size: auto, auto, 18px 18px, auto;
+}
+
+.dsh-overview .dsh-hero::after {
+  width: 300px;
+  height: 300px;
+  right: -96px;
+  top: -120px;
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 0 0 30px rgba(255, 255, 255, 0.05), 0 0 0 62px rgba(255, 255, 255, 0.035);
+}
+
+.dsh-hero-title {
+  font-size: var(--lx-font-xl);
+  font-weight: var(--lx-font-semibold);
+  line-height: 1.25;
+}
+
+.dsh-hero-desc {
+  margin-top: 6px;
+  font-size: var(--lx-font-sm);
+}
+
+.dsh-hero-em {
+  font-size: var(--lx-font-lg);
+  margin: 0 2px;
+}
+
+/* ---- 概览内分区间距 / KPI 白卡描边悬浮 ---- */
+.dsh-overview-body {
+  padding: 18px 18px 8px;
+}
+
+.dsh-overview .dsh-kpi-grid {
+  gap: 12px;
+}
+
+.dsh-overview .dsh-stat {
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-md);
+  box-shadow: none;
+  transition:
+    transform var(--lx-transition-base),
+    box-shadow var(--lx-transition-base),
+    border-color var(--lx-transition-base);
+}
+
+.dsh-overview .dsh-stat:hover {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-primary-200);
+  box-shadow: var(--lx-shadow-card);
+  transform: translateY(-2px);
+}
+
+.dsh-overview .dsh-stat-value {
+  letter-spacing: -0.01em;
+}
+
+.dsh-overview .dsh-stat-hint {
+  color: var(--lx-text-4);
+}
+
+.dsh-overview-section {
+  margin-top: 18px;
+  padding-top: 16px;
+}
+
+/* ---- 面板头：标题字重与右操作微调 ---- */
+.dsh-panel-title {
+  font-size: var(--lx-font-lg);
+  font-weight: var(--lx-font-semibold);
+}
+
+.dsh-panel-head {
+  margin-bottom: 12px;
+}
+
+.dsh-panel-title::before {
+  width: 3px;
+  height: 14px;
+  border-radius: var(--lx-radius-full);
+}
+
+/* ---- 快捷入口：彩色浅底卡片 + 立体图标块 ---- */
+.dsh-quick-grid.is-side {
+  gap: 12px 10px;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item {
+  padding: 14px 6px 12px;
+  border: 1px solid var(--lx-border-2);
+  border-radius: var(--lx-radius-md);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition:
+    transform var(--lx-transition-base),
+    box-shadow var(--lx-transition-base),
+    border-color var(--lx-transition-base);
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item:hover {
+  border-color: var(--lx-border-3);
+  box-shadow: var(--lx-shadow-card);
+  transform: translateY(-2px);
+}
+
+.dsh-quick-grid.is-side .dsh-quick-ic {
+  width: 40px;
+  height: 40px;
+  font-size: 19px;
+  border-radius: var(--lx-radius-sm);
+  box-shadow:
+    0 6px 14px rgba(23, 32, 84, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  transition:
+    transform var(--lx-transition-base),
+    box-shadow var(--lx-transition-base);
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item:hover .dsh-quick-ic {
+  transform: translateY(-1px) scale(1.04);
+  box-shadow:
+    0 10px 20px rgba(23, 32, 84, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+.dsh-quick-grid.is-side .dsh-quick-label {
+  font-weight: var(--lx-font-medium);
+  color: var(--lx-text-1);
+}
+
+/* ---- 今日打卡 / 假期余额：两卡等高，消除「左卡留白一片」的失衡感 ---- */
+.dsh-today-row {
+  align-items: stretch;
+}
+
+.dsh-today-row > .arco-col {
+  display: flex;
+}
+
+.dsh-today-row .dsh-panel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.dsh-today-row .dsh-today {
+  flex: 1;
+}
+
+.dsh-today-row .dsh-panel-head {
+  margin-bottom: 14px;
+}
+
+.dsh-today-label {
+  letter-spacing: 0.02em;
+}
+
+.dsh-today-value {
+  font-weight: var(--lx-font-semibold);
+}
+
+/* ---- 待办流：hover 品牌浅底、行圆角、标题加重 ---- */
+.dsh-feed-tabs {
+  margin-bottom: 8px;
+}
+
+.dsh-feed-item {
+  padding: 11px 10px;
+  margin: 0 -6px;
+  border-radius: var(--lx-radius-xs);
+  border-bottom-color: var(--lx-border-2);
+}
+
+.dsh-feed-item:hover {
+  background: var(--lx-primary-light);
+}
+
+.dsh-feed-item:active {
+  background: var(--lx-primary-bg);
+}
+
+.dsh-feed-title {
+  font-weight: var(--lx-font-medium);
+  color: var(--lx-text-1);
+}
+
+.dsh-feed-meta {
+  color: var(--lx-text-4);
+}
+
+/* ---- 右列空态收敛：280px 侧栏放不下整幅插画，只留一句安静的说明 ---- */
+.dsh-side .arco-empty {
+  padding: 10px 0 6px;
+}
+
+.dsh-side .arco-empty-image {
+  display: none;
+}
+
+/* ---- 环形图图例：行间轻分隔 ---- */
+.dsh-donut-legend-row + .dsh-donut-legend-row {
+  padding-top: 8px;
+  border-top: 1px dashed var(--lx-border-2);
+}
+
+.dsh-donut-count {
+  white-space: nowrap;
+}
+
+/* ---- 列表页外壳收敛：搜索区与工具栏更紧凑，次要操作按钮统一浅底描边 ---- */
+.pro-search-section {
+  padding: 12px 16px;
+}
+
+.pro-toolbar {
+  min-height: 44px;
+  padding: 8px 16px;
+  gap: 10px;
+  background: var(--lx-bg-soft);
+}
+
+.pro-toolbar .arco-btn-secondary,
+.pro-toolbar .arco-btn-outline {
+  border-radius: var(--lx-radius-xs);
+  border-color: var(--lx-border-1);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-2);
+  transition:
+    color var(--lx-transition-fast),
+    border-color var(--lx-transition-fast),
+    background-color var(--lx-transition-fast);
+}
+
+.pro-toolbar .arco-btn-secondary:hover,
+.pro-toolbar .arco-btn-outline:hover {
+  color: var(--lx-primary);
+  border-color: var(--lx-primary-200);
+  background: var(--lx-primary-light);
+}
+
+.lx-search-item-label {
+  color: var(--lx-text-2);
+}
+
+/* ---- 列表空态统一占位（TableEmpty）：品牌小圆点 + 一句说明 ---- */
+.pro-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--lx-text-3);
+  font-size: var(--lx-font-sm);
+}
+
+.pro-empty::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: var(--lx-radius-full);
+  background: var(--lx-primary-300);
+  box-shadow: 0 0 0 4px var(--lx-primary-bg);
+  flex-shrink: 0;
+}
+
+/* 表格数字等宽：金额 / 时长 / 分钟列上下对齐，扫读不跳行 */
+.arco-table-td {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 默认空态（未传 emptyElement 的列表页）留白收敛，避免整块空白把表格拉塌 */
+.arco-table-no-data .arco-empty {
+  padding: 24px 0;
+}
+
+/* 页内视图切换（如异常记录 / 异常规则）：替代合并页内第二层 Tabs */
+.lx-view-switch {
+  margin-bottom: 12px;
 }

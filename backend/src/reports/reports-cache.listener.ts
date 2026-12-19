@@ -19,6 +19,8 @@ const REPORT_CACHE_DOMAINS: Record<string, ReportCacheDomain[]> = {
   leave: ['attendance'],
   overtime: ['attendance'],
   punch_makeup: ['attendance'],
+  outing: ['attendance'],
+  business_trip: ['attendance'],
   attendance_appeal: ['attendance'],
   probation: ['employee'],
   onboarding: ['employee'],

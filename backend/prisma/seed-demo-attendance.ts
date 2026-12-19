@@ -16,6 +16,7 @@ import { buildDaily, buildRestDayDaily } from '../src/attendance/engine/attendan
 import { resolveShiftThresholds } from '../src/attendance/engine/shift-thresholds';
 import { resolveLateLevel, resolveMissingPunch } from '../src/attendance/engine/late-level';
 import { buildMonthly } from '../src/attendance/engine/monthly-engine';
+import { resolveDayType } from '../src/attendance/engine/workday-calendar';
 import { beijingBusinessDate, beijingDateTime } from '../src/common/date.util';
 import { computeFinalScore, mapRating } from '../src/performance/engine/score';
 
@@ -460,9 +461,10 @@ async function seedDailies(
         lateMinutes: finalResult.lateMinutes,
         earlyMinutes: finalResult.earlyMinutes,
         absentMinutes: 0,
-        overtimeMinutes: finalResult.overtimeMinutes,
-        overtimeWeekdayMinutes: isRestDay ? 0 : finalResult.overtimeMinutes,
-        overtimeWeekendMinutes: isRestDay ? finalResult.overtimeMinutes : 0,
+        // 加班不再从打卡推算（ADR-0041）：日报加班字段统一 0，加班走加班申请
+        overtimeMinutes: 0,
+        overtimeWeekdayMinutes: 0,
+        overtimeWeekendMinutes: 0,
         overtimeHolidayMinutes: 0,
         leaveDays: 0,
         unpaidLeaveDays: 0,
@@ -500,18 +502,32 @@ async function seedMonthly(
   const month = monthKey(anchor);
   const monthDailies = dailies.filter((row) => monthKey(row.workDate) === month);
 
+  // 加班小时以已批加班申请为准（ADR-0041），按申请日期日类型分桶
+  const [y, m] = month.split('-').map(Number);
+  const overtimes = await prisma.overtimeRecord.findMany({
+    where: {
+      employeeId: { in: employees.map((e) => e.id) },
+      status: 'approved',
+      overtimeDate: { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) },
+    },
+    select: { employeeId: true, overtimeDate: true, hours: true },
+  });
+
   let count = 0;
   for (const emp of employees) {
     const rows = monthDailies.filter((row) => row.employeeId === emp.id);
+    const overtimeHours = { weekday: 0, weekend: 0, holiday: 0 };
+    for (const o of overtimes) {
+      if (o.employeeId !== emp.id) continue;
+      const dayType = resolveDayType(o.overtimeDate, new Map());
+      overtimeHours[dayType] = Math.round((overtimeHours[dayType] + Number(o.hours)) * 100) / 100;
+    }
     const result = buildMonthly(
       rows.map((row) => ({
         workDate: key(row.workDate),
         status: row.status,
         lateMinutes: row.lateMinutes,
         earlyMinutes: row.earlyMinutes,
-        overtimeWeekdayMinutes: row.overtimeWeekdayMinutes,
-        overtimeWeekendMinutes: row.overtimeWeekendMinutes,
-        overtimeHolidayMinutes: row.overtimeHolidayMinutes,
         leaveMinutes: Math.round(Number(row.leaveDays ?? 0) * 480),
         unpaidLeaveMinutes: Math.round(Number(row.unpaidLeaveDays ?? 0) * 480),
         workMinutes: row.workMinutes,
@@ -519,6 +535,7 @@ async function seedMonthly(
         missingIn: row.missingIn,
         missingOut: row.missingOut,
       })),
+      { overtimeHours },
     );
 
     const metrics = {
@@ -1031,8 +1048,9 @@ async function main() {
   const punchCount = await seedPunches(employees, weekdays, saturdays).then((rows) => rows.length);
   await seedLocationReviewPending(employees[0], weekdays[weekdays.length - 1]);
   const dailies = await seedDailies(employees, shifts, weekdays, saturdays);
-  const monthlyCount = await seedMonthly(employees, dailies, anchor);
+  // 先写请假/加班申请，月报再按已批加班申请汇总加班小时（ADR-0041）
   const leaveCount = await seedLeaveAndOvertime(employees, weekdays);
+  const monthlyCount = await seedMonthly(employees, dailies, anchor);
   await seedAttendanceRules();
   const billCount = await seedReimbursements(employees);
   const performance = await seedPerformance(employees);

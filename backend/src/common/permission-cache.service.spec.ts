@@ -12,6 +12,8 @@ function createMockPrisma() {
 function createMockRedis(enabled = true) {
   return {
     isEnabled: enabled,
+    // 与生产实现一致：isAvailable 表示「已配置且连接就绪」
+    isAvailable: jest.fn().mockReturnValue(enabled),
     get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue(undefined),
     del: jest.fn().mockResolvedValue(undefined),
@@ -128,6 +130,34 @@ describe('PermissionCacheService', () => {
         expect.any(Number),
       );
     });
+
+    it('负缓存命中后不再查 DB：第二次请求直接拒绝（防穿透真正生效）', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      try {
+        await service.getUserInfo(999);
+      } catch {}
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+
+      // Redis 里已缓存 __isNull 标记：应视为命中并直接拒绝，而不是当成未命中再查一次 DB
+      redis.get.mockResolvedValue(JSON.stringify({ __isNull: true }));
+
+      await expect(service.getUserInfo(999)).rejects.toThrow(UnauthorizedException);
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('Redis 不可用时内存负缓存同样生效，不重复查 DB', async () => {
+      redis.isAvailable.mockReturnValue(false);
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      try {
+        await service.getUserInfo(998);
+      } catch {}
+      try {
+        await service.getUserInfo(998);
+      } catch {}
+
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('Redis 不可用时的内存缓存', () => {
@@ -160,6 +190,51 @@ describe('PermissionCacheService', () => {
 
       await service.getUserInfo(3);
       expect(prisma.user.findUnique).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('Redis 临时故障时的内存副本兜底', () => {
+    it('Redis 可用时也写内存副本；Redis 断开后直接命中内存，不再每个请求打 DB', async () => {
+      const user = buildMockUser(21, ['employee:view']);
+      prisma.user.findUnique.mockResolvedValue(user);
+
+      // 首次：Redis 可用，同时写 Redis 与内存副本
+      await service.getUserInfo(21);
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+
+      // Redis 连接断开（isEnabled 仍为 true，isAvailable 变 false）
+      redis.isAvailable.mockReturnValue(false);
+
+      const result = await service.getUserInfo(21);
+      expect(result.id).toBe(21);
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('Redis 缓存被清空（重启）且 DB 故障时，用内存副本降级（Redis 模式下也有兜底）', async () => {
+      const user = buildMockUser(22, ['payroll:view']);
+      prisma.user.findUnique.mockResolvedValue(user);
+      await service.getUserInfo(22);
+
+      // Redis 重启后 key 丢失（isAvailable 仍 true、get 返回 null），同时 DB 故障
+      redis.get.mockResolvedValue(null);
+      prisma.user.findUnique.mockRejectedValue(new Error('DB down'));
+
+      const result = await service.getUserInfo(22);
+      expect(result.id).toBe(22);
+      expect(result.permissions).toContain('payroll:view');
+    });
+
+    it('invalidateUser 同时清掉内存副本（Redis 不可用时也不留陈旧权限）', async () => {
+      const user = buildMockUser(23, ['perm:old']);
+      prisma.user.findUnique.mockResolvedValue(user);
+      await service.getUserInfo(23);
+
+      await service.invalidateUser(23);
+      redis.isAvailable.mockReturnValue(false);
+
+      prisma.user.findUnique.mockResolvedValue(buildMockUser(23, ['perm:new']));
+      const result = await service.getUserInfo(23);
+      expect(result.permissions).toContain('perm:new');
     });
   });
 

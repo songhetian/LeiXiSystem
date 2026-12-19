@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState, useEffect } from 'react';
+import { KeepAliveActiveContext } from './keep-alive-context';
 
 export interface KeepAliveHostProps {
   /** 当前激活的路由路径 */
@@ -63,6 +64,9 @@ export default function KeepAliveHost({
     for (const path of Array.from(cache.keys())) {
       if (!keep.has(path)) {
         cache.delete(path);
+        // 关闭的页签重新打开应视作新页面：清掉入场/刷新记录，避免重开时不再播入场动画
+        enteredRef.current.delete(path);
+        refreshCountsRef.current.delete(path);
       }
     }
   }
@@ -86,7 +90,9 @@ export default function KeepAliveHost({
           }}
           style={{ width: '100%', height: '100%' }}
         >
-          {node}
+          <KeepAliveActiveContext.Provider value={path === activePath}>
+            {node}
+          </KeepAliveActiveContext.Provider>
         </div>
       ))}
     </>

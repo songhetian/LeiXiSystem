@@ -6,19 +6,12 @@ function createMockRedis(enabled = true) {
     // 断连判断现在按 isAvailable()（只有连接就绪才发命令），测试替身需同步
     isAvailable: jest.fn().mockReturnValue(enabled),
     getClient: jest.fn().mockReturnValue({
+      // increment 走单个 Lua 脚本（1 RTT）：返回 [totalHits, timeToExpire, isBlocked, timeToBlockExpire]
+      eval: jest.fn().mockResolvedValue([1, 60000, 0, 0]),
       pipeline: jest.fn().mockReturnValue({
-        zremrangebyscore: jest.fn().mockReturnThis(),
         zadd: jest.fn().mockReturnThis(),
         pexpire: jest.fn().mockReturnThis(),
-        zcard: jest.fn().mockReturnThis(),
-        pttl: jest.fn().mockReturnThis(),
-        exec: jest.fn().mockResolvedValue([
-          [null, 0],
-          [null, 0],
-          [null, 'OK'],
-          [null, 1],
-          [null, 60000],
-        ]),
+        exec: jest.fn().mockResolvedValue([]),
       }),
       zrange: jest.fn().mockResolvedValue([]),
       del: jest.fn().mockResolvedValue(1),
@@ -99,18 +92,66 @@ describe('ThrottlerStorageRedis', () => {
     });
   });
 
-  describe('Redis 模式故障降级', () => {
-    it('Redis pipeline 抛错时降级到内存存储', async () => {
+  describe('Redis 模式', () => {
+    it('increment 用单个 Lua 脚本完成滑动窗口计数（1 RTT），并解析返回值', async () => {
       const redis = createMockRedis(true);
       const client = redis.getClient();
-      client.pipeline.mockReturnValue({
-        zremrangebyscore: jest.fn().mockReturnThis(),
-        zadd: jest.fn().mockReturnThis(),
-        pexpire: jest.fn().mockReturnThis(),
-        zcard: jest.fn().mockReturnThis(),
-        pttl: jest.fn().mockReturnThis(),
-        exec: jest.fn().mockRejectedValue(new Error('Redis down')),
+      client.eval.mockResolvedValue([7, 42000, 0, 0]);
+
+      const storage = new ThrottlerStorageRedis(redis as any);
+      const result = await storage.increment('abc', 60, 10, 30, 'default');
+
+      expect(result).toEqual({
+        totalHits: 7,
+        timeToExpire: 42000,
+        isBlocked: false,
+        timeToBlockExpire: 0,
       });
+      // 一次往返完成：不再分步 get/pttl/pipeline/set
+      expect(client.eval).toHaveBeenCalledTimes(1);
+      expect(client.eval).toHaveBeenCalledWith(
+        expect.stringContaining("redis.call('ZADD'"),
+        2,
+        'throttler:abc',
+        'throttler:abc:blocked',
+        expect.any(String),
+        '60000',
+        '10',
+        '30000',
+        expect.any(String),
+      );
+    });
+
+    it('同毫秒并发请求的 zset member 唯一，不会被 ZADD 去重少计数', async () => {
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      const redis = createMockRedis(true);
+      const client = redis.getClient();
+      const storage = new ThrottlerStorageRedis(redis as any);
+
+      await storage.increment('abc', 60, 10, 0, 'default');
+      await storage.increment('abc', 60, 10, 0, 'default');
+
+      const member1 = client.eval.mock.calls[0][8];
+      const member2 = client.eval.mock.calls[1][8];
+      expect(member1).not.toBe(member2);
+      expect(member1.startsWith('1700000000000-')).toBe(true);
+      nowSpy.mockRestore();
+    });
+
+    it('Lua 返回封禁标记时映射为 isBlocked + 剩余封禁时间', async () => {
+      const redis = createMockRedis(true);
+      redis.getClient().eval.mockResolvedValue([11, 60000, 1, 25000]);
+
+      const storage = new ThrottlerStorageRedis(redis as any);
+      const result = await storage.increment('abc', 60, 10, 30, 'default');
+
+      expect(result.isBlocked).toBe(true);
+      expect(result.timeToBlockExpire).toBe(25000);
+    });
+
+    it('Redis eval 抛错时降级到内存存储', async () => {
+      const redis = createMockRedis(true);
+      redis.getClient().eval.mockRejectedValue(new Error('Redis down'));
 
       const storage = new ThrottlerStorageRedis(redis as any);
       const result = await storage.increment('test', 60, 10, 0, 'default');
@@ -125,6 +166,30 @@ describe('ThrottlerStorageRedis', () => {
       const storage = new ThrottlerStorageRedis(redis as any);
       const result = await storage.increment('test', 60, 10, 0, 'default');
       expect(result.totalHits).toBe(1);
+    });
+
+    it('reset 删除的 key 与 increment 写入的 key 一致', async () => {
+      const redis = createMockRedis(true);
+      const client = redis.getClient();
+      const storage = new ThrottlerStorageRedis(redis as any);
+
+      await storage.increment('abc', 60, 10, 0, 'default');
+      const writtenKey = client.eval.mock.calls[0][2];
+
+      await storage.reset('abc');
+      expect(client.del).toHaveBeenCalledWith(writtenKey, 'throttler:abc:blocked');
+    });
+
+    it('getRecord 读取的 key 与 increment 写入的 key 一致', async () => {
+      const redis = createMockRedis(true);
+      const client = redis.getClient();
+      const storage = new ThrottlerStorageRedis(redis as any);
+
+      await storage.increment('abc', 60, 10, 0, 'default');
+      const writtenKey = client.eval.mock.calls[0][2];
+
+      await storage.getRecord('abc');
+      expect(client.zrange).toHaveBeenCalledWith(writtenKey, 0, '-1');
     });
   });
 });

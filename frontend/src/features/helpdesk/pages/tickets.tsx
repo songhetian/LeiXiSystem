@@ -1,19 +1,20 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { Tabs, Button, Space, Select, Modal, Form, Input, Message } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
 import ProTable from '@/components/ProTable';
 import { PermissionGate } from '@/components/PermissionGate';
+import TableEmpty from '@/components/TableEmpty';
 import type { ProTableColumn } from '@/components/ProTable';
 import type { SearchFieldConfig } from '@/components/SearchForm';
 import { helpdeskApi, HelpdeskTicket, HelpdeskSla, TicketPriority } from '@/services/helpdesk';
 import { systemApi, type SysUser } from '@/services/system';
-import { fetchAllPages } from '@/lib/fetch-all';
+import { exportPagedExcel } from '@/lib/fetch-all';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
-import { exportToExcel } from '@/lib/excel';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { todayStr, formatDateTime as formatDateTimeTz } from '@/lib/format';
 import { notifyError } from '@/lib/request';
 
@@ -59,8 +60,12 @@ export default function HelpdeskTicketsPage() {
 
   // ===== 工单 =====
   const [ticketPage, setTicketPage] = useState(1);
-  const [ticketPageSize, setTicketPageSize] = useState(10);
-  const [ticketFilters, setTicketFilters] = useState<{ status: string; priority: string }>({ status: '', priority: '' });
+  const [ticketPageSize, setTicketPageSize] = useState(20);
+  // 工单筛选写进 URL：刷新/分享后状态/优先级不丢
+  const [ticketFilters, setTicketFilters] = useUrlFilters<{ status: string; priority: string }>({
+    status: '',
+    priority: '',
+  });
 
   // SWR 缓存：以 页码/大小/筛选条件 为 key，服务端分页
   const ticketCacheKey = `helpdesk:tickets:${JSON.stringify({ page: ticketPage, pageSize: ticketPageSize, ...ticketFilters })}`;
@@ -85,6 +90,8 @@ export default function HelpdeskTicketsPage() {
       : null;
 
   // ===== 工单弹窗 =====
+  // 导出多页拉取期间禁用重复点击并显示 loading
+  const [exportingTickets, setExportingTickets] = useState(false);
   const [ticketModalVisible, setTicketModalVisible] = useState(false);
   const [ticketModalLoading, setTicketModalLoading] = useState(false);
   const [editingTicket, setEditingTicket] = useState<HelpdeskTicket | null>(null);
@@ -96,24 +103,60 @@ export default function HelpdeskTicketsPage() {
   const [editingSla, setEditingSla] = useState<HelpdeskSla | null>(null);
   const [slaForm] = Form.useForm();
 
-  // 处理人候选（assigneeId 为系统用户 ID）
-  const [users, setUsers] = useState<SysUser[]>([]);
+  // 处理人候选（assigneeId 为系统用户 ID）：首屏候选走共享缓存，
+  // 输入关键字时远程搜索；不再一次性翻页拉全量用户
+  const toAssigneeOptions = (list: SysUser[]) =>
+    list.map((u) => ({ value: u.id, label: `${u.username} - ${u.name}` }));
 
-  // 加载处理人用户列表：后端 pageSize 上限 100，必须翻页取全量，否则处理人候选缺人
-  const fetchUsers = useCallback(async () => {
-    try {
-      const list = await fetchAllPages<SysUser>(async (page, pageSize) => {
-        const res = await systemApi.listUsers({ page, pageSize });
-        return { list: res.data?.list ?? [], total: res.data?.total ?? 0 };
-      });
-      setUsers(list);
-    } catch {
-      // 用户候选加载失败时忽略
-    }
-  }, []);
+  const [assigneeSearchOptions, setAssigneeSearchOptions] = useState<
+    { value: number; label: string }[] | null
+  >(null);
+  const [assigneeSearching, setAssigneeSearching] = useState(false);
+  const assigneeSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const { data: assigneeUsersRes } = useCachedData<{
+    code: number;
+    message?: string;
+    data?: { list: SysUser[] };
+  }>(
+    'system:users:assignee-options:default',
+    async () => {
+      const res = await systemApi.listUsers({ page: 1, pageSize: 20 });
+      if (res.code !== 0) throw new Error(res.message || '用户候选加载失败');
+      return res;
+    },
+    { staleTime: 60_000 },
+  );
+  const baseAssigneeOptions = useMemo(
+    () => toAssigneeOptions(assigneeUsersRes?.data?.list ?? []),
+    [assigneeUsersRes],
+  );
+  const assigneeOptions = assigneeSearchOptions ?? baseAssigneeOptions;
+
   useEffect(() => {
-    fetchUsers();
-  }, [fetchUsers]);
+    return () => {
+      if (assigneeSearchTimerRef.current) clearTimeout(assigneeSearchTimerRef.current);
+    };
+  }, []);
+
+  const handleAssigneeSearch = (keyword: string) => {
+    if (assigneeSearchTimerRef.current) clearTimeout(assigneeSearchTimerRef.current);
+    assigneeSearchTimerRef.current = setTimeout(async () => {
+      setAssigneeSearching(true);
+      try {
+        const res = await systemApi.listUsers({
+          keyword: keyword.trim() || undefined,
+          page: 1,
+          pageSize: 20,
+        });
+        setAssigneeSearchOptions(toAssigneeOptions(res.data?.list ?? []));
+      } catch {
+        // 搜索失败保留当前选项
+      } finally {
+        setAssigneeSearching(false);
+      }
+    }, 300);
+  };
 
   // 工单列表由 useCachedData 按 cacheKey（页码/大小/筛选）自动拉取，无需手写加载范式
 
@@ -213,7 +256,7 @@ export default function HelpdeskTicketsPage() {
           setTicketModalVisible(false);
           revalidateTickets();
         } else {
-          Message.error(res.message || '更新工单失败');
+          notifyError(res, '更新工单失败');
         }
       } else {
         const res = await helpdeskApi.createTicket({
@@ -229,7 +272,7 @@ export default function HelpdeskTicketsPage() {
           setTicketPage(1); // 新建工单排在最前，回到第 1 页便于查看
           revalidateTickets();
         } else {
-          Message.error(res.message || '创建工单失败');
+          notifyError(res, '创建工单失败');
         }
       }
     } catch (e) {
@@ -251,7 +294,7 @@ export default function HelpdeskTicketsPage() {
             Message.success('工单已关闭');
             revalidateTickets();
           } else {
-            Message.error(res.message || '操作失败');
+            notifyError(res, '操作失败');
           }
         } catch {
           Message.error('操作失败');
@@ -278,7 +321,7 @@ export default function HelpdeskTicketsPage() {
               revalidateTickets();
             }
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -336,7 +379,7 @@ export default function HelpdeskTicketsPage() {
         setSlaModalVisible(false);
         revalidateSlas();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       notifyError(e, '操作失败');
@@ -357,7 +400,7 @@ export default function HelpdeskTicketsPage() {
             Message.success('删除成功');
             revalidateSlas();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           notifyError(e, '删除失败');
@@ -367,37 +410,38 @@ export default function HelpdeskTicketsPage() {
   };
 
   // 导出工单：拉取符合当前筛选条件的全部工单（不受分页限制）
+  // 后端 pageSize 上限 100，写 10000 会被静默截断成第一页：必须翻页取全量
   const handleExportTickets = async () => {
-    let list: HelpdeskTicket[] = [];
+    if (exportingTickets) return;
+    setExportingTickets(true);
     try {
-      const res = await helpdeskApi.listTickets({
-        page: 1,
-        pageSize: 10000,
-        status: ticketFilters.status || undefined,
-        priority: ticketFilters.priority || undefined,
+      await exportPagedExcel<HelpdeskTicket>({
+        fileName: `工单列表_${todayStr()}.xlsx`,
+        sheetName: '工单',
+        fetchPage: async (page, pageSize) => {
+          const res = await helpdeskApi.listTickets({
+            page,
+            pageSize,
+            status: ticketFilters.status || undefined,
+            priority: ticketFilters.priority || undefined,
+          });
+          return { list: (res.data?.list ?? []) as HelpdeskTicket[], total: res.data?.total ?? 0 };
+        },
+        emptyMessage: '当前没有可导出的工单数据',
+        columns: [
+          { title: '工单号', dataIndex: 'ticketNo' },
+          { title: '标题', dataIndex: 'title' },
+          { title: '类别', value: (t: HelpdeskTicket) => t.category || '' },
+          { title: '优先级', value: (t: HelpdeskTicket) => PRIORITY_MAP[t.priority as TicketPriority]?.label ?? t.priority },
+          { title: '状态', value: (t: HelpdeskTicket) => STATUS_MAP[t.status]?.label ?? t.status },
+          { title: '请求人', value: (t: HelpdeskTicket) => t.requester?.name || '' },
+          { title: '处理人', value: (t: HelpdeskTicket) => t.assignee?.name || '' },
+          { title: '到期时间', value: (t: HelpdeskTicket) => formatDateTime(t.dueAt) },
+          { title: '创建时间', value: (t: HelpdeskTicket) => formatDateTime(t.createdAt) },
+        ],
       });
-      list = res.data?.list ?? [];
-    } catch {
-      Message.error('导出失败');
-      return;
-    }
-    if (!exportToExcel(
-      `工单列表_${todayStr()}.xlsx`,
-      '工单',
-      [
-        { title: '工单号', dataIndex: 'ticketNo' },
-        { title: '标题', dataIndex: 'title' },
-        { title: '类别', value: (t: HelpdeskTicket) => t.category || '' },
-        { title: '优先级', value: (t: HelpdeskTicket) => PRIORITY_MAP[t.priority as TicketPriority]?.label ?? t.priority },
-        { title: '状态', value: (t: HelpdeskTicket) => STATUS_MAP[t.status]?.label ?? t.status },
-        { title: '请求人', value: (t: HelpdeskTicket) => t.requester?.name || '' },
-        { title: '处理人', value: (t: HelpdeskTicket) => t.assignee?.name || '' },
-        { title: '到期时间', value: (t: HelpdeskTicket) => formatDateTime(t.dueAt) },
-        { title: '创建时间', value: (t: HelpdeskTicket) => formatDateTime(t.createdAt) },
-      ],
-      list,
-    )) {
-      Message.info('当前没有可导出的工单数据');
+    } finally {
+      setExportingTickets(false);
     }
   };
 
@@ -484,11 +528,12 @@ export default function HelpdeskTicketsPage() {
     },
   ];
 
-  const assigneeOptions = users.map((u) => ({ value: u.id, label: `${u.username} - ${u.name}` }));
+
 
   return (
     <PageContainer>
-      <Tabs defaultActiveTab="tickets">
+      <div className="lx-merged-tabs">
+      <Tabs defaultActiveTab="tickets" type="line">
         <TabPane key="tickets" title="工单列表">
           <ProTable
             columns={ticketColumns}
@@ -498,6 +543,7 @@ export default function HelpdeskTicketsPage() {
             error={ticketErrorText}
             onRetry={() => revalidateTickets()}
             searchFields={ticketSearchFields}
+            searchInitialValues={ticketFilters}
             onSearch={handleTicketSearch}
             onReset={handleTicketReset}
             searchDebounceMs={300}
@@ -514,8 +560,14 @@ export default function HelpdeskTicketsPage() {
                   ]
                 : []
             }
-            showExport
-            onExport={handleExportTickets}
+            secondaryActions={[
+              {
+                key: 'export',
+                label: '导出 Excel',
+                loading: exportingTickets,
+                onClick: handleExportTickets,
+              },
+            ]}
             pagination={{
               current: ticketPage,
               pageSize: ticketPageSize,
@@ -526,7 +578,7 @@ export default function HelpdeskTicketsPage() {
               setTicketPageSize(size);
             }}
             stripe
-            emptyElement={<span className="text-text-3">暂无工单</span>}
+            emptyElement={<TableEmpty>暂无工单</TableEmpty>}
           />
         </TabPane>
 
@@ -552,10 +604,11 @@ export default function HelpdeskTicketsPage() {
             }
             pagination={false}
             stripe
-            emptyElement={<span className="text-text-3">暂无 SLA 规则</span>}
+            emptyElement={<TableEmpty>暂无 SLA 规则</TableEmpty>}
           />
         </TabPane>
       </Tabs>
+      </div>
 
       {/* 工单新建/编辑弹窗 */}
       <Modal
@@ -596,10 +649,9 @@ export default function HelpdeskTicketsPage() {
               options={assigneeOptions}
               allowClear
               showSearch
-              filterOption={(input: string, option: any) =>
-                String(option.props?.children ?? '').includes(input)
-              }
-              onSearch={undefined}
+              filterOption={false}
+              onSearch={handleAssigneeSearch}
+              loading={assigneeSearching}
             />
           </FormItem>
           <FormItem label="描述" field="description">

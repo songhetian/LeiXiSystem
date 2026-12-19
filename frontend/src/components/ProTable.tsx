@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useMemo, useEffect } from 'react';
-import { Table, Button, Space, Empty, Popover, Checkbox, Select, Message, Skeleton } from '@arco-design/web-react';
+import { Table, Button, Space, Empty, Message, Skeleton } from '@arco-design/web-react';
 import SearchForm, { SearchFieldConfig } from './SearchForm';
 import DataState from './DataState';
 import { sanitizeCell } from '@/lib/excel';
@@ -70,23 +70,23 @@ export interface ProTableProps {
   searchInitialValues?: Record<string, any>;
   /** 搜索表单每行列数，默认 3；传入 4 及以上可让字段排成一行 */
   searchColumn?: number;
-  /** 是否允许“展开/收起”搜索框（默认 true）；不想让字段藏起来时传 false */
-  searchExpandable?: boolean;
   /** 是否让查询/重置与搜索字段同一行（右侧固定），默认 false */
   searchInlineActions?: boolean;
   /** 搜索字段变更后自动提交的防抖毫秒数（>0 时变更即查，无需点查询按钮）；默认 0 关闭 */
   searchDebounceMs?: number;
-  /** 搜索字段变更后自动提交的防抖毫秒数（>0 时变更即查，无需点查询按钮）；默认 0 关闭 */
   toolbar?: ProTableToolbarAction[];
+  /**
+   * 右侧工具区的次要操作（导入 / 下载模板 / 导出等低频动作）。
+   * 与列设置、密度等工具并列，避免左侧主按钮区堆成一排（Arco Pro 的工具栏分区约定）。
+   */
+  secondaryActions?: ProTableToolbarAction[];
   pagination?: ProTablePagination | false;
   onPageChange?: (page: number, pageSize: number) => void;
   onRowClick?: (record: any) => void;
   rowSelection?: ProTableRowSelection;
   bordered?: boolean;
   stripe?: boolean;
-  showColumnSetting?: boolean;
   showExport?: boolean;
-  showDensity?: boolean;
   exportFilename?: string;
   onExport?: (data: any[]) => void;
   /**
@@ -95,10 +95,6 @@ export interface ProTableProps {
    */
   onExportAll?: () => Promise<Record<string, any>[]>;
   batchActions?: ProTableBatchAction[];
-  /** 启用虚拟滚动（适用于大列表 + 大 pageSize，Arco Table 原生支持） */
-  virtual?: boolean;
-  /** 虚拟滚动时表格最大高度（px），配合 virtual 使用 */
-  maxHeight?: number;
   /** 自定义空态节点；不传时默认显示“暂无数据” */
   emptyElement?: React.ReactNode;
 }
@@ -115,10 +111,10 @@ export default function ProTable({
   onReset,
   searchInitialValues,
   searchColumn,
-  searchExpandable,
   searchInlineActions,
   searchDebounceMs,
   toolbar,
+  secondaryActions,
   pagination,
   onPageChange,
   onRowClick,
@@ -127,31 +123,14 @@ export default function ProTable({
   // 默认关闭斑马纹（内部始终透传此值）：此前声明默认 true 却写死 false，
   // 调用方即使传 stripe 也被忽略——现在声明与行为一致，传 true 即生效
   stripe = false,
-  showColumnSetting = false,
   showExport = false,
-  showDensity = false,
   exportFilename = 'export.csv',
   onExport,
   onExportAll,
   batchActions,
-  virtual = false,
-  maxHeight = 480,
   emptyElement,
 }: ProTableProps) {
-  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
-  const [density, setDensity] = useState<TableDensity>('default');
   const [exporting, setExporting] = useState(false);
-
-  const visibleColumns = useMemo(() => {
-    return columns.filter((col) => {
-      const key = col.key || col.dataIndex;
-      return !hiddenKeys.has(key);
-    });
-  }, [columns, hiddenKeys]);
-
-  const hideableColumns = useMemo(() => {
-    return columns.filter((col) => col.hideable !== false);
-  }, [columns]);
 
   const hasSelection = !!rowSelection;
   const selectedCount = rowSelection?.selectedRowKeys.length || 0;
@@ -233,18 +212,6 @@ export default function ProTable({
     }
   };
 
-  const toggleColumn = (key: string) => {
-    setHiddenKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  };
-
   const handleExportCSV = async () => {
     if (onExport) {
       onExport(data);
@@ -263,9 +230,9 @@ export default function ProTable({
         setExporting(false);
       }
     }
-    const headers = visibleColumns.map((col) => col.title).join(',');
+    const headers = columns.map((col) => col.title).join(',');
     const rows = exportData.map((row) =>
-      visibleColumns
+      columns
         .map((col) => {
           const val = row[col.dataIndex];
           const raw = val === null || val === undefined ? '' : String(val);
@@ -286,54 +253,28 @@ export default function ProTable({
     URL.revokeObjectURL(url);
   };
 
-  const columnSettingContent = (
-    <div className="p-2 min-w-[160px]">
-      <div className="mb-2 font-medium text-sm">列显示设置</div>
-      {hideableColumns.map((col) => {
-        const key = col.key || col.dataIndex;
-        return (
-          <div key={key} className="py-1">
-            <Checkbox
-              checked={!hiddenKeys.has(key)}
-              onChange={() => toggleColumn(key)}
-            >
-              {col.title}
-            </Checkbox>
-          </div>
-        );
-      })}
-    </div>
-  );
-
   const showSearch = !!(searchFields && searchFields.length > 0);
-  const hasUtilities = !!(showExport || showDensity || showColumnSetting);
+  const hasSecondaryActions = !!(secondaryActions && secondaryActions.length > 0);
+  const hasUtilities = !!(showExport || hasSecondaryActions);
   const hasToolbarActions = !!(toolbar && toolbar.length > 0);
   const showToolbarRow = showSearch || hasToolbarActions || hasUtilities;
   const utilities = (
     <div className="flex items-center gap-2.5">
+      {secondaryActions?.map((action) => (
+        <Button
+          key={action.key}
+          size="small"
+          type={action.type || 'secondary'}
+          onClick={action.onClick}
+          disabled={action.disabled}
+          loading={action.loading}
+          status={action.status}
+        >
+          {action.label}
+        </Button>
+      ))}
       {showExport && (
         <Button size="small" loading={exporting} onClick={handleExportCSV}>导出 CSV</Button>
-      )}
-      {showDensity && (
-        <Select
-          size="small"
-          value={density}
-          style={{ width: 100 }}
-          onChange={(val) => setDensity(val as TableDensity)}
-        >
-          <Select.Option value="default">默认</Select.Option>
-          <Select.Option value="middle">中等</Select.Option>
-          <Select.Option value="small">紧凑</Select.Option>
-        </Select>
-      )}
-      {showColumnSetting && (
-        <Popover
-          content={columnSettingContent}
-          trigger="click"
-          position="br"
-        >
-          <Button size="small">列设置</Button>
-        </Popover>
       )}
     </div>
   );
@@ -359,13 +300,12 @@ export default function ProTable({
       {showSearch && (
         <div className="pro-search-section">
           <SearchForm
-            bare
             fields={searchFields!}
             onSearch={onSearch || (() => {})}
             onReset={onReset}
             initialValues={searchInitialValues}
             column={searchColumn}
-            expandable={searchExpandable}
+            variant="bare"
             inlineActions={searchInlineActions}
             debounceMs={searchDebounceMs}
           />
@@ -413,13 +353,13 @@ export default function ProTable({
           <div role="status" aria-live="polite" aria-busy="true" className="protable-skeleton">
             <span className="sr-only">正在加载列表数据</span>
             <div className="protable-skeleton-head" aria-hidden="true">
-              {visibleColumns.slice(0, 6).map((col) => (
+              {columns.slice(0, 6).map((col) => (
                 <div key={col.key || col.dataIndex} className="protable-skeleton-cell" />
               ))}
             </div>
             {Array.from({ length: 5 }).map((_, rowIndex) => (
               <div key={rowIndex} className="protable-skeleton-row" aria-hidden="true">
-                {visibleColumns.slice(0, 6).map((col, colIndex) => (
+                {columns.slice(0, 6).map((col, colIndex) => (
                   <div key={col.key || col.dataIndex} className="protable-skeleton-cell">
                     <Skeleton text={{ rows: 1, width: colIndex === 0 ? '50%' : '80%' }} animation />
                   </div>
@@ -429,7 +369,7 @@ export default function ProTable({
           </div>
         ) : (
         <Table
-          columns={visibleColumns}
+          columns={columns}
           data={data}
           rowKey={rowKey}
           loading={loading}
@@ -437,7 +377,6 @@ export default function ProTable({
           border={bordered}
           stripe={stripe}
           rowSelection={rowSelection}
-          size={density === 'default' ? 'default' : density}
           onRow={(record, index) => ({
             onClick: () => handleRowClick(record),
             // 行内键盘通路：roving tabindex + ↑↓ 移动 + Enter/Space 打开
@@ -454,11 +393,7 @@ export default function ProTable({
           noDataElement={emptyElement ?? <Empty description="暂无数据" />}
           scroll={{
             x: true, // 按内容横向扩展，列不被压缩换行，杜绝中文逐字竖排
-            ...(virtual ? { y: maxHeight } : {}),
           }}
-          {...(virtual
-            ? { virtual: true, pageSize: (pagination === false ? undefined : pagination?.pageSize) || 20 }
-            : {})}
         />
         )}
       </DataState>

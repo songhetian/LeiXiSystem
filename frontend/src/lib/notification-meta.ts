@@ -56,12 +56,12 @@ export function notificationTargetPath(item: NotificationRef): string | undefine
   switch (item.relatedType) {
     case 'approval_instance':
       // 审批实例详情：动态路由
-      return relatedId ? `/approval/instances/${relatedId}` : '/approval/todo';
+      return relatedId ? `/approval/instances/${relatedId}` : '/approval/mine?tab=todo';
     case 'approval_overdue':
       // 超时提醒是「一批待办」的汇总，没有单一实例，回待办列表
-      return '/approval/todo';
+      return '/approval/mine?tab=todo';
     case 'leave_record':
-      return '/attendance/vacation/leave';
+      return '/attendance/vacation?tab=leave';
     case 'payroll_run':
       // 工资条发布通知的接收人是员工，跳「我的工资条」
       return '/payroll/my-payslips';
@@ -72,9 +72,9 @@ export function notificationTargetPath(item: NotificationRef): string | undefine
   switch (item.type) {
     case 'approval':
     case 'approval_overdue':
-      return '/approval/todo';
+      return '/approval/mine?tab=todo';
     case 'attendance':
-      return '/attendance/vacation/leave';
+      return '/attendance/vacation?tab=leave';
     case 'payslip':
       return '/payroll/my-payslips';
     case 'broadcast':

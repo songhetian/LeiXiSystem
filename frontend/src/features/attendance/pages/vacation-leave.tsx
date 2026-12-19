@@ -1,16 +1,16 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { notifyError } from '@/lib/request';
+import { useState } from 'react';
 import { Message, Space, Button } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
-import { notifyError } from '@/lib/request';
-import { getApiErrorMessage } from '@/lib/api-error';
 import ProTable, { ProTableColumn } from '@/components/ProTable';
 import ModalForm, { FormFieldConfig } from '@/components/ModalForm';
 import { attendanceApi, LeaveRecord, LeaveCreateDto } from '@/services/attendance';
-import { employeeApi, Employee } from '@/services/employee';
+import { employeeApi } from '@/services/employee';
 import { usePermission } from '@/hooks/use-permission';
+import { useCachedData } from '@/hooks/use-cached-data';
 import { exportToExcel } from '@/lib/excel';
 import { todayStr } from '@/lib/format';
 import { isMonthlyDays } from '@/lib/vacation-type';
@@ -30,77 +30,68 @@ const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => ({
 export default function VacationLeavePage() {
   const { can } = usePermission();
 
-  const [myEmployee, setMyEmployee] = useState<Employee | null>(null);
-  const [leaveLoading, setLeaveLoading] = useState(false);
-  const [leaveError, setLeaveError] = useState<string | null>(null);
-  const [leaves, setLeaves] = useState<LeaveRecord[]>([]);
-  const [leavePagination, setLeavePagination] = useState({ current: 1, pageSize: 20, total: 0 });
+  const [leavePage, setLeavePage] = useState(1);
+  const [leavePageSize, setLeavePageSize] = useState(20);
   const [leaveModalVisible, setLeaveModalVisible] = useState(false);
   const [leaveModalLoading, setLeaveModalLoading] = useState(false);
 
-  const [vacationTypes, setVacationTypes] = useState<VacationTypeOption[]>([]);
   // 表单中当前选中的假期类型：月假类型需额外展示「抵扣月份」
   const [selectedTypeId, setSelectedTypeId] = useState<number | null>(null);
 
-  const fetchMyProfile = async () => {
-    try {
-      const res = await employeeApi.getMe();
-      if (res.code === 0 && res.data) {
-        setMyEmployee(res.data);
-      }
-    } catch (e) {
-      notifyError(e, '个人信息加载失败');
-    }
-  };
+  // 个人信息 / 假期类型 / 请假列表统一走 SWR 共享缓存（禁止页面内手写 setLoading 范式）
+  const { data: myEmployee } = useCachedData('employee:me', async () => {
+    const res = await employeeApi.getMe();
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '个人信息加载失败');
+    return res.data;
+  }, { staleTime: 5 * 60_000 });
 
-  // 仅用于申请请假表单的「假期类型」下拉选项
-  const fetchVacationTypes = async () => {
-    try {
-      const res = await attendanceApi.getMyBalances({ year: new Date().getFullYear() });
-      if (res.code === 0 && res.data) {
-        const types = [...new Set(res.data.map((b) => b.vacationType.id))].map((id) => {
-          const b = res.data!.find((x) => x.vacationType.id === id)!;
-          return {
-            id: b.vacationType.id,
-            name: b.vacationType.name,
-            monthlyDays: b.vacationType.monthlyDays ?? null,
-          };
-        });
-        setVacationTypes(types);
-      }
-    } catch (e) {
-      // 静默失败会让「假期类型」下拉变空，用户无法提交却不知原因 → 显式提示
-      notifyError(e, '假期类型加载失败，请刷新重试');
-    }
-  };
+  const { data: balancesRes, revalidate: revalidateBalances } = useCachedData(
+    `attendance:my-balances:${new Date().getFullYear()}`,
+    () => attendanceApi.getMyBalances({ year: new Date().getFullYear() }),
+    { staleTime: 60_000 },
+  );
+  const vacationTypes: VacationTypeOption[] = (() => {
+    const balances = balancesRes?.code === 0 && Array.isArray(balancesRes.data) ? balancesRes.data : [];
+    return [...new Set(balances.map((b) => b.vacationType.id))].map((id) => {
+      const b = balances.find((x) => x.vacationType.id === id)!;
+      return {
+        id: b.vacationType.id,
+        name: b.vacationType.name,
+        monthlyDays: b.vacationType.monthlyDays ?? null,
+      };
+    });
+  })();
 
-  const fetchLeaves = async (page = 1, pageSize = 20) => {
-    setLeaveLoading(true);
-    setLeaveError(null);
-    try {
-      const res = await attendanceApi.getMyLeaves({ page, pageSize });
-      if (res.code === 0 && res.data) {
-        // 后端接口一致返回 {list,total,page,pageSize}；旧版可能返回裸数组，兜底保留。
-        const data = res.data;
-        const list = Array.isArray(data) ? data : (data.list ?? []);
-        const total = data.total ?? list.length;
-        setLeaves(list);
-        // 页码/页长以本次请求为准，否则翻页后会被重置回第 1 页
-        setLeavePagination({ current: page, pageSize, total });
-      }
-    } catch (e) {
-      setLeaveError(getApiErrorMessage(e, '获取请假记录失败'));
-      notifyError(e, '获取请假记录失败');
-    } finally {
-      setLeaveLoading(false);
-    }
+  const {
+    data: leavesRes,
+    loading: leaveLoading,
+    error: leavesError,
+    revalidate: revalidateLeaves,
+  } = useCachedData(
+    `attendance:my-leaves:${leavePage}:${leavePageSize}`,
+    () => attendanceApi.getMyLeaves({ page: leavePage, pageSize: leavePageSize }),
+    { staleTime: 30_000 },
+  );
+  const leavesData = leavesRes?.data;
+  // 后端接口一致返回 {list,total,page,pageSize}；旧版可能返回裸数组，兜底保留。
+  const leaves: LeaveRecord[] = Array.isArray(leavesData) ? leavesData : (leavesData?.list ?? []);
+  const leavePagination = {
+    current: leavePage,
+    pageSize: leavePageSize,
+    total: leavesData?.total ?? leaves.length,
   };
+  const leaveError =
+    leavesError ??
+    (leavesRes && leavesRes.code !== 0 ? leavesRes.message || '获取请假记录失败' : null);
 
-  useEffect(() => {
-    fetchMyProfile();
-    fetchLeaves();
-    fetchVacationTypes();
-  }, []);
+  const fetchLeaves = (page = 1, pageSize = 20) => {
+    if (page === leavePage && pageSize === leavePageSize) {
+      return revalidateLeaves();
+    }
+    setLeavePage(page);
+    setLeavePageSize(pageSize);
+    return Promise.resolve(null);
+  };
 
   const getStatusTag = (status: string) => {
     // 状态列统一用公共 StatusTag（Arco Design Pro 标准），color 为语义色
@@ -125,11 +116,11 @@ export default function VacationLeavePage() {
   };
 
   // 导出请假记录到 Excel
-  const handleExportLeave = () => {
+  const handleExportLeave = async () => {
     const statusMap: Record<string, string> = {
       pending: '待提交', approving: '审批中', approved: '已通过', rejected: '已拒绝', cancelled: '已取消',
     };
-    if (!exportToExcel(
+    if (!(await exportToExcel(
       `请假记录_${todayStr()}.xlsx`,
       '请假记录',
       [
@@ -141,7 +132,7 @@ export default function VacationLeavePage() {
         { title: '状态', value: (r: LeaveRecord) => statusMap[r.status] ?? r.status },
       ],
       leaves as LeaveRecord[],
-    )) {
+    ))) {
       Message.info('当前没有可导出的请假记录');
     }
   };
@@ -170,10 +161,10 @@ export default function VacationLeavePage() {
         Message.success('申请已提交，请等待审批');
         handleCloseLeaveModal();
         // 保留当前页，避免提交后列表跳回第 1 页
-        fetchLeaves(leavePagination.current, leavePagination.pageSize);
-        fetchVacationTypes();
+        await revalidateLeaves();
+        await revalidateBalances();
       } else {
-        Message.error(res.message || '提交失败');
+        notifyError(res, '提交失败');
       }
     } catch (e) {
       Message.error('提交失败');
@@ -188,9 +179,9 @@ export default function VacationLeavePage() {
       if (res.code === 0) {
         Message.success('已提交审批');
         // 保留当前页，避免提交后列表跳回第 1 页
-        fetchLeaves(leavePagination.current, leavePagination.pageSize);
+        await revalidateLeaves();
       } else {
-        Message.error(res.message || '提交失败');
+        notifyError(res, '提交失败');
       }
     } catch (e) {
       Message.error('提交失败');

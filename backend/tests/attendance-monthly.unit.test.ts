@@ -2,6 +2,7 @@
 // 引擎是纯函数、零框架依赖，可独立跑单测
 //
 // P0-2 变更：加班按日类型分桶（平日/休息日/法定），不再只有单一汇总；
+// ADR-0041 变更：加班小时来自已批加班申请（MonthlyOptions.overtimeHours），不再从日报分钟累加；
 // P2-9 变更：出勤天数只统计真正出勤的日子（请假/周末/法定不计），餐补以此为准；
 //            并额外汇总「无薪假」分钟数（全勤奖只被无薪假取消）。
 import { describe, it, expect } from '@jest/globals';
@@ -13,9 +14,6 @@ describe('S08 · 考勤月报聚合引擎（纯函数）', () => {
     status: 'normal',
     lateMinutes: 0,
     earlyMinutes: 0,
-    overtimeWeekdayMinutes: 0,
-    overtimeWeekendMinutes: 0,
-    overtimeHolidayMinutes: 0,
     leaveMinutes: 0,
     unpaidLeaveMinutes: 0,
     ...overrides,
@@ -80,12 +78,14 @@ describe('S08 · 考勤月报聚合引擎（纯函数）', () => {
     expect(r.workDays).toBe(2);
   });
 
-  it('加班按日类型分别汇总（平日 60 + 休息日 90 = 2.5 小时）', () => {
+  it('加班按日类型分别汇总（已批申请：平日 1h + 休息日 1.5h = 2.5 小时）', () => {
     const dailies = [
-      baseDaily({ workDate: '2026-08-01', overtimeWeekdayMinutes: 60 }),
-      baseDaily({ workDate: '2026-08-02', status: 'weekend', overtimeWeekendMinutes: 90 }),
+      baseDaily({ workDate: '2026-08-01' }),
+      baseDaily({ workDate: '2026-08-02', status: 'weekend' }),
     ];
-    const r = buildMonthly(dailies);
+    const r = buildMonthly(dailies, {
+      overtimeHours: { weekday: 1, weekend: 1.5, holiday: 0 },
+    });
     expect(r.overtimeHours).toBe(2.5);
     expect(r.overtimeWeekdayHours).toBe(1);
     expect(r.overtimeWeekendHours).toBe(1.5);
@@ -94,15 +94,28 @@ describe('S08 · 考勤月报聚合引擎（纯函数）', () => {
 
   it('法定节假日加班单独成桶（3 倍基础）', () => {
     const dailies = [
-      baseDaily({ workDate: '2026-10-01', status: 'holiday', overtimeHolidayMinutes: 480 }),
-      baseDaily({ workDate: '2026-10-02', status: 'weekend', overtimeWeekendMinutes: 120 }),
-      baseDaily({ workDate: '2026-10-05', overtimeWeekdayMinutes: 60 }),
+      baseDaily({ workDate: '2026-10-01', status: 'holiday' }),
+      baseDaily({ workDate: '2026-10-02', status: 'weekend' }),
+      baseDaily({ workDate: '2026-10-05' }),
     ];
-    const r = buildMonthly(dailies);
+    const r = buildMonthly(dailies, {
+      overtimeHours: { weekday: 1, weekend: 2, holiday: 8 },
+    });
     expect(r.overtimeHolidayHours).toBe(8);
     expect(r.overtimeWeekendHours).toBe(2);
     expect(r.overtimeWeekdayHours).toBe(1);
     expect(r.overtimeHours).toBe(11);
+  });
+
+  it('日报不再参与加班汇总：未传加班申请小时时即便周末/节假日有日报，加班也为 0', () => {
+    const dailies = [
+      baseDaily({ workDate: '2026-10-01', status: 'holiday' }),
+      baseDaily({ workDate: '2026-10-02', status: 'weekend' }),
+    ];
+    const r = buildMonthly(dailies);
+    expect(r.overtimeHours).toBe(0);
+    expect(r.overtimeHolidayHours).toBe(0);
+    expect(r.overtimeWeekendHours).toBe(0);
   });
 
   it('请假合计240分钟 → leaveMinutes=240', () => {

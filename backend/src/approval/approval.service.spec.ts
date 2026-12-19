@@ -921,3 +921,68 @@ describe('ApprovalService · 撤回/审批并发竞态（状态 CAS）', () => {
     expect(notification.removeByRelated).not.toHaveBeenCalled();
   });
 });
+describe('ApprovalService - 事务性发件箱（Outbox）', () => {
+  it('撤回事件与状态流转同事务写入发件箱，提交后经发件箱派发', async () => {
+    const instance = {
+      id: 1,
+      workflowId: 10,
+      workflowCode: 'leave',
+      status: 'pending',
+      applicantId: 5,
+      applicantName: '张三',
+      currentNodeKey: 'n1',
+      currentNodeName: '主管审批',
+    };
+    const tx = {
+      approvalInstance: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ ...instance, status: 'cancelled' }),
+      },
+      eventOutbox: { create: jest.fn().mockResolvedValue({ id: 88 }) },
+    };
+    const prisma: any = {
+      approvalInstance: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce(instance)
+          .mockResolvedValueOnce({ ...instance, status: 'cancelled' }),
+        updateMany: jest.fn(),
+      },
+      approvalRecord: { findMany: jest.fn().mockResolvedValue([]) },
+      approvalWorkflow: { findUnique: jest.fn().mockResolvedValue({ module: 'leave' }) },
+      notification: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      $transaction: jest.fn(async (fn: any) => fn(tx)),
+    };
+    const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
+    const outbox = {
+      enqueue: jest.fn(async (t: any, eventName: string, payload: any) => {
+        const row = await t.eventOutbox.create({ data: { eventName, payload } });
+        return row.id;
+      }),
+      dispatchById: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new ApprovalService(
+      prisma,
+      { removeByRelated: jest.fn() } as any,
+      emitter as any,
+      { isEnabled: false } as any,
+      undefined,
+      undefined,
+      outbox as any,
+    );
+
+    await service.withdraw({ instanceId: 1, userId: 5, reason: '不需要了' });
+
+    // 发件箱写入与状态更新在同一事务内
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.approvalInstance.updateMany).toHaveBeenCalled();
+    expect(outbox.enqueue).toHaveBeenCalledWith(
+      tx,
+      'approval.withdrawn',
+      expect.objectContaining({ instanceId: 1, workflowCode: 'leave', module: 'leave' }),
+    );
+    expect(outbox.dispatchById).toHaveBeenCalledWith(88);
+    // 走发件箱后不再直接 emit（避免重复投递）
+    expect(emitter.emit).not.toHaveBeenCalled();
+  });
+});

@@ -25,6 +25,8 @@ jest.mock('ioredis', () => {
       del: jest.fn(),
       incr: jest.fn(),
       expire: jest.fn(),
+      eval: jest.fn(),
+      mget: jest.fn(),
       ping: jest.fn(),
       quit: jest.fn(),
     };
@@ -103,5 +105,49 @@ describe('RedisService（故障降级）', () => {
     expect(mockInstances).toHaveLength(0);
     expect(service.isEnabled).toBe(false);
     expect(service.isAvailable()).toBe(false);
+  });
+
+  it('getdel 走 client.eval（KEY 统一加前缀），不用 call 裸调 EVAL', async () => {
+    const service = new RedisService();
+    mockInstances[0].handlers.ready.forEach((cb: () => void) => cb());
+    mockInstances[0].eval.mockResolvedValue('1');
+
+    await expect(service.getdel('auth:refresh:abc')).resolves.toBe('1');
+    expect(mockInstances[0].eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('GET'"),
+      1,
+      'auth:refresh:abc',
+    );
+    // call 不走 keyPrefix，不能再用它执行 Lua
+    expect(mockInstances[0].call).toBeUndefined();
+  });
+
+  it('incrWithTtl 用单个 Lua 脚本原子完成自增与首次过期', async () => {
+    const service = new RedisService();
+    mockInstances[0].handlers.ready.forEach((cb: () => void) => cb());
+    mockInstances[0].eval.mockResolvedValue(1);
+
+    await expect(service.incrWithTtl('login:fail:user:admin', 900)).resolves.toBe(1);
+    const [script, numkeys, key, ttl] = mockInstances[0].eval.mock.calls[0];
+    expect(script).toContain("redis.call('INCR'");
+    expect(script).toContain("redis.call('EXPIRE'");
+    expect(numkeys).toBe(1);
+    expect(key).toBe('login:fail:user:admin');
+    expect(ttl).toBe('900');
+    // 不再分两步调用 incr / expire
+    expect(mockInstances[0].incr).not.toHaveBeenCalled();
+    expect(mockInstances[0].expire).not.toHaveBeenCalled();
+  });
+
+  it('mget 一次取回多个 key；失败或未就绪时返回等长 null 数组', async () => {
+    const service = new RedisService();
+    mockInstances[0].handlers.ready.forEach((cb: () => void) => cb());
+    mockInstances[0].mget.mockResolvedValue(['1', null]);
+
+    await expect(service.mget(['auth:blacklist:j1', 'user:session:1'])).resolves.toEqual(['1', null]);
+    expect(mockInstances[0].mget).toHaveBeenCalledWith('auth:blacklist:j1', 'user:session:1');
+
+    mockInstances[0].mget.mockRejectedValue(new Error('Command timed out'));
+    await expect(service.mget(['a', 'b'])).resolves.toEqual([null, null]);
   });
 });

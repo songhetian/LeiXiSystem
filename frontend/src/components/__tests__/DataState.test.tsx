@@ -17,7 +17,7 @@ describe('DataState', () => {
 
     it('骨架屏加载态同样向读屏播报（role=status），且不泄露子内容', () => {
       render(
-        <DataState loading skeleton>
+        <DataState loading loadingVariant="skeleton">
           <div>内容</div>
         </DataState>,
       );

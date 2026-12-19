@@ -101,7 +101,7 @@ export default function ApproverManagementPage() {
           setModalVisible(false);
           await revalidateGroups();
         } else {
-          Message.error(res.message || '更新失败');
+          notifyError(res, '更新失败');
         }
       } else {
         const res = await approvalApi.createGroup({
@@ -114,7 +114,7 @@ export default function ApproverManagementPage() {
           setModalVisible(false);
           await revalidateGroups();
         } else {
-          Message.error(res.message || '创建失败');
+          notifyError(res, '创建失败');
         }
       }
     } catch (e) {
@@ -131,7 +131,7 @@ export default function ApproverManagementPage() {
         Message.success('删除成功');
         await revalidateGroups();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       notifyError(e, '删除失败');

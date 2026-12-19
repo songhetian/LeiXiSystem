@@ -33,10 +33,20 @@ export default function ApprovalApprovedPage() {
   const cacheKey = `approval:approved:${pagination.current}:${pagination.pageSize}:${actionFilter ?? ''}`;
   const { data: res, loading, error, revalidate } = useCachedData<{
     code: number;
+    message?: string;
     data?: { list: ApprovedItem[]; page: number; pageSize: number; total: number };
   }>(
     cacheKey,
-    () => approvalApi.listMyApproved({ page: pagination.current, pageSize: pagination.pageSize, status: actionFilter }),
+    async () => {
+      const envelope = await approvalApi.listMyApproved({
+        page: pagination.current,
+        pageSize: pagination.pageSize,
+        status: actionFilter,
+      });
+      // 业务码非 0 视为失败，避免被渲染成「暂无已办」
+      if (envelope.code !== 0) throw new Error(envelope.message || '已办列表读取失败');
+      return envelope;
+    },
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];

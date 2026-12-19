@@ -66,6 +66,10 @@ export interface DailyRecord {
   earlyMinutes?: number;
   absentMinutes?: number;
   overtimeMinutes?: number;
+  /** 外出时长（分钟）：围栏外打卡且有已通过的外出审批时计入 */
+  outingMinutes?: number;
+  /** 出差时长（分钟）：围栏外打卡且有已通过的出差审批时计入 */
+  tripMinutes?: number;
   leaveDays?: string | number;
   unpaidLeaveDays?: string | number;
   status: string;
@@ -157,6 +161,10 @@ export interface MonthlyRecord {
   lateToAbsentDays?: number;
   /** 当月累计工作时长（分钟） */
   workMinutes?: number;
+  /** 外出时长（小时）：汇总自日报 outingMinutes */
+  outingHours?: number;
+  /** 出差时长（小时）：汇总自日报 tripMinutes */
+  tripHours?: number;
   /** 严重迟到 / 旷工迟到：是 lateCount 的子集，不叠加计数 */
   seriousLateCount?: number;
   seriousLateMinutes?: number;
@@ -226,13 +234,125 @@ export interface DailyGridResult {
   data?: { month: string; dates: string[]; rows: DailyGridRow[] };
 }
 
-/** 调休余额（纯推导：已批转调休加班 − 已批调休请假） */
+/** 调休分来源余额（ADR-0044） */
+export interface CompTimeSourceBalance {
+  source: string;
+  accruedDays: number;
+  usedDays: number;
+  balanceDays: number;
+}
+
+/** 调休余额（总额 + 分来源明细，ADR-0044） */
 export interface CompTimeBalance {
   accruedHours: number;
   usedHours: number;
   balanceHours: number;
+  bySource?: CompTimeSourceBalance[];
   overtimeRecords: { date: string; hours: number }[];
   leaveRecords: { date: string; typeName: string; hours: number }[];
+}
+
+/** 加班补偿覆盖规则（ADR-0044）：部门/员工，字段为空表示跟随上级 */
+export interface OvertimeRuleRow {
+  id: number;
+  scope: 'department' | 'employee';
+  targetId: number;
+  targetName: string;
+  parentId?: number | null;
+  departmentId?: number | null;
+  compensationMode: 'keep' | 'auto_comp_time' | 'auto_overtime_pay' | null;
+  overtimeRate: number | null;
+  weekdayRate: number | null;
+  weekendRate: number | null;
+  holidayRate: number | null;
+  remark?: string | null;
+  updatedBy?: number | null;
+  updatedAt?: string;
+}
+
+export interface OvertimeRulesResult {
+  global: {
+    overtimeRate: number | null;
+    overtimeWeekdayRate: number | null;
+    overtimeWeekendRate: number | null;
+    overtimeHolidayRate: number | null;
+    overtimeCompensationMode: string | null;
+    overtimeKeepExpireAction: string | null;
+    resignPendingAction: string | null;
+    compTimeCashoutRate: number | null;
+    compTimeCashableSources: string | null;
+  };
+  departments: OvertimeRuleRow[];
+  employees: OvertimeRuleRow[];
+  options?: {
+    departments: { id: number; name: string; parentId?: number | null }[];
+    employees: { id: number; name: string; employeeNo: string; departmentId: number }[];
+    employeeTotal?: number;
+  };
+}
+
+/** 员工覆盖目标搜索分页结果 */
+export interface OvertimeRuleEmployeeOptionsResult {
+  list: { id: number; name: string; employeeNo: string; departmentId: number }[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** 休假额度变动流水（含调休来源分账明细） */
+export interface BalanceChangeRow {
+  id: number;
+  employeeId: number;
+  changeType: string;
+  amount: string | number;
+  balanceBefore: string | number;
+  balanceAfter: string | number;
+  reason?: string | null;
+  source?: string | null;
+  sourceBreakdown?: Record<string, number> | null;
+  referenceType?: string | null;
+  referenceId?: number | null;
+  createdAt?: string;
+  balance?: { vacationType?: { id: number; code: string; name: string } | null } | null;
+}
+
+export interface OvertimeRuleUpsertDto {
+  compensationMode?: 'keep' | 'auto_comp_time' | 'auto_overtime_pay' | null;
+  overtimeRate?: number | null;
+  weekdayRate?: number | null;
+  weekendRate?: number | null;
+  holidayRate?: number | null;
+  remark?: string | null;
+}
+
+/** 离职结算单（ADR-0044） */
+export interface ResignSettlementDetailSource {
+  source: string;
+  accruedDays: number;
+  usedDays: number;
+  balanceDays: number;
+  cashable: boolean;
+  cashoutDays: number;
+  cashoutAmount: number;
+  clearedDays: number;
+}
+
+export interface ResignSettlement {
+  id: number;
+  employeeId: number;
+  resignDate: string;
+  settledAt: string;
+  overtimePayHours: number | string;
+  cashoutDays: number | string;
+  cashoutAmount: number | string;
+  clearedDays: number | string;
+  detail?: {
+    pendingAction?: string;
+    cashoutRate?: number;
+    cashableSources?: string[];
+    sources?: ResignSettlementDetailSource[];
+  } | null;
+  settledBy?: number | null;
 }
 
 /** 考勤组（钉钉式「一组共享默认班次的人」） */
@@ -594,6 +714,9 @@ export interface LeaveListResult {
 
 // ========== 加班记录 ==========
 
+/** 加班补偿方式：转调休 / 转加班费 / pending 保留待选（ADR-0042/0043） */
+export type OvertimeCompensation = 'comp_time' | 'overtime_pay' | 'pending';
+
 export interface OvertimeRecord {
   id: number;
   employeeId: number;
@@ -601,6 +724,7 @@ export interface OvertimeRecord {
   startTime: string;
   endTime: string;
   hours: number;
+  compensation?: OvertimeCompensation;
   reason?: string;
   status: 'pending' | 'approving' | 'approved' | 'rejected' | 'cancelled';
   employee?: {
@@ -616,6 +740,7 @@ export interface OvertimeCreateDto {
   startTime: string;
   endTime: string;
   hours: number;
+  compensation?: OvertimeCompensation;
   reason?: string;
 }
 
@@ -724,6 +849,128 @@ export interface MakeupListResult {
   };
 }
 
+// ========== 外勤申请（外出/出差） ==========
+
+/** 外勤类型：outing 外出 / trip 出差 */
+export type FieldWorkType = 'outing' | 'trip';
+
+/** 外勤申请状态：与请假/补卡审批链一致 */
+export type FieldWorkStatus = 'pending' | 'approving' | 'approved' | 'rejected' | 'cancelled';
+
+export interface FieldWorkRecord {
+  id: number;
+  employeeId: number;
+  employeeName: string;
+  employeeNo: string;
+  departmentName: string;
+  type: FieldWorkType;
+  typeLabel: string;
+  startTime: string;
+  endTime: string;
+  days: number;
+  reason: string;
+  status: FieldWorkStatus;
+  statusLabel: string;
+  approvalInstanceId?: number | null;
+  approvedAt?: string | null;
+  createdAt: string;
+}
+
+export interface FieldWorkListParams {
+  page?: number;
+  pageSize?: number;
+  type?: FieldWorkType | string;
+  status?: FieldWorkStatus | string;
+  startDate?: string;
+  endDate?: string;
+  employeeId?: number;
+}
+
+export interface FieldWorkListResult {
+  code: number;
+  message?: string;
+  data?: {
+    list: FieldWorkRecord[];
+    total: number;
+    page: number;
+    pageSize: number;
+  };
+}
+
+export interface FieldWorkCreateDto {
+  type: FieldWorkType;
+  /** 开始时间，含时分：YYYY-MM-DD HH:mm */
+  startTime: string;
+  /** 结束时间，含时分：YYYY-MM-DD HH:mm */
+  endTime: string;
+  reason: string;
+}
+
+export interface FieldWorkResult {
+  code: number;
+  message?: string;
+  data?: FieldWorkRecord;
+}
+
+// ========== 管理员改卡与修改记录 ==========
+
+/** 改卡后的打卡结果：正常 / 外出 / 出差 */
+export type PunchModifyResult = 'normal' | 'outing' | 'trip';
+
+export interface AdminModifyPunchDto {
+  employeeId: number;
+  /** 工作日 YYYY-MM-DD */
+  workDate: string;
+  punchType: 'in' | 'out';
+  /** 新打卡时间 HH:mm */
+  newTime: string;
+  result: PunchModifyResult;
+  reason: string;
+  note?: string;
+}
+
+export interface PunchModificationRecord {
+  id?: number;
+  employeeId?: number;
+  employeeName: string;
+  employeeNo: string;
+  workDate: string;
+  punchType: 'in' | 'out' | string;
+  newPunchTime: string;
+  result: PunchModifyResult | string;
+  reason: string;
+  note?: string | null;
+  operatorName: string;
+  createdAt: string;
+}
+
+export interface PunchModificationListParams {
+  employeeId?: number;
+  startDate?: string;
+  endDate?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface PunchModificationListResult {
+  code: number;
+  message?: string;
+  data?: {
+    list: PunchModificationRecord[];
+    total: number;
+    page: number;
+    pageSize: number;
+  };
+}
+
+// ========== 公司考勤报表导出 ==========
+
+export interface CompanyReportExportParams {
+  startDate: string;
+  endDate: string;
+  departmentId?: number;
+}
+
 // ========== 打卡 ==========
 
 /**
@@ -800,8 +1047,27 @@ export interface AttendanceSettings {
   lateThreshold: number;
   earlyThreshold: number;
   earlyClockInMinutes: number;
+  seriousLateMinutes: number;
+  absentLateMinutes: number;
+  lateToAbsentCount: number;
   makeupDaysLimit: number;
   makeupMonthlyLimit: number;
+  /** 统一加班费倍率（ADR-0044）：默认 1.5，1 = 正常工资，0 = 不计加班费 */
+  overtimeRate: number;
+  /** 日类型可选覆盖（ADR-0043 → ADR-0044）：为空（null）跟随统一倍率 */
+  overtimeWeekdayRate: number | null;
+  overtimeWeekendRate: number | null;
+  overtimeHolidayRate: number | null;
+  /** 加班补偿默认策略：keep 保留待选 / auto_comp_time 自动转调休 / auto_overtime_pay 自动转加班费 */
+  overtimeCompensationMode: string;
+  /** 保留待选超期（月报生成时）自动处理：comp_time / overtime_pay */
+  overtimeKeepExpireAction: string;
+  /** 离职时保留待选加班默认处理（ADR-0044）：overtime_pay 默认 / comp_time */
+  resignPendingAction: string;
+  /** 调休离职折现系数（ADR-0044）：默认 1.0 */
+  compTimeCashoutRate: number;
+  /** 离职可折现调休来源（逗号分隔，默认 overtime） */
+  compTimeCashableSources: string;
 }
 
 // ========== 定位异常审核（ADR-0027 批次四） ==========
@@ -860,8 +1126,19 @@ export const attendanceApi = {
   recalcDaily(params: RecalcParams): Promise<RecalcResult> {
     return request.post('/attendance/daily/recalc', params);
   },
-  // 打卡导入（模拟打卡/设备数据导入，CSV 表头：工号,打卡时间,设备号）
-  importPunchLogs(csv: string): Promise<{ code: number; message?: string; data?: { count?: number } }> {
+  // 打卡导入（打卡机未安装时的过渡方案 / 模拟打卡）：CSV 表头：工号,打卡时间,设备号
+  // 后端导入成功后会自动重算涉及日期范围的日报（recalculated 标记是否成功）
+  importPunchLogs(csv: string): Promise<{
+    code: number;
+    message?: string;
+    data?: {
+      count?: number;
+      skipped?: number;
+      startDate?: string;
+      endDate?: string;
+      recalculated?: boolean;
+    };
+  }> {
     return request.post('/attendance/punch/import', { csv });
   },
   // 月报
@@ -897,7 +1174,7 @@ export const attendanceApi = {
     return request.get('/attendance/monthly/daily-grid', { params });
   },
   /** 调休余额（纯推导，不建余额表） */
-  getCompTimeBalance(employeeId: number): Promise<{ code: number; data?: CompTimeBalance }> {
+  getCompTimeBalance(employeeId: number): Promise<{ code: number; message?: string; data?: CompTimeBalance }> {
     return request.get('/attendance/monthly/comp-time-balance', { params: { employeeId } });
   },
   // 考勤组
@@ -1005,6 +1282,69 @@ export const attendanceApi = {
   updateSettings(data: Partial<AttendanceSettings>): Promise<{ code: number; message?: string; data?: AttendanceSettings }> {
     return request.put('/attendance/settings', data);
   },
+  // 加班补偿规则（ADR-0044）：全局 + 部门/员工覆盖
+  getOvertimeRules(params?: { keyword?: string }): Promise<{ code: number; message?: string; data?: OvertimeRulesResult }> {
+    return request.get('/attendance/overtime-rules', { params });
+  },
+  getOvertimeRuleEmployeeOptions(
+    params: { keyword?: string; page?: number; pageSize?: number } = {},
+  ): Promise<{ code: number; message?: string; data?: OvertimeRuleEmployeeOptionsResult }> {
+    return request.get('/attendance/overtime-rules/employee-options', { params });
+  },
+  updateOvertimeRulesGlobal(
+    data: Partial<Pick<AttendanceSettings,
+      | 'overtimeRate'
+      | 'overtimeWeekdayRate'
+      | 'overtimeWeekendRate'
+      | 'overtimeHolidayRate'
+      | 'overtimeCompensationMode'
+      | 'overtimeKeepExpireAction'
+      | 'resignPendingAction'
+      | 'compTimeCashoutRate'
+      | 'compTimeCashableSources'
+    >>,
+  ): Promise<{ code: number; message?: string; data?: AttendanceSettings }> {
+    return request.put('/attendance/overtime-rules/global', data);
+  },
+  upsertDepartmentOvertimeRule(
+    id: number,
+    data: OvertimeRuleUpsertDto,
+  ): Promise<{ code: number; message?: string; data?: OvertimeRuleRow }> {
+    return request.put(`/attendance/overtime-rules/department/${id}`, data);
+  },
+  upsertEmployeeOvertimeRule(
+    id: number,
+    data: OvertimeRuleUpsertDto,
+  ): Promise<{ code: number; message?: string; data?: OvertimeRuleRow }> {
+    return request.put(`/attendance/overtime-rules/employee/${id}`, data);
+  },
+  deleteOvertimeRule(
+    scope: 'department' | 'employee',
+    targetId: number,
+  ): Promise<{ code: number; message?: string; data?: { deleted: number } }> {
+    return request.delete(`/attendance/overtime-rules/${scope}/${targetId}`);
+  },
+  // 调休手工发放/调整（ADR-0044）
+  grantCompTime(data: {
+    employeeId: number;
+    days: number;
+    source: 'manual' | 'conversion' | 'reward' | 'other';
+    reason: string;
+    effectiveDate?: string;
+  }): Promise<{ code: number; message?: string; data?: unknown }> {
+    return request.post('/attendance/comp-time/grant', data);
+  },
+  // 离职结算（ADR-0044）
+  getResignSettlement(employeeId: number): Promise<{
+    code: number;
+    message?: string;
+    data?: { employee: any; settlement: ResignSettlement | null };
+  }> {
+    return request.get(`/employees/${employeeId}/resign-settlement`);
+  },
+  settleResignation(employeeId: number): Promise<{ code: number; message?: string; data?: ResignSettlement }> {
+    return request.post(`/employees/${employeeId}/resign-settlement`);
+  },
   // 打卡设备
   getPunchDeviceList(): Promise<PunchDeviceListResult> {
     return request.get('/attendance/punch/devices');
@@ -1027,6 +1367,17 @@ export const attendanceApi = {
   },
   getMyBalances(params?: { year?: number; month?: number }): Promise<{ code: number; message?: string; data?: VacationBalance[] }> {
     return request.get('/vacation/balances/mine', { params });
+  },
+  /** 休假额度变动流水（可按员工筛选，用于调休台账展示） */
+  getBalanceChanges(params: {
+    employeeId?: number;
+    vacationTypeId?: number;
+    year?: number;
+    changeType?: string;
+    page?: number;
+    pageSize?: number;
+  } = {}): Promise<{ code: number; message?: string; data?: { list: BalanceChangeRow[]; total: number; page: number; pageSize: number } }> {
+    return request.get('/vacation/balance-changes', { params });
   },
   // 假期类型设置
   getVacationTypes(): Promise<{ code: number; message?: string; data?: VacationType[] }> {
@@ -1067,6 +1418,12 @@ export const attendanceApi = {
   submitOvertime(id: number): Promise<{ code: number; message?: string }> {
     return request.post(`/overtime-records/${id}/submit`);
   },
+  chooseOvertimeCompensation(
+    id: number,
+    compensation: 'comp_time' | 'overtime_pay',
+  ): Promise<{ code: number; message?: string; data?: { compensation: string } }> {
+    return request.post(`/overtime-records/${id}/compensation`, { compensation });
+  },
   // 考勤统计（月假，员工×月份）
   getAttendanceStatistics(params: AttendanceStatParams = {}): Promise<AttendanceStatResult> {
     return request.get('/vacation/statistics', { params });
@@ -1103,6 +1460,30 @@ export const attendanceApi = {
   },
   submitMakeup(id: number): Promise<{ code: number; message?: string; data?: PunchMakeupRecord }> {
     return request.post(`/attendance/punch/makeup/${id}/submit`);
+  },
+  // 外勤申请（外出/出差）
+  listFieldWorks(params: FieldWorkListParams = {}): Promise<FieldWorkListResult> {
+    return request.get('/attendance/field-work', { params });
+  },
+  createFieldWork(data: FieldWorkCreateDto): Promise<FieldWorkResult> {
+    return request.post('/attendance/field-work', data);
+  },
+  submitFieldWork(id: number): Promise<FieldWorkResult> {
+    return request.post(`/attendance/field-work/${id}/submit`);
+  },
+  cancelFieldWork(id: number): Promise<FieldWorkResult> {
+    return request.post(`/attendance/field-work/${id}/cancel`);
+  },
+  // 管理员改卡与修改记录
+  adminModifyPunch(data: AdminModifyPunchDto): Promise<{ code: number; message?: string; data?: unknown }> {
+    return request.post('/attendance/punch/admin-modify', data);
+  },
+  listPunchModifications(params: PunchModificationListParams = {}): Promise<PunchModificationListResult> {
+    return request.get('/attendance/punch/modifications', { params });
+  },
+  // 公司考勤报表（xlsx 二进制）：保持与普通请求相同的 Cookie / CSRF 鉴权头
+  exportCompanyReport(params: CompanyReportExportParams): Promise<Blob> {
+    return request.get('/attendance/report/company-export', { params, responseType: 'blob' });
   },
 };
 

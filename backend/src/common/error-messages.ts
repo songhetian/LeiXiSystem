@@ -2,7 +2,9 @@
 // 与 common/error-codes.ts 的码一一对应；过滤器统一从这里取 message，禁止在各处硬编码
 import { ERROR_CODES, ErrorCode } from './error-codes';
 
-export const ERROR_MESSAGES: Record<ErrorCode, string> = {
+// 少数需要按场景给出不同提示的业务码（如外勤打卡「待生效 / 需审批」）故意不登记中央文案，
+// 过滤器会回退使用抛出异常时携带的 message。
+export const ERROR_MESSAGES: Partial<Record<ErrorCode, string>> = {
   // 员工域 1001~1099
   [ERROR_CODES.EMPLOYEE_NO_EXISTS]: '工号已存在',
   [ERROR_CODES.EMPLOYEE_NOT_FOUND]: '员工不存在',

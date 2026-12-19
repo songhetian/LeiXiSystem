@@ -18,6 +18,12 @@ jest.mock('@/services/payroll', () => ({
 
 jest.mock('@/lib/excel', () => ({ exportToExcel: jest.fn() }));
 
+// 权限在组件内通过 usePermission 判断；测试按用例控制 can('payroll:manage') 结果
+const mockCan = jest.fn((code?: string) => code === 'payroll:manage');
+jest.mock('@/hooks/use-permission', () => ({
+  usePermission: () => ({ can: (code?: string) => mockCan(code) }),
+}));
+
 // Arco Modal/Message 精简为可测试容器
 jest.mock('@arco-design/web-react', () => {
   const React = require('react');
@@ -130,6 +136,9 @@ const mockDetails = {
 
 describe('RunDetailsModal', () => {
   beforeEach(() => {
+    mockCan.mockImplementation((code?: string) => code === 'payroll:manage');
+  });
+  beforeEach(() => {
     jest.clearAllMocks();
     clearDataCache();
     (payrollApi.getPayrollRunDetails as jest.Mock).mockResolvedValue({
@@ -148,7 +157,7 @@ describe('RunDetailsModal', () => {
   });
 
   it('打开时拉取批次明细并展示员工信息与合计', async () => {
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
     await waitFor(() => {
       expect(payrollApi.getPayrollRunDetails).toHaveBeenCalledWith(1);
     });
@@ -159,7 +168,7 @@ describe('RunDetailsModal', () => {
   });
 
   it('展开行展示工资构成（明细项 + 调整项）', async () => {
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
     await waitFor(() => {
       expect(payrollApi.getPayrollRunDetails).toHaveBeenCalledWith(1);
     });
@@ -181,7 +190,7 @@ describe('RunDetailsModal', () => {
   it('导出批次明细：按「员工 × 工资项」摊平，文件名带批次月份', async () => {
     const user = userEvent.setup();
     (exportToExcel as jest.Mock).mockReturnValue(true);
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByText('导出明细')).toBeInTheDocument();
@@ -198,7 +207,7 @@ describe('RunDetailsModal', () => {
   it('draft 批次可添加调整并调用 adjustPayrollRun 后刷新', async () => {
     const user = userEvent.setup();
     const onChanged = jest.fn();
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} onChanged={onChanged} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} onChanged={onChanged} />);
     await waitFor(() => {
       expect(screen.getByText('添加调整')).toBeInTheDocument();
     });
@@ -216,7 +225,7 @@ describe('RunDetailsModal', () => {
   });
 
   it('published 批次不展示添加调整按钮', async () => {
-    render(<RunDetailsModal canManage visible run={{ ...mockRun, status: 'published' }} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={{ ...mockRun, status: 'published' }} onCancel={jest.fn()} />);
     await waitFor(() => {
       expect(payrollApi.getPayrollRunDetails).toHaveBeenCalledWith(1);
     });
@@ -228,7 +237,7 @@ describe('RunDetailsModal', () => {
       code: 500,
       message: '批次明细读取失败',
     });
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('批次明细读取失败');
@@ -249,7 +258,7 @@ describe('RunDetailsModal', () => {
     (payrollApi.getPayrollRunDetails as jest.Mock).mockResolvedValue({
       code: 0, message: 'ok', data: { ...mockDetails, employees: [] },
     });
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('empty')).toHaveTextContent('该批次暂无员工明细');
@@ -261,7 +270,7 @@ describe('RunDetailsModal', () => {
       code: 500,
       message: '工资项读取失败',
     });
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
 
     await waitFor(() => expect(screen.getByText('E001 张三')).toBeInTheDocument());
     const alert = await screen.findByText(/工资项加载失败/);
@@ -274,7 +283,7 @@ describe('RunDetailsModal', () => {
     (payrollApi.getSalaryItems as jest.Mock).mockResolvedValue({
       code: 0, data: { list: [], total: 0, page: 1, pageSize: 20 },
     });
-    render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+    render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
 
     await waitFor(() => expect(screen.getByText('E001 张三')).toBeInTheDocument());
     expect(await screen.findByText(/暂无启用的工资项/)).toBeInTheDocument();
@@ -282,7 +291,7 @@ describe('RunDetailsModal', () => {
   });
 
   it('非 visible 时不渲染内容', async () => {
-    const { container } = render(<RunDetailsModal canManage visible={false} run={mockRun} onCancel={jest.fn()} />);
+    const { container } = render(<RunDetailsModal visible={false} run={mockRun} onCancel={jest.fn()} />);
     expect(container.querySelector('[data-testid="arco-modal"]')).not.toBeInTheDocument();
     // 关闭状态下两个缓存请求仍会立刻返回占位值，等其落地再结束用例
     await act(async () => {});
@@ -313,7 +322,7 @@ describe('RunDetailsModal', () => {
 
     it('未勾选或不足 3 人时禁用确认，并提示还差几人', async () => {
       const user = userEvent.setup();
-      render(<RunDetailsModal canManage visible run={mockRun} onCancel={jest.fn()} />);
+      render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
       await waitFor(() => expect(screen.getByText('E001 员工1')).toBeInTheDocument());
 
       expect(confirmButton()).toBeDisabled();
@@ -338,7 +347,7 @@ describe('RunDetailsModal', () => {
       const user = userEvent.setup();
       const onChanged = jest.fn();
       const onCancel = jest.fn();
-      render(<RunDetailsModal canManage visible run={mockRun} onCancel={onCancel} onChanged={onChanged} />);
+      render(<RunDetailsModal visible run={mockRun} onCancel={onCancel} onChanged={onChanged} />);
       await waitFor(() => expect(screen.getByText('E001 员工1')).toBeInTheDocument());
 
       await user.click(screen.getByTestId('select-1'));
@@ -373,7 +382,7 @@ describe('RunDetailsModal', () => {
       const user = userEvent.setup();
       const onChanged = jest.fn();
       const onCancel = jest.fn();
-      render(<RunDetailsModal canManage visible run={mockRun} onCancel={onCancel} onChanged={onChanged} />);
+      render(<RunDetailsModal visible run={mockRun} onCancel={onCancel} onChanged={onChanged} />);
       await waitFor(() => expect(screen.getByText('E001 员工1')).toBeInTheDocument());
 
       await user.click(screen.getByTestId('select-1'));
@@ -393,7 +402,7 @@ describe('RunDetailsModal', () => {
 
     it('非 draft 批次不展示确认入口与勾选框', async () => {
       render(
-        <RunDetailsModal canManage visible run={{ ...mockRun, status: 'confirmed' }} onCancel={jest.fn()} />,
+        <RunDetailsModal visible run={{ ...mockRun, status: 'confirmed' }} onCancel={jest.fn()} />,
       );
       await waitFor(() => expect(screen.getByText('E001 员工1')).toBeInTheDocument());
       expect(screen.queryByText('确认批次')).not.toBeInTheDocument();
@@ -401,8 +410,9 @@ describe('RunDetailsModal', () => {
     });
 
     it('只有查看权限时仍可看明细，但不展示调整与确认入口', async () => {
+      mockCan.mockReturnValue(false);
       render(
-        <RunDetailsModal canManage={false} visible run={mockRun} onCancel={jest.fn()} />,
+        <RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />,
       );
       await waitFor(() => expect(screen.getByText('E001 员工1')).toBeInTheDocument());
       // 明细与金额照常可见（payroll:view 足够）

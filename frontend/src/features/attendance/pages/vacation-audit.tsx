@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useMemo } from 'react';
 import {
   Message,
@@ -15,6 +16,7 @@ import PageContainer from '@/components/PageContainer';
 import ProTable, { ProTableColumn, ProTableToolbarAction } from '@/components/ProTable';
 import StatusTag from '@/components/StatusTag';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import {
   attendanceApi,
   AttendanceAuditParams,
@@ -25,8 +27,7 @@ import { approvalApi, ApprovalActionParams } from '@/services/approval';
 import { useDepartments } from '@/hooks/use-departments';
 import { SearchFieldConfig } from '@/components/SearchForm';
 import { usePermission } from '@/hooks/use-permission';
-import { exportToExcel } from '@/lib/excel';
-import { fetchAllPages } from '@/lib/fetch-all';
+import { exportPagedExcel } from '@/lib/fetch-all';
 import { formatDate, todayStr, formatDateTime } from '@/lib/format';
 import { getApiErrorMessage } from '@/lib/api-error';
 import { LEAVE_STATUS_MAP as statusMap } from '@/features/attendance/lib/status-maps';
@@ -39,17 +40,10 @@ const recordTypeMap: Record<string, string> = {
 };
 
 const baseSearchFields: SearchFieldConfig[] = [
-  {
-    key: 'recordType',
-    label: '申请类型',
-    type: 'select',
-    placeholder: '全部类型',
-    options: [
-      { value: 'all', label: '全部类型' },
-      { value: 'leave', label: '请假' },
-      { value: 'overtime', label: '加班' },
-    ],
-  },
+  // 首行常驻：姓名/工号 + 日期区间（部门由页面前置）；状态与申请类型折进「展开」
+  { key: 'keyword', label: '姓名/工号', type: 'input', placeholder: '输入姓名或工号' },
+  { key: 'startDate', label: '开始日期', type: 'date', placeholder: '请选择日期', span: 4 },
+  { key: 'endDate', label: '结束日期', type: 'date', placeholder: '请选择日期', span: 4 },
   {
     key: 'status',
     label: '状态',
@@ -63,16 +57,27 @@ const baseSearchFields: SearchFieldConfig[] = [
       { value: 'cancelled', label: '已取消' },
     ],
   },
-  { key: 'keyword', label: '姓名/工号', type: 'input', placeholder: '输入姓名或工号' },
-  { key: 'startDate', label: '开始日期', type: 'date', placeholder: '请选择日期', span: 4 },
-  { key: 'endDate', label: '结束日期', type: 'date', placeholder: '请选择日期', span: 4 },
+  {
+    key: 'recordType',
+    label: '申请类型',
+    type: 'select',
+    placeholder: '全部类型',
+    options: [
+      { value: 'all', label: '全部类型' },
+      { value: 'leave', label: '请假' },
+      { value: 'overtime', label: '加班' },
+    ],
+  },
 ];
 
 export default function VacationAuditPage() {
   const { can } = usePermission();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [searchParams, setSearchParams] = useState<Omit<AttendanceAuditParams, 'page' | 'pageSize'>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Omit<AttendanceAuditParams, 'page' | 'pageSize'>>(
+    {},
+    { numberKeys: ['departmentId'] },
+  );
   const { departments } = useDepartments();
 
   // 审计详情弹窗
@@ -151,10 +156,10 @@ export default function VacationAuditPage() {
         setDetailVisible(false);
         await revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
-      Message.error(getApiErrorMessage(e, '操作失败'));
+      notifyError(e, '操作失败');
     } finally {
       setProcessing(null);
     }
@@ -162,38 +167,31 @@ export default function VacationAuditPage() {
 
   // 导出 Excel（前端本地导出当前筛选全量）
   const handleExport = async () => {
-    try {
-      // 后端 pageSize 上限 100，写 10000 会被静默截断成第一页：必须翻页取全量
-      const list = await fetchAllPages<AttendanceAuditRow>(async (page, pageSize) => {
+    await exportPagedExcel<AttendanceAuditRow>({
+      fileName: `考勤审计_${todayStr()}.xlsx`,
+      sheetName: '考勤审计',
+      fetchPage: async (page, pageSize) => {
         const res = await attendanceApi.getAuditList({ page, pageSize, ...searchParams });
         return { list: (res.data?.list ?? []) as AttendanceAuditRow[], total: res.data?.total ?? 0 };
-      });
-      if (!exportToExcel(
-        `考勤审计_${todayStr()}.xlsx`,
-        '考勤审计',
-        [
-          { title: '类型', value: (r: AttendanceAuditRow) => recordTypeMap[r.recordType] ?? r.recordType },
-          { title: '工号', dataIndex: 'employeeNo' },
-          { title: '姓名', dataIndex: 'employeeName' },
-          { title: '部门', dataIndex: 'departmentName' },
-          {
-            title: '业务内容',
-            value: (r: AttendanceAuditRow) =>
-              r.recordType === 'leave'
-                ? `${r.businessTypeName} ${formatDate(r.startDate, 'YYYY-MM-DD', '')}~${formatDate(r.endDate, 'YYYY-MM-DD', '')} (${r.days}天)`
-                : `加班 ${formatDate(r.overtimeDate, 'YYYY-MM-DD', '')} (${r.hours}小时)`,
-          },
-          { title: '原因', dataIndex: 'reason' },
-          { title: '提交时间', value: (r: AttendanceAuditRow) => formatDateTime(r.createdAt) },
-          { title: '状态', value: (r: AttendanceAuditRow) => statusMap[r.status]?.label ?? r.status },
-        ],
-        list,
-      )) {
-        Message.info('当前没有可导出的审计记录');
-      }
-    } catch {
-      Message.error('导出失败');
-    }
+      },
+      emptyMessage: '当前没有可导出的审计记录',
+      columns: [
+        { title: '类型', value: (r: AttendanceAuditRow) => recordTypeMap[r.recordType] ?? r.recordType },
+        { title: '工号', dataIndex: 'employeeNo' },
+        { title: '姓名', dataIndex: 'employeeName' },
+        { title: '部门', dataIndex: 'departmentName' },
+        {
+          title: '业务内容',
+          value: (r: AttendanceAuditRow) =>
+            r.recordType === 'leave'
+              ? `${r.businessTypeName} ${formatDate(r.startDate, 'YYYY-MM-DD', '')}~${formatDate(r.endDate, 'YYYY-MM-DD', '')} (${r.days}天)`
+              : `加班 ${formatDate(r.overtimeDate, 'YYYY-MM-DD', '')} (${r.hours}小时)`,
+        },
+        { title: '原因', dataIndex: 'reason' },
+        { title: '提交时间', value: (r: AttendanceAuditRow) => formatDateTime(r.createdAt) },
+        { title: '状态', value: (r: AttendanceAuditRow) => statusMap[r.status]?.label ?? r.status },
+      ],
+    });
   };
 
   const columns: ProTableColumn[] = [
@@ -231,7 +229,7 @@ export default function VacationAuditPage() {
     },
   ];
 
-  const toolbar: ProTableToolbarAction[] = [
+  const secondaryActions: ProTableToolbarAction[] = [
     { key: 'export', label: '导出 Excel', onClick: handleExport, disabled: !can('attendance:view') },
   ];
 
@@ -247,9 +245,11 @@ export default function VacationAuditPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
+        searchColumn={4}
         onSearch={handleSearch}
         onReset={handleReset}
-        toolbar={toolbar}
+        secondaryActions={secondaryActions}
         pagination={pagination}
         onPageChange={handlePageChange}
       />

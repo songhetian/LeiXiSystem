@@ -1,49 +1,27 @@
 'use client';
 
 import { useRef, useState, useEffect } from 'react';
-import { Modal, Form, Input, InputNumber, Select, DatePicker, Message } from '@arco-design/web-react';
-import EmployeeSelect from '@/components/EmployeeSelect';
+import { Modal, Form } from '@arco-design/web-react';
+import { renderFormField } from './modal-form-fields';
+import type { FormFieldConfig } from './modal-form-types';
+
+export type { FormFieldConfig, FormFieldOption, ValidationRule } from './modal-form-types';
 
 const FormItem = Form.Item;
 
 /** 未提供 initialValues 时的稳定空值哨兵：避免默认 {} 每次渲染生成新引用导致效应反复触发 */
 const EMPTY_INITIAL: Record<string, any> = {};
 
-export interface FormFieldOption {
-  value: string | number;
-  label: string;
-}
-
-export interface ValidationRule {
-  pattern?: RegExp;
-  message: string;
-}
-
-/** 默认颜色选择预设（班次取色） */
-const DEFAULT_COLOR_PRESETS = [
-  '#3B82F6',
-  '#16A34A',
-  '#F59E0B',
-  '#EF4444',
-  '#8B5CF6',
-  '#06B6D4',
-  '#EC4899',
-  '#F97316',
-  '#10B981',
-  '#6366F1',
-];
-
-export interface FormFieldConfig {
-  key: string;
-  label: string;
-  type: 'input' | 'inputNumber' | 'select' | 'date' | 'month' | 'range' | 'textarea' | 'colorPicker' | 'tags' | 'employee' | 'monthDays';
-  placeholder?: string;
-  options?: FormFieldOption[];
-  required?: boolean;
-  disabled?: boolean;
-  rules?: ValidationRule[];
-  /** colorPicker 的预设颜色；缺省使用 DEFAULT_COLOR_PRESETS */
-  colorPresets?: string[];
+/** 比较两份表单初始值内容是否一致（忽略对象引用变化，避免父组件重渲染清空用户输入） */
+function sameValues(a: Record<string, any>, b: Record<string, any>): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(b, key) &&
+      JSON.stringify(a[key]) === JSON.stringify(b[key]),
+  );
 }
 
 export interface ModalFormProps {
@@ -84,12 +62,15 @@ export default function ModalForm({
   const initial = initialValues ?? EMPTY_INITIAL;
   const [values, setValues] = useState<Record<string, any>>(initial);
   const [internalLoading, setInternalLoading] = useState(false);
+  // 同步提交锁：state 更新在 React 批处理内是异步的，连续两次点击/回车
+  // 会在同一拍都读到 internalLoading=false 而重复提交；用 ref 做同步闸门。
+  const submittingRef = useRef(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const inputRefs = useRef<Record<string, HTMLElement | null>>({});
   // 弹窗内容层根节点：自动聚焦时用它判断「用户焦点是否已在弹窗内」
   const contentRef = useRef<HTMLDivElement | null>(null);
-  // 记录最近一次已回填的 initialValues 引用：打开弹窗、或详情异步晚到导致引用变化时重新回填；
-  // 用引用相等避免父组件无关重渲染传入同内容新对象而清空用户已输入内容。
+  // 记录最近一次已回填的 initialValues 内容：打开弹窗、或详情异步晚到导致内容变化时重新回填；
+  // 按内容比较而非引用比较，避免父组件无关重渲染传入同内容新对象时清空用户已输入内容。
   const seedRef = useRef<Record<string, any> | null>(null);
   // fields 常由调用方内联数组传入（每次渲染新引用），聚焦效应只依赖 visible 开合，
   // 用 ref 取最新 fields，避免「开着弹窗每次重渲染都被重新抢焦点」。
@@ -98,19 +79,23 @@ export default function ModalForm({
 
   useEffect(() => {
     if (!visible) {
-      // 关闭时复位，确保下次打开必定按新 initialValues 回填
+      // 关闭时复位，确保下次打开必定按新 initialValues 回填，并清掉可能残留的提交态
       seedRef.current = null;
+      setInternalLoading(false);
       return;
     }
-    if (initial !== seedRef.current) {
+    if (!seedRef.current || !sameValues(initial, seedRef.current)) {
       seedRef.current = initial;
       setValues(initial);
       setErrors({});
     }
-    setInternalLoading(false);
+  }, [visible, initial]);
 
-    // 键盘行为（Linear 式）：打开即聚焦第一个可编辑字段，直接打字、回车就能提交，
-    // 高频表单省一次「点输入框」。等 Arco 把弹窗挂进 DOM 再聚焦（80ms 余量）。
+  // 键盘行为（Linear 式）：打开即聚焦第一个可编辑字段，直接打字、回车就能提交。
+  // 仅在弹窗打开时触发一次，避免父组件重渲染时反复重置焦点定时器。
+  useEffect(() => {
+    if (!visible) return;
+    // 等 Arco 把弹窗挂进 DOM 再聚焦（80ms 余量）。
     // 用户已经把焦点放进弹窗（比如点了某个字段开始打字）就不抢——
     // 定时器在用户输入中途触发会把焦点拽回第一个字段，剩下的按键全打错地方。
     const timer = window.setTimeout(() => {
@@ -121,7 +106,7 @@ export default function ModalForm({
       if (el) el.focus();
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [visible, initial]);
+  }, [visible]);
 
   const handleChange = (key: string, value: any) => {
     const next = { ...values, [key]: value };
@@ -158,7 +143,7 @@ export default function ModalForm({
   };
 
   const handleOk = async () => {
-    if (internalLoading || confirmLoading) return;
+    if (submittingRef.current || internalLoading || confirmLoading) return;
 
     const nextErrors = validate();
     if (Object.keys(nextErrors).length > 0) {
@@ -169,13 +154,18 @@ export default function ModalForm({
       return;
     }
 
+    submittingRef.current = true;
     setInternalLoading(true);
     try {
       const result = onOk(values);
       if (result instanceof Promise) {
         await result;
       }
+    } catch {
+      // 错误提示由调用方 onOk 内部处理；这里吞掉 rejection，
+      // 避免回车触发的 void handleOk() 产生未处理 Promise 拒绝
     } finally {
+      submittingRef.current = false;
       setInternalLoading(false);
     }
   };
@@ -199,194 +189,13 @@ export default function ModalForm({
     void handleOk();
   };
 
-  const renderField = (field: FormFieldConfig) => {
-    const value = values[field.key];
-
-    switch (field.type) {
-      case 'select':
-        return (
-          <Select
-            id={field.key}
-            ref={registerRef(field.key)}
-            style={{ width: '100%' }}
-            placeholder={field.placeholder || '请选择'}
-            value={value}
-            options={field.options || []}
-            disabled={field.disabled}
-            onChange={(val) => handleChange(field.key, val)}
-          />
-        );
-      case 'tags':
-        return (
-          <Select
-            mode="multiple"
-            id={field.key}
-            ref={registerRef(field.key)}
-            style={{ width: '100%' }}
-            placeholder={field.placeholder || '请选择标签'}
-            value={value}
-            options={field.options || []}
-            allowClear
-            disabled={field.disabled}
-            onChange={(val) => handleChange(field.key, val)}
-          />
-        );
-      case 'month':
-        return (
-          <DatePicker
-            {...{ id: field.key }}
-            ref={registerRef(field.key)}
-            style={{ width: '100%' }}
-            placeholder={field.placeholder || '请选择生效月份'}
-            value={value}
-            {...{ precision: 'month', format: 'YYYY-MM' }}
-            disabled={field.disabled}
-            onChange={(dateString: string) => handleChange(field.key, dateString)}
-          />
-        );
-      case 'date':
-        return (
-          <DatePicker
-            {...{ id: field.key }}
-            ref={registerRef(field.key)}
-            style={{ width: '100%' }}
-            placeholder={field.placeholder || '请选择日期'}
-            value={value}
-            format="YYYY-MM-DD"
-            disabled={field.disabled}
-            onChange={(dateString: string) => handleChange(field.key, dateString)}
-          />
-        );
-      case 'range':
-        return (
-          <DatePicker.RangePicker
-            {...{ id: field.key }}
-            showTime
-            format="YYYY-MM-DD HH:mm"
-            style={{ width: '100%' }}
-            placeholder={field.placeholder ? field.placeholder.split(',').map((s) => s.trim()) : ['开始时间', '结束时间']}
-            value={value}
-            disabled={field.disabled}
-            onChange={(val: any) => handleChange(field.key, Array.isArray(val) ? val : undefined)}
-          />
-        );
-      case 'textarea':
-        return (
-          <Input.TextArea
-            id={field.key}
-            style={{ width: '100%' }}
-            placeholder={field.placeholder || '请输入'}
-            value={value}
-            disabled={field.disabled}
-            onChange={(val) => handleChange(field.key, val)}
-            autoSize={{ minRows: 3, maxRows: 6 }}
-          />
-        );
-      case 'colorPicker': {
-        const presets = field.colorPresets?.length
-          ? field.colorPresets
-          : DEFAULT_COLOR_PRESETS;
-        const current = (value as string) || presets[0];
-        return (
-          <div className="flex items-center gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              {presets.map((c) => {
-                const active =
-                  String(current).toLowerCase() === c.toLowerCase();
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={c}
-                    onClick={() => handleChange(field.key, c)}
-                    style={{
-                      width: 24,
-                      height: 24,
-                      borderRadius: 6,
-                      background: c,
-                      cursor: 'pointer',
-                      border: active
-                        ? '2px solid var(--lx-primary)'
-                        : '1px solid var(--lx-border-3)',
-                      outline: 'none',
-                      boxShadow: active
-                        ? '0 0 0 2px var(--lx-primary-weak)'
-                        : undefined,
-                    }}
-                  />
-                );
-              })}
-            </div>
-            <Input
-              placeholder="#3B82F6"
-              value={current}
-              maxLength={7}
-              style={{ width: 116 }}
-              disabled={field.disabled}
-              onChange={(val) => handleChange(field.key, val)}
-            />
-          </div>
-        );
-      }
-      case 'employee':
-        return (
-          <EmployeeSelect
-            value={value}
-            placeholder={field.placeholder || '请选择员工'}
-            onChange={(val) => handleChange(field.key, val)}
-          />
-        );
-      case 'monthDays': {
-        // 12 个月额度：值形如 [4,4,4,4,4,4,5,5,5,5,5,5]
-        const arr: number[] =
-          Array.isArray(value) && value.length === 12 ? [...value] : new Array(12).fill(0);
-        return (
-          <div className="grid grid-cols-6 gap-x-2 gap-y-3">
-            {arr.map((v, i) => (
-              <div key={`month-${i + 1}`} className="flex flex-col gap-1">
-                <span className="text-xs text-text-3">{i + 1} 月</span>
-                <Input
-                  id={i === 0 ? field.key : `${field.key}-${i}`}
-                  ref={i === 0 ? registerRef(field.key) : undefined}
-                  value={String(v ?? '')}
-                  disabled={field.disabled}
-                  onChange={(val) => {
-                    const num = Number(val);
-                    const next = [...arr];
-                    next[i] = Number.isFinite(num) && num >= 0 ? num : 0;
-                    handleChange(field.key, next);
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-        );
-      }
-      case 'inputNumber':
-        return (
-          <InputNumber
-            id={field.key}
-            placeholder={field.placeholder || '请输入'}
-            value={value}
-            disabled={field.disabled}
-            min={0}
-            onChange={(val) => handleChange(field.key, val ?? undefined)}
-          />
-        );
-      case 'input':
-      default:
-        return (
-          <Input
-            id={field.key}
-            ref={registerRef(field.key)}
-            placeholder={field.placeholder || '请输入'}
-            value={value}
-            disabled={field.disabled}
-            onChange={(val) => handleChange(field.key, val)}
-          />
-        );
-    }
-  };
+  const renderField = (field: FormFieldConfig) =>
+    renderFormField({
+      field,
+      value: values[field.key],
+      onChange: handleChange,
+      registerRef,
+    });
 
   return (
     <Modal

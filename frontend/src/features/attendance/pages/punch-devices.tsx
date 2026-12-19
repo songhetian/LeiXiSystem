@@ -1,5 +1,6 @@
 ﻿'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Modal, Space, Button } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -53,7 +54,7 @@ export default function PunchDevicesPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           Message.error('删除失败');
@@ -84,7 +85,7 @@ export default function PunchDevicesPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       Message.error('操作失败');

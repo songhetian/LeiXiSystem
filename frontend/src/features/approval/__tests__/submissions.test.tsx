@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import ApprovalSubmissionsPage from '@/features/approval/pages/submissions';
@@ -36,8 +36,9 @@ jest.mock('@/components/StatusTag', () => ({
 // 页面已迁公共组件 ProTable（内部依赖 SearchForm/DatePicker 等），按仓库约定直接 mock
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, pagination, onPageChange }: any) => (
-    <div data-testid="table">
+  default: ({ columns, data, rowKey, pagination, onPageChange, error, onRetry }: any) => (
+    <div data-testid="table" data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       <table>
         <thead>
           <tr>
@@ -289,6 +290,30 @@ describe('ApprovalSubmissionsPage', () => {
       await user.click(screen.getByTestId('page-next'));
       await waitFor(() => {
         expect(approvalApi.listMySubmissions).toHaveBeenLastCalledWith({ page: 2, pageSize: 20 });
+      });
+    });
+
+    it('接口 reject 时展示错误信息，点击重试可恢复', async () => {
+      (approvalApi.listMySubmissions as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+      render(<ApprovalSubmissionsPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('table')).toHaveAttribute('data-error', '网络错误');
+      });
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('table')).toHaveAttribute('data-error', '');
+      });
+    });
+
+    it('业务码非 0 时按错误态处理（不展示成「暂无申请记录」）', async () => {
+      (approvalApi.listMySubmissions as jest.Mock).mockResolvedValueOnce({
+        code: 500,
+        message: '申请列表读取失败',
+        data: null,
+      });
+      render(<ApprovalSubmissionsPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('table')).toHaveAttribute('data-error', '申请列表读取失败');
       });
     });
   });

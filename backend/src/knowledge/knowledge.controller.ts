@@ -116,7 +116,10 @@ export class KnowledgeController {
   @HttpCode(200)
   async getArticle(@Param('id', ParseIntPipe) id: number, @Req() req: RequestContext) {
     const includeUnpublished = await this.canManage(req);
-    const data = await this.knowledgeService.getArticleDetail(id, { includeUnpublished });
+    const data = await this.knowledgeService.getArticleDetail(id, {
+      includeUnpublished,
+      userId: req.user?.id,
+    });
     return { code: 0, data };
   }
 
@@ -169,8 +172,20 @@ export class KnowledgeController {
   // ===== 附件 =====
   @Get('articles/:id/attachments')
   @HttpCode(200)
-  async listAttachments(@Param('id', ParseIntPipe) id: number) {
-    const data = await this.knowledgeService.listAttachments(id);
+  async listAttachments(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    const data = await this.knowledgeService.listAttachments(
+      id,
+      page !== undefined || pageSize !== undefined
+        ? {
+            page: page !== undefined ? Number(page) : undefined,
+            pageSize: pageSize !== undefined ? Number(pageSize) : undefined,
+          }
+        : undefined,
+    );
     return { code: 0, data };
   }
 
@@ -220,12 +235,11 @@ export class KnowledgeController {
     if (!file) {
       throw new BadRequestException({ code: 4000, message: '请选择文件' });
     }
-    const buffer = await file.toBuffer();
+    // 流式落盘：大文件不再整体 toBuffer 占用内存（大小上限由 saveStream 拦截）
     const data = await this.knowledgeService.uploadAttachment({
       articleId: id,
-      buffer,
+      stream: file.file,
       fileName: file.filename || 'file',
-      fileSize: buffer.length,
       mimeType: file.mimetype,
     });
     return { code: 0, data };

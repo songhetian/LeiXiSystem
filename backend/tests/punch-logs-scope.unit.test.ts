@@ -34,7 +34,8 @@ function makeService(scope: DataScope, visibleEmployees: { id: number; employeeN
     },
   };
   const dataScope = { visibleScope: jest.fn(async () => scope) };
-  const service = new PunchLogsService(prisma as never, dataScope as never);
+  const dailyService = { recalculate: jest.fn() };
+  const service = new PunchLogsService(prisma as never, dataScope as never, dailyService as never);
   return { service, captured };
 }
 

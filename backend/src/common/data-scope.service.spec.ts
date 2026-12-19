@@ -11,6 +11,7 @@ const mockPrisma: any = {
 
 const mockRedis: any = {
   isEnabled: true,
+  isAvailable: jest.fn(() => true),
   get: jest.fn(),
   set: jest.fn(),
   del: jest.fn(),
@@ -22,6 +23,7 @@ describe('DataScopeService (缓存)', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockRedis.isEnabled = true;
+    mockRedis.isAvailable = jest.fn(() => true);
     service = new DataScopeService(mockPrisma, mockRedis);
   });
 
@@ -58,6 +60,7 @@ describe('DataScopeService (缓存)', () => {
 
   it('Redis 不可用时直接查数据库（降级）', async () => {
     mockRedis.isEnabled = false;
+    mockRedis.isAvailable.mockReturnValue(false);
     mockPrisma.user.findUnique.mockResolvedValue({
       id: 1,
       roles: [{ role: { code: 'hr' } }],
@@ -69,6 +72,24 @@ describe('DataScopeService (缓存)', () => {
 
     expect(result).toEqual({ all: true, ids: [] });
     expect(mockRedis.get).not.toHaveBeenCalled();
+    expect(mockPrisma.user.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it('Redis 已配置但连接未就绪（isAvailable=false）：不再白发 get/set，直接查库', async () => {
+    mockRedis.isEnabled = true;
+    mockRedis.isAvailable.mockReturnValue(false);
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 1,
+      roles: [{ role: { code: 'hr' } }],
+      departments: [],
+      employees: [],
+    });
+
+    const result = await service.visibleScope(1);
+
+    expect(result).toEqual({ all: true, ids: [] });
+    expect(mockRedis.get).not.toHaveBeenCalled();
+    expect(mockRedis.set).not.toHaveBeenCalled();
     expect(mockPrisma.user.findUnique).toHaveBeenCalledTimes(1);
   });
 

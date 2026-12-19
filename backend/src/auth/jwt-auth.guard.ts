@@ -48,14 +48,32 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    // RedisService.get 内部已 try/catch 降级（Redis 不可用时返回 null），不会抛出。
+    // RedisService 内部已 try/catch 降级（连接不可用时返回 null），不会抛出。
     // S23 A3 / D2：Redis 只作为首选来源，进程内镜像（AuthService 双写）在 Redis 故障时
     // 继续承担黑名单与会话校验，避免「登出后 token 仍可用到 7 天过期」。
-    const redisOn = this.redis.isEnabled;
+    // 按 isAvailable()（已配置且连接就绪）判断：连接断开时不再白发命令。
+    const redisOn = this.redis.isAvailable();
+    const wantBlacklist = !!payload.jti;
+    const wantSession = !!payload.sub;
+
+    // 黑名单与会话两个标记合并成一次 MGET：鉴权守卫在每次已登录请求上都要查，
+    // 串行两次 GET 会平白多出一倍 RTT。
+    let redisBlacklist: string | null = null;
+    let redisSession: string | null = null;
+    if (redisOn && (wantBlacklist || wantSession)) {
+      const keys: string[] = [];
+      if (wantBlacklist) keys.push(blacklistKey(payload.jti!));
+      if (wantSession) keys.push(sessionKey(payload.sub));
+      const values = await this.redis.mget(keys);
+      let idx = 0;
+      if (wantBlacklist) redisBlacklist = values[idx++] ?? null;
+      if (wantSession) redisSession = values[idx] ?? null;
+    }
+
     // 已退出登录的 token 进黑名单
-    if (payload.jti) {
-      const blacklisted = redisOn ? await this.redis.get(blacklistKey(payload.jti)) : null;
-      if (blacklisted || this.local?.get(blacklistKey(payload.jti))) {
+    if (wantBlacklist) {
+      const blacklisted = redisBlacklist ?? this.local?.get(blacklistKey(payload.jti!)) ?? null;
+      if (blacklisted) {
         throw new UnauthorizedException({
           code: ERROR_CODES.AUTH_TOKEN_INVALID,
           message: 'token 已失效，请重新登录',
@@ -65,11 +83,9 @@ export class JwtAuthGuard implements CanActivate {
     // 单设备登录（Q16）：Redis 中登记的会话 token 与请求 token 不一致，
     // 说明账号已在其他设备登录、或改密后重新登录，当前 token 立即失效。
     // 会话 key 不存在时放行（Redis 重启/清空后不误踢全部在线用户）。
-    if (payload.sub) {
+    if (wantSession) {
       const activeToken =
-        (redisOn ? await this.redis.get(sessionKey(payload.sub)) : null) ??
-        this.local?.get(sessionKey(payload.sub)) ??
-        null;
+        redisSession ?? this.local?.get(sessionKey(payload.sub)) ?? null;
       if (activeToken && activeToken !== token) {
         throw new UnauthorizedException({
           code: ERROR_CODES.AUTH_TOKEN_INVALID,

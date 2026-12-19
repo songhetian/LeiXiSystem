@@ -49,7 +49,17 @@ services:
     image: redis:7-alpine
     container_name: leixi-redis
     restart: unless-stopped
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-change-me-redis-password}"]
+    # maxmemory + noeviction：该实例混存会话/黑名单/分布式锁等不能丢的键，
+    # 不能用 allkeys-lru（会静默淘汰黑名单导致登出失效）；内存写满时宁可报错让
+    # RedisService 走降级分支，也不丢安全标记。纯缓存键建议后续拆独立 DB/实例。
+    command:
+      - redis-server
+      - --requirepass
+      - "${REDIS_PASSWORD:-change-me-redis-password}"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-change-me-redis-password}", "ping"]
       interval: 10s

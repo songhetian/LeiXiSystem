@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import PayrollRunsPage from '@/features/payroll/pages/runs';
@@ -52,8 +52,9 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, error, searchFields, toolbar, pagination, onSearch, onPageChange }: any) => (
+  default: ({ columns, data, rowKey, loading, error, onRetry, searchFields, toolbar, pagination, onSearch, onPageChange }: any) => (
     <div data-testid="pro-table" data-loading={loading} data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       {searchFields && (
         <div data-testid="search-area">
           {searchFields.map((f: any) => (
@@ -499,6 +500,18 @@ describe('PayrollRunsPage', () => {
           'data-error',
           '无权限访问该数据',
         );
+      });
+    });
+
+    it('接口 reject 展示错误信息，点击重试重新拉取成功', async () => {
+      (payrollApi.getPayrollRuns as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+      render(<PayrollRunsPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+      });
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
       });
     });
   });

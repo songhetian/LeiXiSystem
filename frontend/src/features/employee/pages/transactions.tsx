@@ -1,8 +1,9 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import { Tabs, Button, Space, Modal, Form, Input, Select, DatePicker, InputNumber, Message, Popconfirm, Upload, Grid as ArcoGrid } from '@arco-design/web-react';
+import { Button, Space, Modal, Form, Input, Select, DatePicker, InputNumber, Message, Popconfirm, Upload, Grid as ArcoGrid } from '@arco-design/web-react';
 import { employeeApi } from '@/services/employee';
+import Segmented from '@/components/Segmented';
 import StatusTag from '@/components/StatusTag';
 import PageContainer from '@/components/PageContainer';
 import ProTable, { ProTableColumn } from '@/components/ProTable';
@@ -80,17 +81,26 @@ function TxStatusTag({ type, status }: { type: string; status: string }) {
   return <StatusTag status={status} statusMap={{ [status]: { label: overridden ?? base.text, color: base.color } }} />;
 }
 
-/** 页签标题：待处理数大于 0 时显示圆形数字徽标 */
-function TabTitle({ label, count }: { label: string; count: number }) {
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <span>{label}</span>
-      {count > 0 && <span className="tx-count-badge">{count > 99 ? '99+' : count}</span>}
-    </span>
-  );
+const FormInput = Form.Item;
+
+interface EmployeeSelectFieldProps {
+  options: { value: number; label: string }[];
 }
 
-const FormInput = Form.Item;
+/** 员工选择器：替代裸员工ID输入，便于按姓名/工号检索（模块级组件，避免每次渲染重建导致重挂） */
+function EmployeeSelectField({ options }: EmployeeSelectFieldProps) {
+  return (
+    <FormInput label="员工" field="employeeId" required>
+      <Select
+        showSearch
+        allowClear
+        style={{ width: '100%' }}
+        placeholder="按姓名/工号选择员工"
+        options={options}
+      />
+    </FormInput>
+  );
+}
 
 export default function EmployeeTransactions() {
   const { can } = usePermission();
@@ -150,19 +160,6 @@ export default function EmployeeTransactions() {
   const { positions } = usePositions();
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d.name])), [departments]);
   const posMap = useMemo(() => new Map(positions.map((p) => [p.id, p.name])), [positions]);
-
-  /** 员工选择器：替代裸员工ID输入，便于按姓名/工号检索 */
-  const EmployeeSelectField = () => (
-    <FormInput label="员工" field="employeeId" required>
-      <Select
-        showSearch
-        allowClear
-        style={{ width: '100%' }}
-        placeholder="按姓名/工号选择员工"
-        options={employeeOptions}
-      />
-    </FormInput>
-  );
 
   // SWR 缓存：切换页签/翻页即重新订阅；同参数复用缓存
   const cacheKey = `employee:tx:${activeKey}:${page}:${pageSize}`;
@@ -358,7 +355,7 @@ export default function EmployeeTransactions() {
       case 'onboardings':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="姓名" field="name" rules={[{ required: true }]}>
               <Input />
             </FormInput>
@@ -376,7 +373,7 @@ export default function EmployeeTransactions() {
       case 'resignations':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="离职日期" field="resignDate" rules={[{ required: true }]}>
               <DatePicker style={{ width: '100%' }} />
             </FormInput>
@@ -391,7 +388,7 @@ export default function EmployeeTransactions() {
       case 'probations':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="转正日期" field="regularDate" rules={[{ required: true }]}>
               <DatePicker style={{ width: '100%' }} />
             </FormInput>
@@ -404,7 +401,7 @@ export default function EmployeeTransactions() {
         return (
           <ArcoGrid.Row gutter={16}>
             <ArcoGrid.Col span={12}>
-              <EmployeeSelectField />
+              <EmployeeSelectField options={employeeOptions} />
             </ArcoGrid.Col>
             <ArcoGrid.Col span={12}>
               <FormInput label="合同类型" field="type" rules={[{ required: true }]}>
@@ -480,7 +477,7 @@ export default function EmployeeTransactions() {
       case 'attendance-appeals':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="申诉日期" field="appealDate" rules={[{ required: true }]}>
               <DatePicker style={{ width: '100%' }} />
             </FormInput>
@@ -501,7 +498,7 @@ export default function EmployeeTransactions() {
       case 'certificates':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="证明类型" field="certificateType" rules={[{ required: true }]}>
               <Select style={{ width: '100%' }} options={[
                 { label: '在职证明', value: 'employment' },
@@ -519,7 +516,7 @@ export default function EmployeeTransactions() {
       case 'rewards':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="奖惩类型" field="rewardType" rules={[{ required: true }]}>
               <Select style={{ width: '100%' }} options={[
                 { label: '奖励', value: 'reward' },
@@ -537,7 +534,7 @@ export default function EmployeeTransactions() {
       case 'trainings':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="培训名称" field="trainingName" rules={[{ required: true }]}>
               <Input />
             </FormInput>
@@ -558,7 +555,7 @@ export default function EmployeeTransactions() {
       case 'transfers':
         return (
           <>
-            <EmployeeSelectField />
+            <EmployeeSelectField options={employeeOptions} />
             <FormInput label="调动类型" field="transferType" rules={[{ required: true }]}>
               <Select style={{ width: '100%' }} options={[
                 { label: '部门调动', value: 'department' },
@@ -583,18 +580,20 @@ export default function EmployeeTransactions() {
 
   return (
     <PageContainer>
-      <Tabs
-        activeTab={activeKey}
-        onChange={(k) => { if (isTxKey(k)) setActiveKey(k); }}
-        className="mb-4"
-      >
-        {TX_TYPES.map((t) => (
-          <Tabs.TabPane
-            key={t.key}
-            title={<TabTitle label={t.label} count={pendingCounts[t.key] ?? 0} />}
-          />
-        ))}
-      </Tabs>
+      {/* 事务类型是同一列表的筛选维度，用分段筛选而非第二层 Tabs：
+         本页已嵌在「人事异动」的页面级 Tab 里，再套 Tabs 会变成 Tab 套 Tab */}
+      <div className="mb-3">
+        <Segmented
+          ariaLabel="事务类型"
+          value={activeKey}
+          onChange={(k) => { if (isTxKey(k)) setActiveKey(k); }}
+          options={TX_TYPES.map((t) => ({
+            value: t.key,
+            label: t.label,
+            count: pendingCounts[t.key] ?? 0,
+          }))}
+        />
+      </div>
 
       <ProTable
         columns={columns}

@@ -50,4 +50,42 @@ describe('code-gen.util - 业务编码自动生成', () => {
       spy.mockRestore();
     }
   });
+
+  it('空前缀返回 17 位纯数字编码', () => {
+    expect(generateAutoCode('')).toMatch(/^\d{17}$/);
+  });
+
+  it('同一秒内 1000 次生成覆盖 0~999 全部分片且互不重复', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2020-01-01T00:00:00.000Z'));
+    const spy = jest.spyOn(Math, 'random').mockReturnValue(0.424);
+    try {
+      const codes = new Set<string>();
+      for (let i = 0; i < 1000; i++) codes.add(generateAutoCode('ET'));
+      expect(codes.size).toBe(1000);
+      // 第 1001 次开始回绕，允许与首次重复但不抛错
+      expect(generateAutoCode('ET')).toMatch(/^ET\d{17}$/);
+    } finally {
+      spy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('跨秒后随机分片重置，日期时间部分按北京时间跨年更新', () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-12-31T16:00:00.000Z')); // 北京 2027-01-01 00:00:00
+      const spy = jest.spyOn(Math, 'random').mockReturnValue(0.001);
+      // floor(0.001 * 1000) = 1
+      expect(generateAutoCode('ET')).toBe('ET20270101000000001');
+      // 同一秒内第二次递增到 002
+      expect(generateAutoCode('ET')).toBe('ET20270101000000002');
+      // 下一秒重新从随机值开始
+      jest.setSystemTime(new Date('2026-12-31T16:00:01.000Z'));
+      expect(generateAutoCode('ET')).toBe('ET20270101000001001');
+      spy.mockRestore();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

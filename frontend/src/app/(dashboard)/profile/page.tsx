@@ -1,17 +1,18 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { notifyError } from '@/lib/request';
+import { useCallback, useState } from 'react';
 import { Card, Tabs, Form, Input, Button, Message, Descriptions, Avatar } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import { authApi } from '@/services/auth';
 import { employeeApi, Employee } from '@/services/employee';
-import { useAuthStore } from '@/store/auth';
+import { useAuth } from '@/hooks/use-app-state';
 import { useCachedData } from '@/hooks/use-cached-data';
 
 const FormItem = Form.Item;
 
 export default function ProfilePage() {
-  const { user } = useAuthStore();
+  const { user, logout } = useAuth();
   const [pwdLoading, setPwdLoading] = useState(false);
   const [form] = Form.useForm();
 
@@ -19,33 +20,35 @@ export default function ProfilePage() {
   // 三态：loading/error 都不能当成「未设置」——否则已设过密码的用户会看到
   // 「设置二级密码」表单（没有原密码字段），提交必然 400「请输入原二级密码」，
   // 而重置入口又不渲染，用户彻底无路可走。
-  const [privacyStatus, setPrivacyStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [privacyEnabled, setPrivacyEnabled] = useState<boolean | null>(null);
   const [privacyLoading, setPrivacyLoading] = useState(false);
   // 已设置时的两种操作形态：set = 修改（需原密码），reset = 忘记原密码用登录密码重置
   const [privacyMode, setPrivacyMode] = useState<'set' | 'reset'>('set');
   const [privacyError, setPrivacyError] = useState('');
   const [privacyForm] = Form.useForm();
 
-  const loadPrivacyStatus = useCallback(async () => {
-    setPrivacyStatus('loading');
-    try {
+  // 二级密码状态走共享缓存：loading/error 均显式区分，避免把查询失败当成「未设置」
+  const {
+    data: privacyData,
+    loading: privacyStatusLoading,
+    error: privacyStatusError,
+    revalidate: revalidatePrivacyStatus,
+  } = useCachedData<{ enabled: boolean }>(
+    'auth:privacy-password-status',
+    async () => {
       const res = await authApi.getPrivacyPasswordStatus();
-      if (res.code === 0 && res.data) {
-        setPrivacyEnabled(!!res.data.enabled);
-        setPrivacyStatus('ready');
-        return;
-      }
-      setPrivacyStatus('error');
-    } catch {
-      // 查询失败必须显式暴露：静默降级成「未设置」会让表单和真实状态错位
-      setPrivacyStatus('error');
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadPrivacyStatus();
-  }, [loadPrivacyStatus]);
+      if (res.code === 0 && res.data) return { enabled: !!res.data.enabled };
+      throw new Error(res.message || '查询二级密码状态失败');
+    },
+    { staleTime: 30_000, revalidateOnFocus: false },
+  );
+  const privacyStatus: 'loading' | 'ready' | 'error' = privacyStatusLoading
+    ? 'loading'
+    : privacyStatusError
+      ? 'error'
+      : privacyData
+        ? 'ready'
+        : 'error';
+  const privacyEnabled: boolean | null = privacyData ? privacyData.enabled : null;
 
   const handlePrivacySubmit = async () => {
     // 状态未知时不能提交：会把「修改」当成「首次设置」发给后端，必然 400
@@ -75,7 +78,7 @@ export default function ProfilePage() {
       // 重置成功后必须回到「修改」形态：否则表单仍显示登录密码 + 「重置二级密码」按钮，
       // 用户会以为没成功，再点一次又走一遍重置。
       setPrivacyMode('set');
-      await loadPrivacyStatus();
+      await revalidatePrivacyStatus();
     } catch (e: any) {
       // 表单校验失败（Arco 抛字段错误对象）不提示；接口错误为 ApiError，内联展示
       if (e?.name === 'ApiError') {
@@ -107,11 +110,11 @@ export default function ProfilePage() {
         Message.success('密码修改成功，请重新登录');
         form.resetFields();
         setTimeout(() => {
-          useAuthStore.getState().logout();
+          logout();
           window.location.href = '/login';
         }, 1000);
       } else {
-        Message.error(res.message || '修改失败');
+        notifyError(res, '修改失败');
       }
     } catch (e) {
       // validation error
@@ -202,7 +205,7 @@ export default function ProfilePage() {
                 ) : privacyStatus === 'error' ? (
                   <span style={{ color: 'var(--lx-danger-text)' }}>
                     查询失败，
-                    <Button type="text" size="mini" onClick={() => void loadPrivacyStatus()}>
+                    <Button type="text" size="mini" onClick={() => void revalidatePrivacyStatus()}>
                       重试
                     </Button>
                   </span>

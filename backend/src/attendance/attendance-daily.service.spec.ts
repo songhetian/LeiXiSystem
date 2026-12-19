@@ -1,5 +1,6 @@
 import { AttendanceDailyService } from './attendance-daily.service';
 import { Prisma } from '@prisma/client';
+import { LockAcquisitionError } from '../common/distributed-lock.service';
 
 function createMockPrisma() {
   return {
@@ -17,6 +18,9 @@ function createMockPrisma() {
       findMany: jest.fn(),
     },
     punchMakeup: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    attendanceFieldWork: {
       findMany: jest.fn().mockResolvedValue([]),
     },
     overtimeRecord: {
@@ -341,4 +345,248 @@ describe('AttendanceDailyService', () => {
       expect(prisma.attendanceException.update).not.toHaveBeenCalled();
     });
   });
+
+  describe('recalculate - 外出/出差覆盖与虚拟出勤', () => {
+    let service: AttendanceDailyService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+
+    const workdaySchedule = (overrides: Record<string, any> = {}) => ({
+      id: 1,
+      employeeId: 1,
+      shiftId: 1,
+      workDate: new Date('2025-06-02'),
+      employee: { id: 1, employeeNo: 'EMP0001', departmentId: null },
+      shift: { id: 1, startTime: '09:00', endTime: '18:00', isNextDay: false, isRest: false },
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      const dataScope = createMockDataScope();
+      const monthlyService = createMockMonthlyService();
+      service = new AttendanceDailyService(prisma as any, dataScope as any, monthlyService as any, createMockSettings() as any);
+      prisma.schedule.findMany.mockResolvedValue([workdaySchedule()]);
+      prisma.employee.findMany.mockResolvedValue([
+        { id: 1, employeeNo: 'EMP0001', departmentId: null },
+      ]);
+      prisma.leaveRecord.findMany.mockResolvedValue([]);
+      prisma.punchLog.findMany.mockResolvedValue([]);
+      prisma.attendanceDaily.upsert.mockResolvedValue({ id: 1 });
+    });
+
+    it('排班工作日被已通过出差覆盖且无打卡：标准工时=班次跨度 540 分钟，虚拟出勤 normal', async () => {
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          type: 'trip',
+          status: 'approved',
+          startTime: new Date('2025-06-02T00:00:00.000Z'),
+          endTime: new Date('2025-06-02T16:00:00.000Z'),
+          createdAt: new Date(),
+        },
+      ]);
+
+      await service.recalculate({ startDate: '2025-06-02', endDate: '2025-06-02', userId: 1 });
+
+      const upsert = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(upsert.create.tripMinutes).toBe(540);
+      expect(upsert.create.outingMinutes).toBe(0);
+      expect(upsert.create.workMinutes).toBe(540);
+      expect(upsert.create.status).toBe('normal');
+      expect(upsert.update.tripMinutes).toBe(540);
+      expect(upsert.update.status).toBe('normal');
+    });
+
+    it('同日同时有出差与外出时优先记出差', async () => {
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          type: 'outing',
+          status: 'approved',
+          startTime: new Date('2025-06-02T00:00:00.000Z'),
+          endTime: new Date('2025-06-02T16:00:00.000Z'),
+          createdAt: new Date(),
+        },
+        {
+          id: 2,
+          employeeId: 1,
+          type: 'trip',
+          status: 'approved',
+          startTime: new Date('2025-06-02T00:00:00.000Z'),
+          endTime: new Date('2025-06-02T16:00:00.000Z'),
+          createdAt: new Date(),
+        },
+      ]);
+
+      await service.recalculate({ startDate: '2025-06-02', endDate: '2025-06-02', userId: 1 });
+
+      const upsert = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(upsert.create.tripMinutes).toBe(540);
+      expect(upsert.create.outingMinutes).toBe(0);
+    });
+
+    it('排班工作日被外出覆盖：写 outingMinutes=标准工时', async () => {
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          type: 'outing',
+          status: 'approved',
+          startTime: new Date('2025-06-02T01:00:00.000Z'),
+          endTime: new Date('2025-06-02T10:00:00.000Z'),
+          createdAt: new Date(),
+        },
+      ]);
+
+      await service.recalculate({ startDate: '2025-06-02', endDate: '2025-06-02', userId: 1 });
+
+      const upsert = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(upsert.create.outingMinutes).toBe(540);
+      expect(upsert.create.tripMinutes).toBe(0);
+    });
+
+    it('休息班次被外出覆盖：保持 weekend 状态、工作时长 0，但记录 outingMinutes=480', async () => {
+      prisma.schedule.findMany.mockResolvedValue([
+        workdaySchedule({
+          shift: { id: 1, startTime: '09:00', endTime: '18:00', isNextDay: false, isRest: true },
+        }),
+      ]);
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          type: 'outing',
+          status: 'approved',
+          startTime: new Date('2025-06-02T01:00:00.000Z'),
+          endTime: new Date('2025-06-02T10:00:00.000Z'),
+          createdAt: new Date(),
+        },
+      ]);
+
+      await service.recalculate({ startDate: '2025-06-02', endDate: '2025-06-02', userId: 1 });
+
+      const upsert = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(upsert.create.status).toBe('weekend');
+      expect(upsert.create.workMinutes).toBe(0);
+      expect(upsert.create.outingMinutes).toBe(480);
+    });
+
+    it('无排班日（周日）被外出覆盖：生成日报记录外出时长，状态按日历为 weekend', async () => {
+      prisma.schedule.findMany.mockResolvedValue([]);
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          type: 'outing',
+          status: 'approved',
+          startTime: new Date('2025-06-01T02:00:00.000Z'),
+          endTime: new Date('2025-06-01T10:00:00.000Z'),
+          createdAt: new Date(),
+        },
+      ]);
+
+      await service.recalculate({ startDate: '2025-06-01', endDate: '2025-06-01', userId: 1 });
+
+      expect(prisma.attendanceDaily.upsert).toHaveBeenCalled();
+      const upsert = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(upsert.create.outingMinutes).toBe(480);
+      expect(upsert.create.status).toBe('weekend');
+      expect(upsert.create.workMinutes).toBe(0);
+    });
+
+    it('有真实打卡时保留实际工作时长与迟到分钟，仅补充外出/出差时长', async () => {
+      prisma.punchLog.findMany.mockResolvedValue([
+        { employeeNo: 'EMP0001', punchTime: new Date('2025-06-02T01:16:00.000Z') },
+        { employeeNo: 'EMP0001', punchTime: new Date('2025-06-02T10:00:00.000Z') },
+      ]);
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeId: 1,
+          type: 'outing',
+          status: 'approved',
+          startTime: new Date('2025-06-02T00:00:00.000Z'),
+          endTime: new Date('2025-06-02T16:00:00.000Z'),
+          createdAt: new Date(),
+        },
+      ]);
+
+      await service.recalculate({ startDate: '2025-06-02', endDate: '2025-06-02', userId: 1 });
+
+      const upsert = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(upsert.create.outingMinutes).toBe(540);
+      expect(upsert.create.lateMinutes).toBe(16);
+      expect(upsert.create.status).toBe('late');
+      expect(upsert.create.workMinutes).not.toBe(540);
+    });
+
+    it('recalculateForEmployee 不依赖数据范围且跳过月报确认锁', async () => {
+      prisma.schedule.findMany.mockResolvedValue([]);
+      prisma.employee.findMany.mockResolvedValue([
+        { id: 1, employeeNo: 'EMP0001', departmentId: null },
+      ]);
+      prisma.attendanceFieldWork.findMany.mockResolvedValue([]);
+
+      await service.recalculateForEmployee(1, '2025-06-02', '2025-06-02');
+
+      expect(prisma.schedule.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ employeeId: 1 }) }),
+      );
+    });
+  });
+
+describe('AttendanceDailyService - 多路径并发重算锁', () => {
+  it('抢锁失败会等待重试，成功后在锁内执行重算', async () => {
+    const prisma: any = {
+      schedule: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 1,
+            employeeId: 1,
+            shiftId: 1,
+            workDate: new Date('2025-06-01'),
+            employee: { id: 1, employeeNo: 'EMP0001', departmentId: 1 },
+            shift: { id: 1, startTime: '09:00', endTime: '18:00', isNextDay: false, isRest: false, restDuration: 0 },
+          },
+        ]),
+      },
+      employee: { findMany: jest.fn().mockResolvedValue([{ id: 1, employeeNo: 'EMP0001', departmentId: 1 }]) },
+      leaveRecord: { findMany: jest.fn().mockResolvedValue([]) },
+      punchMakeup: { findMany: jest.fn().mockResolvedValue([]) },
+      attendanceFieldWork: { findMany: jest.fn().mockResolvedValue([]) },
+      holiday: { findMany: jest.fn().mockResolvedValue([]) },
+      holidayCalendar: { findMany: jest.fn().mockResolvedValue([]) },
+      attendanceExceptionRule: { findMany: jest.fn().mockResolvedValue([]) },
+      punchLog: { findMany: jest.fn().mockResolvedValue([]) },
+      attendanceDaily: { upsert: jest.fn().mockResolvedValue({ id: 1 }), deleteMany: jest.fn() },
+      attendanceException: { deleteMany: jest.fn(), createMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn(async (fn: any) => (typeof fn === 'function' ? fn(prisma) : Promise.all(fn))),
+    };
+    const dataScope: any = { visibleScope: jest.fn().mockResolvedValue({ all: true, ids: [] }) };
+    const monthlyService: any = { checkDateRangeHasConfirmedMonthly: jest.fn().mockResolvedValue(undefined) };
+    const settings: any = {
+      getSettings: jest.fn().mockResolvedValue({ lateThreshold: 0, earlyThreshold: 0, earlyClockInMinutes: 60, seriousLateMinutes: 30, absentLateMinutes: 60 }),
+    };
+    const withLock = jest
+      .fn()
+      .mockRejectedValueOnce(new LockAcquisitionError('attendance:daily:recalc'))
+      .mockImplementationOnce((_key: string, _ttl: number, fn: () => Promise<unknown>) => fn());
+    const lockService: any = { withLock };
+    const service = new AttendanceDailyService(prisma, dataScope, monthlyService, settings, lockService);
+
+    const result = await service.recalculate({
+      employeeId: 1,
+      startDate: '2025-06-01',
+      endDate: '2025-06-01',
+      userId: 1,
+    });
+
+    expect(withLock).toHaveBeenCalledTimes(2);
+    expect(withLock).toHaveBeenCalledWith('attendance:daily:recalc', 120_000, expect.any(Function));
+    expect(prisma.attendanceDaily.upsert).toHaveBeenCalled();
+    expect(result.count).toBeGreaterThanOrEqual(1);
+  });
+});
 });

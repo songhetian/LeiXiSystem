@@ -282,4 +282,109 @@ describe('resolveScore（自动/手动/混合三种评分模式）', () => {
     expect(resolveScore({ mode: 'unknown' as any, goalScore: goal })).toBe(72);
     expect(resolveScore({ mode: 'unknown' as any, ...scores, goalScore: goal })).toBe(88);
   });
+
+  it('auto / hybrid 下非有限目标完成度（NaN / Infinity）按缺失处理返回 null', () => {
+    expect(resolveScore({ mode: 'auto', goalScore: Number.NaN })).toBeNull();
+    expect(resolveScore({ mode: 'auto', goalScore: Number.POSITIVE_INFINITY })).toBeNull();
+    expect(resolveScore({ mode: 'hybrid', goalScore: Number.NaN })).toBeNull();
+    expect(resolveScore({ mode: 'hybrid', goalScore: Number.NEGATIVE_INFINITY })).toBeNull();
+  });
+});
+
+describe('score 引擎补充边界 — 非数字/空白/非有限权重/分布比例', () => {
+  it('空白字符串与布尔值不是合法分数/权重', () => {
+    expect(isValidScore('')).toBe(false);
+    expect(isValidScore('   ')).toBe(false);
+    expect(isValidScore(true)).toBe(false);
+    expect(isValidScore(false)).toBe(false);
+    expect(isValidScore([])).toBe(false);
+    expect(isValidScore({})).toBe(false);
+    expect(isValidWeight('')).toBe(false);
+    expect(isValidWeight(' ')).toBe(false);
+    expect(isValidWeight(true)).toBe(false);
+    expect(mapRating('')).toBeNull();
+    expect(mapRating('   ')).toBeNull();
+    expect(mapRating(true)).toBeNull();
+  });
+
+  it('字符串数字与 Decimal 对象仍可正常识别', () => {
+    expect(isValidScore('88.5')).toBe(true);
+    expect(isValidScore({ toString: () => '100' })).toBe(true);
+    expect(mapRating('95')).toBe('S');
+    expect(mapRating({ toString: () => '85' })).toBe('A');
+  });
+
+  it('exceedsWeightTotal 对非有限值保守返回 false；边界 100 不越界、100.0001 越界', () => {
+    expect(exceedsWeightTotal(Number.NaN, 50)).toBe(false);
+    expect(exceedsWeightTotal(50, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(exceedsWeightTotal(0, 100)).toBe(false);
+    expect(exceedsWeightTotal(100, 0.0001)).toBe(true);
+    expect(exceedsWeightTotal(0, 101)).toBe(true);
+  });
+
+  it('sumWeights 忽略负数 / NaN / Infinity；weightedGoalScore 跳过非有限进度并夹紧到 0~100', () => {
+    expect(sumWeights([{ weight: -10 }, { weight: Number.NaN }, { weight: Number.POSITIVE_INFINITY }, { weight: 50 }])).toBe(50);
+    expect(
+      weightedGoalScore([
+        { weight: 50, progress: Number.NaN },
+        { weight: Number.POSITIVE_INFINITY, progress: 100 },
+        { weight: 50, progress: 120 },
+      ]),
+    ).toBe(100);
+    expect(weightedGoalScore([{ weight: 50, progress: -10 }])).toBe(0);
+    expect(weightedGoalScore([])).toBeNull();
+  });
+
+  it('computeFinalScore 自定义权重为 NaN / Infinity 时回落默认 20/80，不产生 NaN', () => {
+    expect(
+      computeFinalScore({
+        selfScore: 80,
+        managerScore: 100,
+        selfWeight: Number.NaN,
+        managerWeight: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe(96);
+    expect(computeFinalScore({ selfScore: 90, managerScore: 95, selfWeight: -1, managerWeight: 2 })).toBe(100);
+  });
+
+  it('等级分布：比例全 0 / 负数视为未启用，不报违规', () => {
+    const result = checkRatingDistribution(['S', 'A'], { S: 0, A: -10 });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+    expect(result.target).toEqual({ S: 0, A: 0, B: 0, C: 0, D: 0 });
+  });
+
+  it('等级分布：比例总和非 100 时按实际总和归一', () => {
+    const result = checkRatingDistribution(['S', 'A', 'S', 'A'], { S: 20, A: 20 }, 0);
+    expect(result.target).toEqual({ S: 2, A: 2, B: 0, C: 0, D: 0 });
+    expect(result.ok).toBe(true);
+  });
+
+  it('等级分布：单人 / 空集 / 未知等级不抛错', () => {
+    expect(checkRatingDistribution([], { S: 100 }, 0)).toMatchObject({ total: 0, ok: true });
+    expect(checkRatingDistribution(['S'], { S: 100 }, 0)).toMatchObject({ total: 1, ok: true });
+    expect(checkRatingDistribution([null, undefined, 'X' as any], { S: 100 }, 0)).toMatchObject({
+      total: 0,
+      ok: true,
+    });
+  });
+
+  it('等级分布：Infinity 比例不产生 NaN 目标人数（按忽略处理）', () => {
+    const result = checkRatingDistribution(['S', 'A'], { S: Number.POSITIVE_INFINITY, A: 100 }, 0);
+    expect(result.target.S).toBe(0);
+    expect(result.target.A).toBe(2);
+    for (const rating of ['S', 'A', 'B', 'C', 'D'] as const) {
+      expect(Number.isFinite(result.target[rating])).toBe(true);
+    }
+    expect(result.ok).toBe(false);
+    expect(result.violations.length).toBe(2);
+  });
+
+  it('等级分布：容差 NaN / 负数 / Infinity 收敛为 0（严格校验）', () => {
+    for (const tolerance of [Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+      const result = checkRatingDistribution(['S', 'A'], { S: 100 }, tolerance);
+      expect(result.violations.length).toBeGreaterThan(0);
+      expect(result.ok).toBe(false);
+    }
+  });
 });

@@ -94,4 +94,42 @@ describe('useThemeStore · 主题（暗色模式）', () => {
     expect(useThemeStore.getState().resolved).toBe('light');
     unsubscribe();
   });
+
+  it('localStorage 中非法主题值回落 system（不把脏值当模式）', () => {
+    localStorage.setItem(THEME_STORAGE_KEY, 'neon-pink');
+    useThemeStore.getState().init();
+    expect(useThemeStore.getState().mode).toBe('system');
+    expect(useThemeStore.getState().hydrated).toBe(true);
+  });
+
+  it('init 幂等：已 hydrated 后重复 init 不覆盖用户手动切换的模式', () => {
+    localStorage.setItem(THEME_STORAGE_KEY, 'dark');
+    useThemeStore.getState().init();
+    expect(useThemeStore.getState().mode).toBe('dark');
+
+    useThemeStore.getState().setMode('light');
+    localStorage.setItem(THEME_STORAGE_KEY, 'dark'); // 模拟存储被其他页签改写
+    useThemeStore.getState().init();
+    expect(useThemeStore.getState().mode).toBe('light');
+  });
+
+  it('watchSystemTheme 取消订阅后移除监听，系统变化不再改主题', () => {
+    const mql = { matches: false, media: '', addEventListener: jest.fn(), removeEventListener: jest.fn() };
+    window.matchMedia = (() => mql) as any;
+    resetStore();
+    useThemeStore.setState({ mode: 'system', resolved: 'light', hydrated: true });
+
+    const unsubscribe = watchSystemTheme();
+    const listener = (mql.addEventListener as jest.Mock).mock.calls[0][1];
+    unsubscribe();
+    expect(mql.removeEventListener).toHaveBeenCalledWith('change', listener);
+  });
+
+  it('setMode("system") 按当前系统偏好解析 resolved', () => {
+    stubSystemDark(true);
+    useThemeStore.getState().setMode('system');
+    expect(useThemeStore.getState().mode).toBe('system');
+    expect(useThemeStore.getState().resolved).toBe('dark');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('system');
+  });
 });

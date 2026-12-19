@@ -12,7 +12,13 @@ describe('DataScopeService (unit) — ADR-0010 三档隔离', () => {
       user: { findUnique: jest.fn() },
       department: { findMany: jest.fn() },
     };
-    redis = { isEnabled: false, get: jest.fn(), set: jest.fn(), del: jest.fn() };
+    redis = {
+      isEnabled: false,
+      isAvailable: jest.fn(() => false),
+      get: jest.fn(),
+      set: jest.fn(),
+      del: jest.fn(),
+    };
     service = new DataScopeService(prisma, redis);
   });
 

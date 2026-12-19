@@ -14,7 +14,9 @@ function createMockPrisma() {
       count: jest.fn(),
       aggregate: jest.fn(),
       findMany: jest.fn(),
+      groupBy: jest.fn().mockResolvedValue([]),
     },
+    overtimeRecord: { aggregate: jest.fn() },
     approvalRecord: { count: jest.fn() },
     notification: { findMany: jest.fn() },
     department: {
@@ -71,7 +73,7 @@ describe('DashboardService — getStats 补真数据（替换前端 mock）', ()
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
     prisma.approvalRecord.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
 
     const result = await service.getStats(1);
     expect(result.employeeCount).toBe(12);
@@ -87,7 +89,7 @@ describe('DashboardService — getStats 补真数据（替换前端 mock）', ()
       .mockResolvedValueOnce(10)
       .mockResolvedValueOnce(3);
     prisma.approvalRecord.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
 
     const result = await service.getStats(1);
     expect(result.todayLateCount).toBe(3);
@@ -101,31 +103,34 @@ describe('DashboardService — getStats 补真数据（替换前端 mock）', ()
     );
   });
 
-  it('本月加班时长 = 当月 overtimeMinutes 总和换算为小时（小数 1 位）', async () => {
+  it('本月加班时长 = 已批加班申请 hours 总和（小数 1 位，ADR-0041）', async () => {
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
     prisma.approvalRecord.count.mockResolvedValue(0);
-    // 当月 390 分钟 ≥ 6.5 小时
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 390 } });
+    // 当月已批申请合计 6.53 小时 → 保留 1 位 = 6.5
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 6.53 } });
 
     const result = await service.getStats(1);
     expect(result.monthOvertimeHours).toBe(6.5);
-    // 聚合必须限定当月范围
-    expect(prisma.attendanceDaily.aggregate).toHaveBeenCalledWith(
+    // 聚合必须只统计已批申请，且限定北京当月范围
+    expect(prisma.overtimeRecord.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          workDate: expect.objectContaining({ gte: expect.any(Date), lt: expect.any(Date) }),
+          status: 'approved',
+          overtimeDate: expect.objectContaining({ gte: expect.any(Date), lt: expect.any(Date) }),
         }),
-        _sum: { overtimeMinutes: true },
+        _sum: { hours: true },
       }),
     );
+    // 不再从日报 overtimeMinutes 推算
+    expect(prisma.attendanceDaily.aggregate).not.toHaveBeenCalled();
   });
 
-  it('当月无加班时返回 0', async () => {
+  it('当月无已批加班申请时返回 0', async () => {
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
     prisma.approvalRecord.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: null } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: null } });
 
     const result = await service.getStats(1);
     expect(result.monthOvertimeHours).toBe(0);
@@ -141,7 +146,7 @@ describe('DashboardService — getStats 补真数据（替换前端 mock）', ()
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
     approvalClient.countPendingForUser.mockResolvedValue(2);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
 
     const result = await service.getStats(1);
 
@@ -175,7 +180,7 @@ describe('DashboardService — 业务日/月口径按北京时间（生产容器
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
     prisma.approvalRecord.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
     prisma.attendanceDaily.findMany.mockResolvedValue([]);
     prisma.notification.findMany.mockResolvedValue([]);
   });
@@ -193,13 +198,14 @@ describe('DashboardService — 业务日/月口径按北京时间（生产容器
     );
   });
 
-  it('本月加班聚合区间取北京时间所在月（2026-10）', async () => {
+  it('本月加班聚合区间取北京时间所在月（2026-10），且只统计已批申请', async () => {
     await service.getStats(1);
 
-    expect(prisma.attendanceDaily.aggregate).toHaveBeenCalledWith(
+    expect(prisma.overtimeRecord.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          workDate: {
+          status: 'approved',
+          overtimeDate: {
             gte: new Date('2026-10-01T00:00:00.000Z'),
             lt: new Date('2026-11-01T00:00:00.000Z'),
           },
@@ -208,14 +214,15 @@ describe('DashboardService — 业务日/月口径按北京时间（生产容器
     );
   });
 
-  it('近 7 天出勤趋势以北京业务日收尾，且一次范围查询取回（不再逐天 30 连查）', async () => {
+  it('近 7 天出勤趋势以北京业务日收尾，且数据库侧按日期分组聚合', async () => {
     const trend = await service.getAttendanceTrend(7);
 
     expect(trend).toHaveLength(7);
     expect(trend[6].date).toBe('2026-10-01');
     expect(trend[0].date).toBe('2026-09-25');
-    expect(prisma.attendanceDaily.findMany).toHaveBeenLastCalledWith(
+    expect(prisma.attendanceDaily.groupBy).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        by: ['workDate', 'status'],
         where: {
           workDate: {
             gte: new Date('2026-09-25T00:00:00.000Z'),
@@ -226,14 +233,14 @@ describe('DashboardService — 业务日/月口径按北京时间（生产容器
     );
   });
 
-  it('范围查询的日报按天聚合进对应桶（出勤/迟到同 stats 口径，含 makeup）', async () => {
-    prisma.attendanceDaily.findMany.mockResolvedValue([
-      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'normal' },
-      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'late' },
-      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'makeup' },
-      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'absent' },
-      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'leave' },
-      { workDate: new Date('2026-09-26T00:00:00.000Z'), status: 'leave' },
+  it('分组计数按天聚合进对应桶（出勤/迟到同 stats 口径，含 makeup）', async () => {
+    prisma.attendanceDaily.groupBy.mockResolvedValue([
+      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'normal', _count: { _all: 1 } },
+      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'late', _count: { _all: 1 } },
+      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'makeup', _count: { _all: 1 } },
+      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'absent', _count: { _all: 1 } },
+      { workDate: new Date('2026-09-25T00:00:00.000Z'), status: 'leave', _count: { _all: 1 } },
+      { workDate: new Date('2026-09-26T00:00:00.000Z'), status: 'leave', _count: { _all: 1 } },
     ]);
 
     const trend = await service.getAttendanceTrend(7);
@@ -266,8 +273,9 @@ describe('DashboardService — 工作台四区块（notificationTop / mySubmissi
     prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
     prisma.attendanceDaily.findMany.mockResolvedValue([]);
+    prisma.attendanceDaily.groupBy.mockResolvedValue([]);
     prisma.notification.findMany.mockResolvedValue([]);
   });
 
@@ -463,7 +471,7 @@ describe('DashboardService — myWeek 本周边界（北京时间周一 00:00 = 
     prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
     prisma.attendanceDaily.findMany.mockResolvedValue([]);
     prisma.notification.findMany.mockResolvedValue([]);
   });
@@ -532,7 +540,7 @@ describe('DashboardService — 按部门取数（部门筛选 × 数据隔离）
     prisma.employee.findFirst.mockResolvedValue({ id: 1, departmentId: 1 });
     prisma.employee.count.mockResolvedValue(12);
     prisma.attendanceDaily.count.mockResolvedValue(0);
-    prisma.attendanceDaily.aggregate.mockResolvedValue({ _sum: { overtimeMinutes: 0 } });
+    prisma.overtimeRecord.aggregate.mockResolvedValue({ _sum: { hours: 0 } });
     prisma.attendanceDaily.findMany.mockResolvedValue([]);
     prisma.notification.findMany.mockResolvedValue([]);
     prisma.department.findMany.mockResolvedValue([]);
@@ -574,9 +582,12 @@ describe('DashboardService — 按部门取数（部门筛选 × 数据隔离）
         where: expect.objectContaining({ employee: { departmentId: { in: [2, 7, 8] } } }),
       }),
     );
-    expect(prisma.attendanceDaily.aggregate).toHaveBeenCalledWith(
+    expect(prisma.overtimeRecord.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ employee: { departmentId: { in: [2, 7, 8] } } }),
+        where: expect.objectContaining({
+          status: 'approved',
+          employee: { departmentId: { in: [2, 7, 8] } },
+        }),
       }),
     );
   });
@@ -616,7 +627,7 @@ describe('DashboardService — 按部门取数（部门筛选 × 数据隔离）
     const trend = await createService().getAttendanceTrend(1, 30, { departmentId: 3 });
 
     expect(trend).toHaveLength(30);
-    expect(prisma.attendanceDaily.findMany).toHaveBeenCalledWith(
+    expect(prisma.attendanceDaily.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ employee: { departmentId: { in: [3] } } }),
       }),

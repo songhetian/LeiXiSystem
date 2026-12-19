@@ -30,8 +30,9 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey }: any) => (
-    <div data-testid="pro-table">
+  default: ({ columns, data, rowKey, error, onRetry }: any) => (
+    <div data-testid="pro-table" data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       <table>
         <thead>
           <tr>
@@ -158,5 +159,31 @@ describe('ExpenseApprovalPage 权限门（11.6-3）', () => {
 
     expect(reimbursementApi.reject).not.toHaveBeenCalled();
     expect(await screen.findByText('请输入驳回原因')).toBeInTheDocument();
+  });
+
+  it('列表接口 reject 时展示错误信息，点击重试可恢复', async () => {
+    (reimbursementApi.getPendingApprovals as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    render(<ExpenseApprovalPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
+      expect(screen.getAllByTestId('table-row')).toHaveLength(1);
+    });
+  });
+
+  it('列表业务码非 0 时按错误态处理（不展示成「暂无待审批」）', async () => {
+    (reimbursementApi.getPendingApprovals as jest.Mock).mockResolvedValueOnce({
+      code: 500,
+      message: '待审批列表读取失败',
+      data: null,
+    });
+    render(<ExpenseApprovalPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '待审批列表读取失败');
+    });
+    expect(screen.queryAllByTestId('table-row')).toHaveLength(0);
   });
 });

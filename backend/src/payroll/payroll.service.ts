@@ -6,6 +6,7 @@ import { Prisma } from '@prisma/client';
 import { calculatePayroll, assertPayrollBalanced, type PayrollConfig } from './engine/payroll-engine';
 import { computeInsuranceAmounts } from './engine/social-insurance';
 import { unpaidLeaveDaysOf } from '../attendance/engine/deduction-calc';
+import { loadOvertimeRuleContext, resolveOvertimeRuleFromContext } from '../attendance/overtime-rules';
 import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import { fromCents, toCents } from '../common/money.util';
 import { PayslipService } from './payslip.service';
@@ -93,12 +94,31 @@ export class PayrollService {
         throw new ConflictException({ code: ERROR_CODES.PAYROLL_MONTHLY_NOT_CONFIRMED, message: '该月份考勤月报尚未确认' });
       }
 
-      // C5（决策 D6①）：在职员工缺当月已确认月报会静默漏发，创建前直接阻断
-      await this.assertAllActiveEmployeesCovered(confirmedMonthlies.map((m) => m.employeeId));
+      // C5（决策 D6①）：在职员工与离职当月员工缺当月已确认月报会静默漏发，创建前直接阻断
+      await this.assertAllActiveEmployeesCovered(
+        confirmedMonthlies.map((m) => m.employeeId),
+        month,
+      );
 
       // B6：事务前一次性批量取「生效月 ≤ 计薪月」的薪资调整，
       // 事务内只做写操作，避免上百员工时交互式事务超时（P2028）。
       const employeeIds = Array.from(new Set(confirmedMonthlies.map((m) => m.employeeId)));
+      // 加班费倍率（ADR-0043/0044）：建批次时按员工有效规则解析（员工 → 部门 → 全局），
+      // 落到本批次明细金额（已生成批次不随设置变动）
+      const ruleCtx = await loadOvertimeRuleContext(this.prisma, employeeIds);
+      // 离职结算（ADR-0044）：离职当月计入「调休折现」独立薪资项
+      const settlements = employeeIds.length
+        ? await this.prisma.resignSettlement.findMany({
+            where: { employeeId: { in: employeeIds }, voidedAt: null },
+          })
+        : [];
+      const cashoutByEmployee = new Map<number, number>();
+      for (const s of settlements) {
+        const resignMonth = s.resignDate.toISOString().slice(0, 7);
+        if (resignMonth === month && Number(s.cashoutAmount) > 0) {
+          cashoutByEmployee.set(s.employeeId, Number(s.cashoutAmount));
+        }
+      }
       const salaryAdjustments = employeeIds.length > 0
         ? await this.prisma.salaryAdjustment.findMany({
             where: { employeeId: { in: employeeIds }, effectiveMonth: { lte: month } },
@@ -179,6 +199,74 @@ export class PayrollService {
         }
       }
 
+      // 计算全部移到事务外：事务内只保留批次与明细的批量写入，
+      // 上百员工时不再让交互式事务长时间占用连接 / 触发超时。
+      // 金额全程以「分」定点累加，写库边界统一转 Prisma.Decimal，杜绝浮点漂移
+      let totalCents = 0;
+      const detailItems: Array<{
+        employeeId: number;
+        itemCode: string;
+        itemName: string;
+        amount: Prisma.Decimal;
+      }> = [];
+      for (const m of confirmedMonthlies) {
+        // 取计薪月生效薪资（默认次月生效），无调整记录回退员工当前薪资
+        const basicSalary =
+          effectiveSalaryMap.get(m.employeeId) ?? Number(m.employee.salary);
+        // CONTEXT.md 缺勤扣款公式：分母 = 当月应出勤天数（含请假与旷工的排班工作日），
+        // 缺勤天数 = 旷工 + 无薪假（「请假天数计入缺勤扣款（统一口径）」）；
+        // 有薪假不扣款，与全勤奖口径一致。分母 0 的脏数据兜底为缺勤天数本身。
+        const absentWithLeave =
+          Number(m.absentDays) + unpaidLeaveDaysOf(Number(m.unpaidLeaveMinutes));
+        const scheduledDays = Math.max(Number(m.shouldWorkDays), absentWithLeave);
+        const effectiveRule = resolveOvertimeRuleFromContext(ruleCtx, m.employeeId);
+        const employeePayrollConfig: PayrollConfig = {
+          ...this.payrollConfig,
+          overtimeRates: effectiveRule.rates,
+        };
+        const result = calculatePayroll(
+          { name: m.employee.name, basicSalary, performanceRating: ratingMap.get(m.employeeId) ?? null },
+          {
+            workDays: Number(m.workDays),
+            scheduledDays,
+            absentDays: absentWithLeave,
+            lateCount: m.lateCount,
+            earlyCount: m.earlyCount,
+            // 全勤奖只被「无薪假」取消：有薪假（年假/病假等）不影响全勤
+            noLeave: Number(m.unpaidLeaveMinutes) === 0,
+            // 加班费只按「申请转加班费」分桶计薪（ADR-0030）：转调休的部分
+            // 已折成调休额度，再发加班费就是重复补偿。此前读总桶
+            // overtime*Hours（含 comp_time），转调休加班被多发钱。
+            overtimeHours: {
+              weekday: Number(m.overtimePayWeekdayHours),
+              weekend: Number(m.overtimePayWeekendHours),
+              holiday: Number(m.overtimePayHolidayHours),
+            },
+            // 社保个人承担（元）：未参保员工缺省 → 不产生社保项
+            socialInsurance: socialByEmployee.get(m.employeeId),
+            // 离职调休折现（元）：离职当月一次性计入
+            compTimeCashout: cashoutByEmployee.get(m.employeeId),
+          },
+          employeePayrollConfig,
+        );
+
+        for (const item of result.items) {
+          detailItems.push({
+            employeeId: m.employeeId,
+            itemCode: item.code,
+            itemName: item.name,
+            amount: new Prisma.Decimal(fromCents(toCents(item.amount)).toFixed(2)),
+          });
+        }
+        totalCents += toCents(result.total);
+      }
+
+      // 对账断言：明细定点累加必须等于批次总额，不等即抛错，不写入任何数据
+      assertPayrollBalanced(
+        detailItems.map((d) => d.amount.toNumber()),
+        fromCents(totalCents),
+      );
+
       let run;
       try {
         run = await this.prisma.$transaction(async (tx) => {
@@ -186,69 +274,13 @@ export class PayrollService {
             data: { month, status: 'draft' },
           });
 
-          // 金额全程以「分」定点累加，写库边界统一转 Prisma.Decimal，杜绝浮点漂移
-          let totalCents = 0;
-          const detailData: Array<{
-            runId: number;
-            employeeId: number;
-            itemCode: string;
-            itemName: string;
-            amount: Prisma.Decimal;
-          }> = [];
-          for (const m of confirmedMonthlies) {
-            // 取计薪月生效薪资（默认次月生效），无调整记录回退员工当前薪资
-            const basicSalary =
-              effectiveSalaryMap.get(m.employeeId) ?? Number(m.employee.salary);
-            // CONTEXT.md 缺勤扣款公式：分母 = 当月应出勤天数（含请假与旷工的排班工作日），
-            // 缺勤天数 = 旷工 + 无薪假（「请假天数计入缺勤扣款（统一口径）」）；
-            // 有薪假不扣款，与全勤奖口径一致。分母 0 的脏数据兜底为缺勤天数本身。
-            const absentWithLeave =
-              Number(m.absentDays) + unpaidLeaveDaysOf(Number(m.unpaidLeaveMinutes));
-            const scheduledDays = Math.max(Number(m.shouldWorkDays), absentWithLeave);
-            const result = calculatePayroll(
-              { name: m.employee.name, basicSalary, performanceRating: ratingMap.get(m.employeeId) ?? null },
-              {
-                workDays: Number(m.workDays),
-                scheduledDays,
-                absentDays: absentWithLeave,
-                lateCount: m.lateCount,
-                earlyCount: m.earlyCount,
-                // 全勤奖只被「无薪假」取消：有薪假（年假/病假等）不影响全勤
-                noLeave: Number(m.unpaidLeaveMinutes) === 0,
-                // 加班费只按「申请转加班费」分桶计薪（ADR-0030）：转调休的部分
-                // 已折成调休额度，再发加班费就是重复补偿。此前读总桶
-                // overtime*Hours（含 comp_time），转调休加班被多发钱。
-                overtimeHours: {
-                  weekday: Number(m.overtimePayWeekdayHours),
-                  weekend: Number(m.overtimePayWeekendHours),
-                  holiday: Number(m.overtimePayHolidayHours),
-                },
-                // 社保个人承担（元）：未参保员工缺省 → 不产生社保项
-                socialInsurance: socialByEmployee.get(m.employeeId),
-              },
-              this.payrollConfig,
-            );
-
-            for (const item of result.items) {
-              detailData.push({
-                runId: createdRun.id,
-                employeeId: m.employeeId,
-                itemCode: item.code,
-                itemName: item.name,
-                amount: new Prisma.Decimal(fromCents(toCents(item.amount)).toFixed(2)),
-              });
-            }
-            totalCents += toCents(result.total);
-          }
-
-          // 对账断言：明细定点累加必须等于批次总额，不等即抛错回滚事务
-          assertPayrollBalanced(
-            detailData.map((d) => d.amount.toNumber()),
-            fromCents(totalCents),
-          );
-
-          if (detailData.length > 0) {
-            await tx.payrollDetail.createMany({ data: detailData });
+          // 明细分块写入：单条 INSERT 过大时分批，避免包大小上限
+          const DETAIL_BATCH = 1000;
+          const detailData = detailItems.map((d) => ({ ...d, runId: createdRun.id }));
+          for (let i = 0; i < detailData.length; i += DETAIL_BATCH) {
+            await tx.payrollDetail.createMany({
+              data: detailData.slice(i, i + DETAIL_BATCH),
+            });
           }
 
           const updatedRun = await tx.payrollRun.update({
@@ -601,15 +633,24 @@ export class PayrollService {
    * 「在职」口径：与全站统一（common/employee-status.ts）= active + probation；
    * resigned/retired 不计。试用期员工同样出勤打卡，漏发即事故。
    */
-  private async assertAllActiveEmployeesCovered(monthlyEmployeeIds: number[]) {
-    const activeEmployees = await this.prisma.employee.findMany({
-      // 在职口径与全站统一（common/employee-status.ts）：正式 + 试用期。
-      // 此前只查 active，试用期员工缺月报不阻断、算薪静默漏发其工资。
-      where: { status: { in: ACTIVE_EMPLOYEE_STATUSES } },
+  private async assertAllActiveEmployeesCovered(monthlyEmployeeIds: number[], month: string) {
+    const monthStart = new Date(`${month}-01T00:00:00.000Z`);
+    const monthEnd = new Date(
+      Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0),
+    );
+    const requiredEmployees = await this.prisma.employee.findMany({
+      // 在职口径与全站统一（common/employee-status.ts）：正式 + 试用期；
+      // 另纳入离职日期落在计薪月内的已离职员工，避免离职当月漏发工资。
+      where: {
+        OR: [
+          { status: { in: ACTIVE_EMPLOYEE_STATUSES } },
+          { status: 'resigned', resignDate: { gte: monthStart, lte: monthEnd } },
+        ],
+      },
       select: { id: true, employeeNo: true, name: true },
     });
     const covered = new Set(monthlyEmployeeIds);
-    const missing = activeEmployees.filter((e) => !covered.has(e.id));
+    const missing = requiredEmployees.filter((e) => !covered.has(e.id));
     if (missing.length === 0) return;
 
     const shown = missing
@@ -623,7 +664,7 @@ export class PayrollService {
 
     throw new UnprocessableEntityException({
       code: ERROR_CODES.PAYROLL_MONTHLY_EMPLOYEE_MISSING,
-      message: '部分在职员工缺少已确认的考勤月报，无法生成工资批次',
+      message: '部分在职/离职当月员工缺少已确认的考勤月报，无法生成工资批次',
       // detail 由全局过滤器拼在中央文案之后，供 HR 直接定位补确认对象
       detail,
     });
@@ -804,42 +845,51 @@ export class PayrollService {
     amount: number;
     reason: string;
   }, userId: number) {
-    const run = await this.prisma.payrollRun.findUnique({ where: { id: runId } });
-    if (!run) {
-      throw new NotFoundException({ code: ERROR_CODES.PAYROLL_RUN_NOT_FOUND, message: '算薪批次不存在' });
-    }
-    if (run.status !== 'draft') {
-      throw new UnprocessableEntityException({ code: ERROR_CODES.PAYROLL_STATUS_INVALID, message: '仅草稿状态可添加调整项' });
-    }
+    // 与 confirmRun 共用批次锁：避免「确认前校验通过、确认已提交后仍插入调整项」，
+    // 导致已确认批次出现未纳入工资条的调整项。
+    return this.lockService
+      .withLock(`payroll:confirm:${runId}`, LOCK_TTL_MS, async () => {
+        const run = await this.prisma.payrollRun.findUnique({ where: { id: runId } });
+        if (!run) {
+          throw new NotFoundException({ code: ERROR_CODES.PAYROLL_RUN_NOT_FOUND, message: '算薪批次不存在' });
+        }
+        if (run.status !== 'draft') {
+          throw new UnprocessableEntityException({ code: ERROR_CODES.PAYROLL_STATUS_INVALID, message: '仅草稿状态可添加调整项' });
+        }
 
-    // IDOR fix: verify the employee is in the caller's data scope
-    const scope = await this.dataScope.visibleScope(userId);
-    if (scope.selfEmployeeId && scope.selfEmployeeId !== data.employeeId) {
-      throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工添加调整项' });
-    }
-    if (!scope.all && scope.ids.length > 0) {
-      const emp = await this.prisma.employee.findUnique({ where: { id: data.employeeId } });
-      if (!emp || !scope.ids.includes(emp.departmentId)) {
-        throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工添加调整项' });
-      }
-    }
-    // 既无 admin/hr 全量权限、又无部门范围、又未关联员工 → 该用户无任何数据可见范围，
-    // 不应静默放行为任意员工添加调整项（否则可为他人工资加钱，构成横向越权）。
-    if (scopeIsEmpty(scope)) {
-      throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工添加调整项' });
-    }
+        // IDOR fix: verify the employee is in the caller's data scope
+        const scope = await this.dataScope.visibleScope(userId);
+        if (scope.selfEmployeeId && scope.selfEmployeeId !== data.employeeId) {
+          throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工添加调整项' });
+        }
+        if (!scope.all && scope.ids.length > 0) {
+          const emp = await this.prisma.employee.findUnique({ where: { id: data.employeeId } });
+          if (!emp || !scope.ids.includes(emp.departmentId)) {
+            throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工添加调整项' });
+          }
+        }
+        // 既无 admin/hr 全量权限、又无部门范围、又未关联员工 → 该用户无任何数据可见范围，
+        // 不应静默放行为任意员工添加调整项（否则可为他人工资加钱，构成横向越权）。
+        if (scopeIsEmpty(scope)) {
+          throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权为其他员工添加调整项' });
+        }
 
-    const adjustment = await this.prisma.payrollAdjustment.create({
-      data: {
-        runId,
-        employeeId: data.employeeId,
-        itemCode: data.itemCode,
-        amount: new Prisma.Decimal(data.amount),
-        reason: data.reason,
-        createdBy: userId,
-      },
-    });
-
-    return adjustment;
+        return this.prisma.payrollAdjustment.create({
+          data: {
+            runId,
+            employeeId: data.employeeId,
+            itemCode: data.itemCode,
+            amount: new Prisma.Decimal(data.amount),
+            reason: data.reason,
+            createdBy: userId,
+          },
+        });
+      })
+      .catch((err) => {
+        if (err instanceof LockAcquisitionError) {
+          throw new HttpException({ code: err.code, message: err.message }, HttpStatus.CONFLICT);
+        }
+        throw err;
+      });
   }
 }

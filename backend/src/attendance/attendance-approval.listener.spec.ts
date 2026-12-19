@@ -16,6 +16,8 @@ function createMockPrisma() {
     vacationBalanceChange: {
       create: jest.fn(),
       updateMany: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
     },
     punchMakeup: {
       update: jest.fn(),
@@ -42,6 +44,13 @@ function createMockPrisma() {
       update: jest.fn(),
       updateMany: jest.fn(),
     },
+    employee: {
+      findUnique: jest.fn().mockResolvedValue({ employeeNo: 'E001' }),
+    },
+    punchLog: {
+      create: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
   };
 
   return {
@@ -62,6 +71,13 @@ function createMockPrisma() {
     },
     overtimeRecord: {
       findFirst: jest.fn(),
+    },
+    resignSettlement: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    attendanceFieldWork: {
+      findFirst: jest.fn(),
+      updateMany: jest.fn(),
     },
     $transaction: jest.fn((fn: any) => fn(mockTx)),
     _mockTx: mockTx,
@@ -147,6 +163,46 @@ describe('AttendanceApprovalListener - 请假审批通过扣减额度', () => {
 
     await listener.handleApproved({ instanceId: 50, workflowCode: 'leave' });
 
+    expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
+    expect(prisma._mockTx.vacationBalanceChange.create).not.toHaveBeenCalled();
+  });
+
+  it('离职结算后审批通过：仅迁移状态，不再扣减已清零的调休额度', async () => {
+    prisma.leaveRecord.findFirst.mockResolvedValue(leaveRecord);
+    prisma.resignSettlement.findFirst.mockResolvedValue({ id: 1, employeeId: 2, voidedAt: null });
+    prisma._mockTx.leaveRecord.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleApproved({ instanceId: 50, workflowCode: 'leave' });
+
+    expect(prisma._mockTx.leaveRecord.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 1, status: 'approving' },
+        data: expect.objectContaining({ status: 'approved' }),
+      }),
+    );
+    expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
+    expect(prisma._mockTx.vacationBalanceChange.create).not.toHaveBeenCalled();
+  });
+
+  it('离职结算后审批通过：加班不再折算调休（防止绕过结算）', async () => {
+    prisma.overtimeRecord.findFirst.mockResolvedValue({
+      id: 11,
+      employeeId: 2,
+      overtimeDate: new Date('2026-12-10T00:00:00.000Z'),
+      hours: new Prisma.Decimal(8),
+      compensation: 'comp_time',
+      status: 'approving',
+      isCompensated: false,
+    });
+    prisma.resignSettlement.findFirst.mockResolvedValue({ id: 1, employeeId: 2, voidedAt: null });
+    prisma._mockTx.overtimeRecord.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleApproved({ instanceId: 51, workflowCode: 'overtime' });
+
+    expect(prisma._mockTx.overtimeRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 11, status: { not: 'approved' } },
+      data: expect.objectContaining({ status: 'approved' }),
+    });
     expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
     expect(prisma._mockTx.vacationBalanceChange.create).not.toHaveBeenCalled();
   });
@@ -589,6 +645,36 @@ describe('AttendanceApprovalListener - 加班转调休折算比率', () => {
     expect(Number(balanceUpdate.totalDays)).toBe(4);
   });
 
+  it('审批通过「转加班费」的加班：只标记通过，不折算调休（避免与加班费双重补偿）', async () => {
+    prisma.overtimeRecord.findFirst.mockResolvedValue({
+      ...overtimeRecord,
+      compensation: 'overtime_pay',
+    });
+    prisma._mockTx.overtimeRecord.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleApproved({ instanceId: 70, workflowCode: 'overtime' });
+
+    expect(prisma._mockTx.overtimeRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: overtimeRecord.id, status: { not: 'approved' } },
+      data: expect.objectContaining({ status: 'approved' }),
+    });
+    expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
+    expect(prisma._mockTx.vacationBalanceChange.create).not.toHaveBeenCalled();
+  });
+
+  it('已通过的「转加班费」加班重复投递事件：直接返回，不重复写状态', async () => {
+    prisma.overtimeRecord.findFirst.mockResolvedValue({
+      ...overtimeRecord,
+      status: 'approved',
+      compensation: 'overtime_pay',
+    });
+
+    await listener.handleApproved({ instanceId: 70, workflowCode: 'overtime' });
+
+    expect(prisma._mockTx.overtimeRecord.updateMany).not.toHaveBeenCalled();
+    expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
+  });
+
   it('撤回已转调休的加班：按同一比率扣回（10 小时 → 扣 1 天）', async () => {
     prisma.overtimeRecord.findFirst.mockResolvedValue({
       ...overtimeRecord,
@@ -765,5 +851,240 @@ describe('AttendanceApprovalListener - 审批事件竞态与幂等', () => {
     });
     expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
     expect(prisma._mockTx.vacationBalanceChange.create).not.toHaveBeenCalled();
+  });
+});
+
+// 外出/出差申请审批回调：状态迁移 + 触发日报重算
+describe('AttendanceApprovalListener - 外出/出差申请审批', () => {
+  let listener: AttendanceApprovalListener;
+  let prisma: ReturnType<typeof createMockPrisma>;
+  let dailyService: { recalculateForEmployee: jest.Mock };
+
+  const fieldWork = {
+    id: 21,
+    employeeId: 2,
+    type: 'outing',
+    startTime: new Date('2026-12-06T08:00:00.000Z'), // 北京 12-06 16:00
+    endTime: new Date('2026-12-07T16:00:00.000Z'), // 北京 12-08 00:00
+    status: 'approving',
+    approvalInstanceId: 50,
+  };
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    dailyService = { recalculateForEmployee: jest.fn().mockResolvedValue({ count: 2 }) };
+    listener = new AttendanceApprovalListener(prisma, undefined, dailyService as any);
+  });
+
+  it('approved：approving → approved 写入 approvedAt/approverId，并重算覆盖日期的日报', async () => {
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue(fieldWork);
+    prisma.attendanceFieldWork.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleApproved({
+      instanceId: 50,
+      workflowCode: 'outing',
+      userId: 99,
+    });
+
+    expect(prisma.attendanceFieldWork.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 21, status: 'approving' },
+        data: expect.objectContaining({ status: 'approved', approverId: 99 }),
+      }),
+    );
+    expect(dailyService.recalculateForEmployee).toHaveBeenCalledWith(2, '2026-12-06', '2026-12-07');
+  });
+
+  it('approved 重复投递（CAS 未抢到）不重复触发重算', async () => {
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue(fieldWork);
+    prisma.attendanceFieldWork.updateMany.mockResolvedValue({ count: 0 });
+
+    await listener.handleApproved({ instanceId: 50, workflowCode: 'business_trip' });
+
+    expect(dailyService.recalculateForEmployee).not.toHaveBeenCalled();
+  });
+
+  it('rejected：状态置 rejected 并记录审批意见', async () => {
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue(fieldWork);
+    prisma.attendanceFieldWork.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleRejected({
+      instanceId: 50,
+      workflowCode: 'outing',
+      userId: 99,
+      comment: '材料不全',
+    });
+
+    expect(prisma.attendanceFieldWork.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 21, status: { in: ['approving', 'approved'] } },
+        data: expect.objectContaining({ status: 'rejected', approvalNote: '材料不全' }),
+      }),
+    );
+    expect(dailyService.recalculateForEmployee).toHaveBeenCalled();
+  });
+
+  it('withdrawn：状态置 cancelled 并重算日报', async () => {
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue(fieldWork);
+    prisma.attendanceFieldWork.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleWithdrawn({ instanceId: 50, workflowCode: 'business_trip' });
+
+    expect(prisma.attendanceFieldWork.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'cancelled' } }),
+    );
+    expect(dailyService.recalculateForEmployee).toHaveBeenCalledWith(2, '2026-12-06', '2026-12-07');
+  });
+
+  it('resubmitted：状态回到 approving', async () => {
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue({ ...fieldWork, status: 'rejected' });
+    prisma.attendanceFieldWork.updateMany.mockResolvedValue({ count: 1 });
+
+    await listener.handleResubmitted({ instanceId: 50, workflowCode: 'outing' });
+
+    expect(prisma.attendanceFieldWork.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'approving' } }),
+    );
+  });
+
+  it('未注入日报服务（旧单测只传 2 个参数）时审批回调仍可正常完成', async () => {
+    const legacy = new AttendanceApprovalListener(prisma, undefined);
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue(fieldWork);
+    prisma.attendanceFieldWork.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      legacy.handleApproved({ instanceId: 50, workflowCode: 'outing' }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+// 补卡审批通过/驳回联动 PunchLog（报表原始记录依赖）
+describe('AttendanceApprovalListener - 补卡审批联动 PunchLog', () => {
+  let listener: AttendanceApprovalListener;
+  let prisma: ReturnType<typeof createMockPrisma>;
+  const makeupTime = new Date('2026-08-10T01:00:00.000Z');
+  const record = {
+    id: 7,
+    employeeId: 2,
+    punchDate: new Date('2026-08-10'),
+    punchType: 'check_in',
+    makeupTime,
+    reason: '忘记打卡',
+    status: 'approving',
+  };
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    listener = new AttendanceApprovalListener(prisma);
+    prisma._mockTx.employee.findUnique.mockResolvedValue({ employeeNo: 'E001' });
+    prisma._mockTx.punchMakeup.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  it('通过并成功写卡时创建「补卡审批」PunchLog', async () => {
+    prisma.punchMakeup.findFirst.mockResolvedValue(record);
+    prisma._mockTx.punchMakeup.update.mockResolvedValue({});
+    prisma._mockTx.attendanceDaily.findUnique.mockResolvedValue({
+      id: 33,
+      firstPunch: null,
+      lastPunch: null,
+      punchCount: 0,
+      lateMinutes: 0,
+      earlyMinutes: 0,
+      absentMinutes: 0,
+      leaveDays: new Prisma.Decimal(0),
+      unpaidLeaveDays: new Prisma.Decimal(0),
+      status: 'absent',
+    });
+    prisma._mockTx.attendanceDaily.update.mockResolvedValue({
+      punchCount: 1,
+      lateMinutes: 0,
+      earlyMinutes: 0,
+      leaveDays: new Prisma.Decimal(0),
+      unpaidLeaveDays: new Prisma.Decimal(0),
+      status: 'normal',
+    });
+
+    await listener.handleApproved({ instanceId: 60, workflowCode: 'punch_makeup' });
+
+    expect(prisma._mockTx.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          employeeNo: 'E001',
+          deviceNo: '补卡审批',
+          source: 'makeup',
+          punchTime: makeupTime,
+          punchType: 'in',
+          status: 'matched',
+          resultLabel: '补卡审批通过',
+          locationNote: '忘记打卡',
+        }),
+      }),
+    );
+  });
+
+  it('该方向已有真实打卡（未写卡）时不创建补卡 PunchLog', async () => {
+    prisma.punchMakeup.findFirst.mockResolvedValue(record);
+    prisma._mockTx.punchMakeup.update.mockResolvedValue({});
+    prisma._mockTx.attendanceDaily.findUnique.mockResolvedValue({
+      id: 33,
+      firstPunch: new Date('2026-08-10T01:31:00.000Z'),
+      lastPunch: null,
+      punchCount: 1,
+      lateMinutes: 16,
+      earlyMinutes: 0,
+      leaveDays: new Prisma.Decimal(0),
+      unpaidLeaveDays: new Prisma.Decimal(0),
+      status: 'late',
+    });
+    prisma._mockTx.attendanceDaily.update.mockResolvedValue({
+      punchCount: 1,
+      lateMinutes: 16,
+      earlyMinutes: 0,
+      leaveDays: new Prisma.Decimal(0),
+      unpaidLeaveDays: new Prisma.Decimal(0),
+      status: 'late',
+    });
+
+    await listener.handleApproved({ instanceId: 60, workflowCode: 'punch_makeup' });
+
+    expect(prisma._mockTx.punchLog.create).not.toHaveBeenCalled();
+  });
+
+  it('撤回回滚时把对应补卡 PunchLog 置 ignored 并标记已被更新', async () => {
+    prisma.punchMakeup.findFirst.mockResolvedValue({ ...record, status: 'approved' });
+    prisma._mockTx.punchMakeup.findUnique.mockResolvedValue({ ...record, status: 'approved' });
+    prisma._mockTx.attendanceDaily.findUnique.mockResolvedValue({
+      id: 33,
+      firstPunch: makeupTime,
+      lastPunch: null,
+      punchCount: 1,
+      lateMinutes: 0,
+      earlyMinutes: 0,
+      leaveDays: new Prisma.Decimal(0),
+      unpaidLeaveDays: new Prisma.Decimal(0),
+      status: 'normal',
+    });
+    prisma._mockTx.attendanceDaily.update.mockResolvedValue({
+      punchCount: 0,
+      lateMinutes: 0,
+      earlyMinutes: 0,
+      leaveDays: new Prisma.Decimal(0),
+      unpaidLeaveDays: new Prisma.Decimal(0),
+      status: 'absent',
+    });
+
+    await listener.handleWithdrawn({ instanceId: 60, workflowCode: 'punch_makeup' });
+
+    expect(prisma._mockTx.punchLog.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          employeeNo: 'E001',
+          punchTime: makeupTime,
+          deviceNo: '补卡审批',
+          source: 'makeup',
+        },
+        data: { status: 'ignored', resultLabel: '打卡无效:此记录已被更新' },
+      }),
+    );
   });
 });

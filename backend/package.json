@@ -14,7 +14,9 @@
     "seed:demo": "dotenv -e ../.env -- tsx prisma/seed-demo-attendance.ts",
     "replay:attendance": "jest tests/attendance-sample-replay.unit.test.ts --runInBand",
     "db:reset": "dotenv -e ../.env -- prisma migrate reset --force",
-    "test:e2e": "jest --config jest.e2e.config.js --runInBand"
+    "test:e2e": "node scripts/run-e2e.js",
+    "test:e2e:legacy": "E2E_JEST_CONFIG=jest.e2e.legacy.config.js node scripts/run-e2e.js",
+    "import:company-attendance": "dotenv -e ../.env -- node scripts/company-attendance/import-company-data.js"
   },
   "dependencies": {
     "@fastify/cookie": "^9.4.0",

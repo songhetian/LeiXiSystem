@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import AppLayout from '@/components/AppLayout';
@@ -54,7 +54,19 @@ jest.mock('@arco-design/web-react', () => {
     <span data-testid="badge" data-count={count}>{children}</span>
   );
 
-  return { Layout, Menu, Avatar, Dropdown, Popover, Typography, Badge };
+  // ErrorBoundary 兜底 UI 用到 Result / Button
+  const Result = ({ title, subTitle, extra }: any) => (
+    <div data-testid="result">
+      <div>{title}</div>
+      <div>{subTitle}</div>
+      {extra}
+    </div>
+  );
+  const Button = ({ children, onClick }: any) => (
+    <button type="button" onClick={onClick}>{children}</button>
+  );
+
+  return { Layout, Menu, Avatar, Dropdown, Popover, Typography, Badge, Result, Button };
 });
 
 // 侧边栏/命令面板使用大量图标。为避免固定 mock 遗漏新图标导致渲染崩溃，
@@ -142,134 +154,91 @@ jest.mock('@/components/ProtectedRoute', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => {
+describe('AppSider — 业务域 + 页面两层', () => {
   // 域开合是 localStorage 里的本机偏好：用例之间必须清掉，
-  // 否则上一个用例展开的域会漏到下一个（曾把「点人员反而收起」测成假绿）
+  // 否则上一个用例收起的域会漏到下一个
   beforeEach(() => {
-    localStorage.removeItem('lx_side_domains');
+    localStorage.removeItem('lx_side_closed_domains');
   });
 
   /**
-   * 层级口径（2026-12-15 按内容合并拆分）：一级 = 业务域（可折叠、带图标）；
-   * 工作台是单项域，域头即直达链接；二级 = 域内分组小标题（不可点击）；
-   * 三级 = 页面（只有它能跳转）。
+   * 层级口径（2026-12-15 页面合并）：一级 = 业务域（小字标题 + 单色图标，
+   * 默认全展开、可整域收起）；二级 = 页面（唯一可跳转节点）。
+   * 合并后的多页面入口内部用 Tab 切换，Tab 不进侧栏。
    */
-  it('渲染六个业务域，默认全收起（当前页所在域强制展开）', () => {
+  it('渲染六个业务域，默认全部展开（页面直接可见）', () => {
     render(<AppSider activeKey="dashboard" />);
 
-    for (const domain of ['工作台', '审批', '人事', '考勤', '报销', '系统']) {
+    // 工作台是单项域：域头即导航链接（支持 Cmd/Ctrl+点击新标签）
+    expect(screen.getByRole('link', { name: '工作台' })).toBeInTheDocument();
+    // 其余五个域是折叠按钮
+    for (const domain of ['审批', '人事', '考勤', '报销', '系统']) {
       expect(screen.getByRole('button', { name: domain })).toBeInTheDocument();
     }
     expect(screen.queryByText('考核')).not.toBeInTheDocument();
 
-    // 工作台是单项域：域头直达，没有展开/收起两态
-    const dash = screen.getByRole('button', { name: '工作台' });
-    expect(dash).not.toHaveAttribute('aria-expanded');
-    // 考勤收起：域内页面不在 DOM
-    expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'false');
+    // 默认展开：不点域头也能看到页面
+    expect(screen.getByText('考勤报表')).toBeInTheDocument();
+    expect(screen.getByText('我的考勤')).toBeInTheDocument();
+    // 分组小标题这一层已随页面合并删除
+    expect(document.querySelector('.side-section-title')).not.toBeInTheDocument();
+    expect(document.querySelector('.side-domain')).toBeInTheDocument();
   });
 
-  it('点工作台域头直达首页（单项域不折叠）', async () => {
-    const user = userEvent.setup();
+  it('合并后侧栏入口共 23 个（原 46 个页面，新增外勤申请）', () => {
     render(<AppSider activeKey="dashboard" />);
-    await user.click(screen.getByRole('button', { name: '工作台' }));
-    expect(mockPush).toHaveBeenCalledWith('/');
+    // 工作台是单项域（域头即入口），其余五个域合计 22 个页面项（含外勤申请）
+    expect(document.querySelectorAll('.side-item')).toHaveLength(22);
+    expect(screen.getByRole('link', { name: '工作台' })).toHaveClass('is-link');
   });
 
-  it('点域头展开该域，再次点击收起（aria-expanded 同步）', async () => {
-    const user = userEvent.setup();
+  it('工作台入口是真实链接（可新标签打开），不是 button + router.push', () => {
     render(<AppSider activeKey="dashboard" />);
-
-    await user.click(screen.getByRole('button', { name: '考勤' }));
-    expect(screen.getByText('考勤日报')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'true');
-
-    await user.click(screen.getByRole('button', { name: '考勤' }));
-    expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '工作台' })).toHaveAttribute('href', '/');
   });
 
-  it('用户开合的域记在本机（localStorage），刷新后仍是这个状态', async () => {
-    localStorage.removeItem('lx_side_domains');
+  it('点域头收起该域，再次点击展开（aria-expanded 同步）', async () => {
     const user = userEvent.setup();
     render(<AppSider activeKey="dashboard" />);
 
-    await user.click(screen.getByRole('button', { name: '考勤' }));
-    expect(JSON.parse(localStorage.getItem('lx_side_domains') as string)).toContain('attendance');
-    localStorage.removeItem('lx_side_domains');
+    const head = screen.getByRole('button', { name: '考勤' });
+    expect(head).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(head);
+    expect(head).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('考勤报表')).not.toBeInTheDocument();
+
+    await user.click(head);
+    expect(head).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('考勤报表')).toBeInTheDocument();
   });
 
-  it('域内分组是小字标题，不是可点击节点（分组与入口不再混为一谈）', async () => {
-    const user = userEvent.setup();
-    render(<AppSider activeKey="dashboard" />);
-
-    await user.click(screen.getByRole('button', { name: '人事' }));
-    expect(screen.getByText('员工档案')).toHaveClass('side-section-title');
-    expect(screen.getByText('薪酬与绩效')).toHaveClass('side-section-title');
-    // 分组标题不是按钮：点不到、也不出现在可访问名里
-    expect(screen.queryByRole('button', { name: '员工档案' })).not.toBeInTheDocument();
-  });
-
-  it('组织架构/岗位挂在人事域「组织」分组下（不再压在系统或独立小域）', async () => {
-    const user = userEvent.setup();
-    render(<AppSider activeKey="dashboard" />);
-
-    await user.click(screen.getByRole('button', { name: '人事' }));
-    const section = screen.getByText('组织').closest('.side-section')!;
-    const labels = Array.from(section.querySelectorAll('.side-item')).map((el) => el.textContent);
-    expect(labels).toEqual(['组织架构', '岗位管理']);
-  });
-
-  it('绩效管理挂在人事域的「薪酬与绩效」分组，而不是自成一组或塞进薪资', async () => {
-    const user = userEvent.setup();
-    render(<AppSider activeKey="dashboard" />);
-
-    await user.click(screen.getByRole('button', { name: '人事' }));
-    const section = screen.getByText('薪酬与绩效').closest('.side-section')!;
-    const labels = Array.from(section.querySelectorAll('.side-item')).map((el) => el.textContent);
-    expect(labels).toEqual(['算薪批次', '参保管理', '工资条管理', '我的工资条', '绩效管理']);
-  });
-
-  it('审批从常用拆出独立域：个人审批流与流程配置分两组', async () => {
-    const user = userEvent.setup();
-    render(<AppSider activeKey="dashboard" />);
-
-    await user.click(screen.getByRole('button', { name: '审批' }));
-    expect(screen.getByText('我的审批')).toHaveClass('side-section-title');
-    expect(screen.getByText('流程配置')).toHaveClass('side-section-title');
-    const mine = screen.getByText('我的审批').closest('.side-section')!;
-    const labels = Array.from(mine.querySelectorAll('.side-item')).map((el) => el.textContent);
-    expect(labels).toEqual(['待办审批', '已办审批', '我的申请']);
-  });
-
-  it('排班并入考勤域：排班管理/班次/考勤组挂在「排班与班组」分组', async () => {
+  it('用户收起的域记在本机（localStorage），刷新后仍是这个状态', async () => {
     const user = userEvent.setup();
     render(<AppSider activeKey="dashboard" />);
 
     await user.click(screen.getByRole('button', { name: '考勤' }));
-    expect(screen.getByText('我的考勤')).toHaveClass('side-section-title');
-    expect(screen.getByText('排班与班组')).toHaveClass('side-section-title');
-    // 旧「排班」一级域不复存在
-    expect(screen.queryByRole('button', { name: '排班' })).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('lx_side_closed_domains') as string)).toContain('attendance');
   });
 
-  it('点击页面触发 onMenuClick（叶子 key 不变，页签/KeepAlive 上游逻辑不受影响）', async () => {
+  it('当前页面所在域即使被收起也强制展开（高亮项不被藏住）', () => {
+    localStorage.setItem('lx_side_closed_domains', JSON.stringify(['attendance']));
+    render(<AppSider activeKey="attendance-reports" />);
+
+    expect(screen.getByText('考勤报表')).toBeInTheDocument();
+    expect(screen.getByText('考勤报表').closest('.side-item')).toHaveClass('active');
+  });
+
+  it('点击页面触发 onMenuClick（key 为合并后的入口 key），且该行是真实链接', async () => {
     const user = userEvent.setup();
     const onMenuClick = jest.fn();
     render(<AppSider activeKey="dashboard" onMenuClick={onMenuClick} />);
 
-    await user.click(screen.getByRole('button', { name: '考勤' }));
-    await user.click(screen.getByText('考勤日报'));
-    expect(onMenuClick).toHaveBeenCalledWith('attendance-daily');
-  });
+    const link = screen.getByRole('link', { name: '考勤报表' });
+    expect(link).toHaveAttribute('href', '/attendance/reports');
 
-  it('高亮当前页；activeKey 变化后其所在域自动展开（不被折叠藏住）', async () => {
-    const { rerender } = render(<AppSider activeKey="dashboard" />);
-    expect(screen.queryByText('考勤日报')).not.toBeInTheDocument();
-
-    rerender(<AppSider activeKey="attendance-daily" />);
-    expect(screen.getByText('考勤日报').closest('.side-item')).toHaveClass('active');
-    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'true');
+    await user.click(link);
+    expect(onMenuClick).toHaveBeenCalledWith('attendance-reports');
   });
 
   it('按权限裁剪：无权限的页面不渲染，整域为空时连域头也不出现', () => {
@@ -277,15 +246,24 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
 
     expect(screen.getByRole('button', { name: '人事' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
-    // staff 只有 payroll:my:view，薪资页面需要 payroll:view → 该分组内相关页面全部消失
+    // 系统/报销没有任何一个可见入口 → 整域不渲染
     expect(screen.queryByRole('button', { name: '系统' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '报销' })).not.toBeInTheDocument();
+    // 薪资管理需要 payroll:view → 不可见
+    expect(screen.queryByText('薪资管理')).not.toBeInTheDocument();
+    // 我的考勤三个 Tab 都只要 attendance:view → 入口可见
+    expect(screen.getByText('我的考勤')).toBeInTheDocument();
+  });
+
+  it('带 Tab 的入口：只要有一个 Tab 有权限就显示（用户与权限）', () => {
+    render(<AppSider permissions={['system:role:view']} activeKey="dashboard" />);
+    expect(screen.getByText('用户与权限')).toBeInTheDocument();
   });
 
   it('没有权限时只剩不受限的域（工作台单项域）', () => {
     render(<AppSider permissions={[]} activeKey="dashboard" />);
     expect(screen.getByText('工作台')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '人员' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '人事' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '考勤' })).not.toBeInTheDocument();
   });
 
@@ -294,14 +272,13 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
     expect(screen.getByLabelText('搜索菜单')).toBeInTheDocument();
   });
 
-  it('已下线模块（知识库/工单客服/财务预算/OKR/公告/我的通知）不再出现', async () => {
-    const user = userEvent.setup();
+  it('已下线模块与被合并的旧入口不再出现在侧栏', () => {
     render(<AppSider />);
-    // 全展开后再断言，避免"因为折叠才看不到"的假绿
-    for (const domain of ['审批', '人事', '考勤', '报销', '系统']) {
-      await user.click(screen.getByRole('button', { name: domain }));
-    }
-    for (const gone of ['知识库', '工单客服', '财务预算', '绩效 OKR', 'OKR 目标', '公告', '我的通知', '通知设置', '考勤报表', '假期与出勤']) {
+    for (const gone of [
+      '知识库', '工单客服', '财务预算', 'OKR 目标', '我的通知', '通知设置',
+      // 这些页面已并入其它入口，只作为页内 Tab 存在
+      '打卡设备', '考勤日报', '考勤月报', '算薪批次', '员工事务',
+    ]) {
       expect(screen.queryByText(gone)).not.toBeInTheDocument();
     }
   });
@@ -312,7 +289,7 @@ describe('AppSider — 一级业务域可折叠 / 二级分组 / 页面', () => 
     expect(screen.queryByText('工作台')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '考勤' }));
-    expect(mockPush).toHaveBeenCalledWith('/attendance/punch');
+    expect(mockPush).toHaveBeenCalledWith('/attendance/mine');
   });
 });
 
@@ -340,12 +317,11 @@ describe('AppHeader', () => {
     expect(screen.getAllByTestId('dropdown').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('面包屑按「业务域 / 域内分组 / 页面」三级展开（/attendance/statistics）', () => {
-    mockPathname.current = '/attendance/statistics';
-    render(<AppHeader title="考勤统计" />);
+  it('面包屑按「业务域 / 页面」两级展开（/attendance/reports）', () => {
+    mockPathname.current = '/attendance/reports';
+    render(<AppHeader title="考勤报表" />);
     expect(screen.getByText('考勤')).toBeInTheDocument();
-    expect(screen.getByText('考勤管理')).toBeInTheDocument();
-    expect(screen.getAllByText('考勤统计').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('考勤报表').length).toBeGreaterThan(0);
   });
 
   /**
@@ -396,7 +372,9 @@ describe('AppLayout', () => {
     );
     expect(screen.getByText(/雷犀管理系统/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
-  });  it('内容区是 role=tabpanel 且 id 与页签的 aria-controls 对应（SC 4.1.2）', () => {
+  });
+
+  it('内容区是 role=tabpanel 且 id 与页签的 aria-controls 对应（SC 4.1.2）', () => {
     render(
       <AppLayout>
         <div>Content</div>
@@ -472,23 +450,95 @@ describe('AppLayout', () => {
 
   it('passes activeMenu to sider', () => {
     render(
-      <AppLayout activeMenu="attendance-daily">
+      <AppLayout activeMenu="attendance-reports">
         <div>Content</div>
       </AppLayout>,
     );
-    const item = screen.getByText(/考勤日报/i).closest('.side-item');
+    const item = screen.getByText(/考勤报表/i).closest('.side-item');
     expect(item).toHaveClass('active');
   });
 
-  it('navigates to /attendance/statistics when 考勤统计 is clicked（先展开考勤域）', async () => {
+  it('侧栏「考勤报表」是链接，href 指向合并入口 /attendance/reports', () => {
+    render(
+      <AppLayout>
+        <div>Content</div>
+      </AppLayout>,
+    );
+    expect(screen.getByRole('link', { name: '考勤报表' })).toHaveAttribute('href', '/attendance/reports');
+  });
+
+  it('桌面端点击折叠按钮切换侧栏折叠状态', async () => {
     const user = userEvent.setup();
     render(
       <AppLayout>
         <div>Content</div>
       </AppLayout>,
     );
-    await user.click(screen.getByRole('button', { name: '考勤' }));
-    await user.click(screen.getByText('考勤统计'));
-    expect(mockPush).toHaveBeenCalledWith('/attendance/statistics');
+    const toggle = screen.getByRole('button', { name: '折叠侧边栏' });
+    await user.click(toggle);
+    expect(screen.getByRole('button', { name: '展开侧边栏' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '展开侧边栏' }));
+    expect(screen.getByRole('button', { name: '折叠侧边栏' })).toBeInTheDocument();
+  });
+
+  it('移动端打开抽屉后切换到桌面端会收起抽屉，再切回移动端不残留打开态', async () => {
+    const original = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 375, configurable: true });
+    try {
+      const user = userEvent.setup();
+      render(
+        <AppLayout>
+          <div>Content</div>
+        </AppLayout>,
+      );
+      await user.click(screen.getByRole('button', { name: '菜单' }));
+      expect(document.querySelector('.drawer-mask')).toBeInTheDocument();
+
+      // 切到桌面宽度（useResponsive 有 100ms 防抖）
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      fireEvent(window, new Event('resize'));
+      await waitFor(
+        () => {
+          expect(document.querySelector('.drawer-mask')).not.toBeInTheDocument();
+          expect(screen.getByRole('button', { name: '折叠侧边栏' })).toBeInTheDocument();
+        },
+        { timeout: 1500 },
+      );
+
+      // 再切回移动端：抽屉不应自动重新打开
+      Object.defineProperty(window, 'innerWidth', { value: 375, configurable: true });
+      fireEvent(window, new Event('resize'));
+      await waitFor(
+        () => {
+          expect(screen.getByRole('button', { name: '菜单' })).toBeInTheDocument();
+        },
+        { timeout: 1500 },
+      );
+      expect(document.querySelector('.drawer-mask')).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: original, configurable: true });
+    }
+  });
+
+  it('页面子组件抛错时错误边界兜底，不白屏且保留布局框架', () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    function Bomb(): JSX.Element {
+      throw new Error('页面渲染炸了');
+    }
+    try {
+      render(
+        <AppLayout>
+          <Bomb />
+        </AppLayout>,
+      );
+      expect(screen.getByText('页面出错了')).toBeInTheDocument();
+      expect(screen.getByText('页面渲染炸了')).toBeInTheDocument();
+      // 布局框架仍在（侧栏/顶栏没有一起崩掉）
+      expect(document.querySelector('.app-sider')).toBeInTheDocument();
+      expect(document.querySelector('.app-header')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });

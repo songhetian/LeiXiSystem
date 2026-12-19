@@ -1,4 +1,4 @@
-import { Injectable, ConflictException, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Injectable, ConflictException, NotFoundException, ForbiddenException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
 import { Employee, EmployeeStatus, Prisma } from '@prisma/client';
@@ -7,6 +7,7 @@ import { beijingNow } from '../common/date.util';
 import * as ExcelJS from 'exceljs';
 import { errorCode, errorMessage } from '../common/error.util';
 import { buildSalaryPreview, type SalaryItemLike } from './salary-preview';
+import { ResignSettlementService } from './resign-settlement.service';
 
 // 员工聚合根服务（S03）：CRUD + 离职状态机 + 部门数据隔离（ADR-0010，经 DataScopeService 统一注入）
 @Injectable()
@@ -14,6 +15,7 @@ export class EmployeesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly dataScope: DataScopeService,
+    @Optional() private readonly resignSettlementService?: ResignSettlementService,
   ) {}
 
   // 薪资生效月：默认次月（发薪「本月发上月」，8 月改薪 → 9 月计薪月生效 → 10 月发放）
@@ -48,12 +50,29 @@ export class EmployeesService {
     return `EMP${String(max + 1).padStart(4, '0')}`;
   }
 
+  /** 校验考勤组存在，避免无效 attendanceGroupId 触发 Prisma P2003 变成 500 */
+  private async assertAttendanceGroupExists(attendanceGroupId: unknown) {
+    if (attendanceGroupId === undefined || attendanceGroupId === null) return;
+    const id = Number(attendanceGroupId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '考勤组无效' });
+    }
+    const group = await this.prisma.attendanceGroup.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    });
+    if (!group) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '考勤组不存在' });
+    }
+  }
+
   async create(dto: any) {
     const explicitNo = dto.employeeNo?.trim();
     const { employeeNo: _ignored, tagIds, ...rest } = dto;
     if (dto.salary !== undefined && Number(dto.salary) < 0) {
       throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '员工薪资不能为负' });
     }
+    await this.assertAttendanceGroupExists(dto.attendanceGroupId);
 
     // 自动生成工号在并发下可能命中唯一索引冲突（P2002），重新生成并重试；显式传入的工号冲突则直接抛出。
     let employeeNo = explicitNo || (await this.generateEmployeeNo());
@@ -90,6 +109,7 @@ export class EmployeesService {
       include: {
         department: { select: { id: true, name: true, parentId: true } },
         position: { select: { id: true, name: true } },
+        attendanceGroup: { select: { id: true, name: true } },
         // 邮箱归属 User 模型，随档案一并返回，供「个人资料」页展示（此前前端只能 as any 读）
         user: { select: { email: true } },
       },
@@ -170,6 +190,7 @@ export class EmployeesService {
     keyword?: string;
     departmentId?: number | string;
     positionId?: number | string;
+    attendanceGroupId?: number | string;
     status?: string;
     rating?: number | string;
     dateFrom?: string;
@@ -193,6 +214,9 @@ export class EmployeesService {
     }
     if (query.positionId !== undefined && query.positionId !== null && query.positionId !== '') {
       where.positionId = Number(query.positionId);
+    }
+    if (query.attendanceGroupId !== undefined && query.attendanceGroupId !== null && query.attendanceGroupId !== '') {
+      where.attendanceGroupId = Number(query.attendanceGroupId);
     }
     if (query.status) {
       where.status = query.status;
@@ -222,6 +246,7 @@ export class EmployeesService {
           name: true,
           departmentId: true,
           positionId: true,
+          attendanceGroupId: true,
           hireDate: true,
           resignDate: true,
           phone: true,
@@ -233,6 +258,9 @@ export class EmployeesService {
             select: { id: true, name: true, parentId: true },
           },
           position: {
+            select: { id: true, name: true },
+          },
+          attendanceGroup: {
             select: { id: true, name: true },
           },
           tagRelations: {
@@ -250,6 +278,7 @@ export class EmployeesService {
       ...emp,
       departmentName: emp.department?.name || '',
       positionName: emp.position?.name || '',
+      attendanceGroupName: emp.attendanceGroup?.name || '',
       tags: emp.tagRelations?.map((r) => r.tag) ?? [],
     }));
     return { list: formattedList, total, page: query.page, pageSize: query.pageSize };
@@ -262,6 +291,7 @@ export class EmployeesService {
       include: {
         department: true,
         position: true,
+        attendanceGroup: { select: { id: true, name: true } },
         tagRelations: { include: { tag: true } },
       },
     });
@@ -358,6 +388,7 @@ export class EmployeesService {
     if (dto.salary !== undefined && Number(dto.salary) < 0) {
       throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '员工薪资不能为负' });
     }
+    await this.assertAttendanceGroupExists(dto.attendanceGroupId);
     // tagIds 不进 employee.update 标量字段，事务内单独重建关联
     // effectiveMonth：薪资生效月，默认次月；不参与 employee.update 标量字段
     const { tagIds, effectiveMonth, ...updateDto } = dto;
@@ -436,6 +467,10 @@ export class EmployeesService {
       await this.recordChangeLogsWithTx(tx, employee.id, employee, dbData, userId, 'resign', extraLogs);
       return result;
     });
+    // 办理离职后自动执行离职结算（ADR-0044，幂等）
+    if (this.resignSettlementService) {
+      await this.resignSettlementService.settle(employee.id, userId);
+    }
     return updated;
   }
 
@@ -462,6 +497,10 @@ export class EmployeesService {
       await this.recordChangeLogsWithTx(tx, employee.id, employee, updateData, userId, 'restore');
       return result;
     });
+    // 复职/重聘：作废原离职结算单（保留历史），恢复员工后续加班/调休申请资格
+    if (this.resignSettlementService) {
+      await this.resignSettlementService.voidActiveForRehire(employee.id, userId);
+    }
     return updated;
   }
 
@@ -497,6 +536,12 @@ export class EmployeesService {
         void updated;
       }
     });
+    // 批量恢复在职：同样作废原离职结算单
+    if (status === EmployeeStatus.active && this.resignSettlementService) {
+      for (const emp of scoped) {
+        await this.resignSettlementService.voidActiveForRehire(emp.id, userId);
+      }
+    }
     return { success: scoped.length, skipped: ids.length - scoped.length };
   }
 

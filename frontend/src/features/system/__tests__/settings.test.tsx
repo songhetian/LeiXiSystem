@@ -134,9 +134,9 @@ describe('SettingsPage · 按钮级权限（T26）', () => {
   });
 
   it('admin（有 system:setting:update）保存按钮可用', async () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:setting:update'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
     render(<SettingsPage />);
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /保存更改/i })).toBeEnabled();
@@ -144,9 +144,9 @@ describe('SettingsPage · 按钮级权限（T26）', () => {
   });
 
   it('staff（无 system:setting:update）保存按钮与 Logo 上传入口不渲染', async () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 2, username: 'staff', name: '王小明', permissions: ['attendance:view'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
     render(<SettingsPage />);
     // REFACTOR_PLAN 11.6-3：按钮无权限不渲染（PermissionGate），而非禁用
     await waitFor(() => {
@@ -157,9 +157,9 @@ describe('SettingsPage · 按钮级权限（T26）', () => {
 
   it('设置列表为空时仍渲染品牌卡片（系统名称 / Logo 不依赖已存在的设置项）', async () => {    // 全新部署：库中还没有任何设置项，但品牌配置仍应可编辑并保存（bulkUpdate 自带 upsert）
     (settingsApi.list as jest.Mock).mockResolvedValue({ code: 0, data: [] });
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:setting:update'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     render(<SettingsPage />);
 
@@ -171,9 +171,9 @@ describe('SettingsPage · 按钮级权限（T26）', () => {
 
   it('设置列表返回业务错误(code!==0)时展示错误态，而非「暂无系统设置项」', async () => {
     (settingsApi.list as jest.Mock).mockResolvedValue({ code: 500, message: '设置读取失败' });
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:setting:update'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     render(<SettingsPage />);
 
@@ -187,9 +187,9 @@ describe('SettingsPage · 按钮级权限（T26）', () => {
 
   it('设置列表加载失败时展示错误态与重试，品牌卡片仍可编辑', async () => {
     (settingsApi.list as jest.Mock).mockRejectedValueOnce(new Error('设置加载失败'));
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:setting:update'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
 
     render(<SettingsPage />);
 
@@ -264,9 +264,9 @@ describe('SettingsPage · 设置项控件化', () => {
     clearDataCache();
     (settingsApi.list as jest.Mock).mockResolvedValue({ code: 0, data: typedSettings });
     (settingsApi.bulkUpdate as jest.Mock).mockResolvedValue({ code: 0 });
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:setting:update'] },
-    });
+    }); return typeof sel === 'function' ? sel(state) : state; });
   });
 
   it('布尔项渲染开关（已关），文本项仍是输入框', async () => {

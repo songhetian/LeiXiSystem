@@ -185,6 +185,47 @@ describe('DistributedLockService - Redis 抢锁与释放', () => {
     expect(metrics.recordLockAcquire).toHaveBeenCalledWith('attendance:monthly', true);
   });
 
+  it('长 TTL 锁续期用 Lua 原子比对并延长（不先 GET 再 PEXPIRE）', async () => {
+    jest.useFakeTimers();
+    try {
+      const client = {
+        set: jest.fn().mockResolvedValue('OK'),
+        eval: jest.fn().mockResolvedValue(1),
+        get: jest.fn(),
+        pexpire: jest.fn(),
+      };
+      const redis = createRedis({ isEnabled: true, client });
+      const service = new DistributedLockService(redis, metrics);
+      let releaseFn!: (v: string) => void;
+      const promise = service.withLock(
+        'attendance:monthly',
+        30_000,
+        () => new Promise<string>((resolve) => { releaseFn = resolve; }),
+      );
+      // 等抢锁的微任务跑完（进入 fn 并注册续期定时器）
+      await Promise.resolve();
+      await Promise.resolve();
+
+      jest.advanceTimersByTime(10_000);
+      await Promise.resolve();
+
+      expect(client.eval).toHaveBeenCalledWith(
+        expect.stringContaining("redis.call('pexpire'"),
+        1,
+        'lock:attendance:monthly',
+        expect.any(String),
+        '30000',
+      );
+      expect(client.get).not.toHaveBeenCalled();
+      expect(client.pexpire).not.toHaveBeenCalled();
+
+      releaseFn('ok');
+      await expect(promise).resolves.toBe('ok');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('fn 抛错时仍在 finally 中释放 Redis 锁', async () => {
     const client = { set: jest.fn().mockResolvedValue('OK'), eval: jest.fn().mockResolvedValue(1) };
     const redis = createRedis({ isEnabled: true, client });

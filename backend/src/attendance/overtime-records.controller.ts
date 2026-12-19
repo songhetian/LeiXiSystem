@@ -3,7 +3,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionGuard } from '../auth/permission.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
 import { VacationService } from './vacation.service';
-import { CreateOvertimeDto, OvertimeActionDto } from './dto/overtime-record.dto';
+import { CreateOvertimeDto, OvertimeActionDto, ChooseOvertimeCompensationDto } from './dto/overtime-record.dto';
 import type { RequestContext } from '../types/fastify';
 
 @Controller('overtime-records')
@@ -48,6 +48,7 @@ export class OvertimeRecordsController {
       endTime: body.endTime,
       hours: Number(body.hours),
       reason: body.reason,
+      compensation: body.compensation,
     }, req!.user.id);
     return { code: 0, data: record };
   }
@@ -67,6 +68,23 @@ export class OvertimeRecordsController {
   @RequirePermission('attendance:manage')
   async approve(@Param('id') id: string, @Body() body: OvertimeActionDto, @Req() req: RequestContext) {
     const data = await this.vacationService.approveOvertime(parseInt(id), req!.user.id, body.comment);
+    return { code: 0, data };
+  }
+
+  @Post(':id/compensation')
+  @HttpCode(200)
+  // 保留待选的已批加班：本人或人事在月报确认前选择转调休/转加班费
+  @RequirePermission(['personal:overtime:apply', 'attendance:manage'])
+  async chooseCompensation(
+    @Param('id') id: string,
+    @Body() body: ChooseOvertimeCompensationDto,
+    @Req() req: RequestContext,
+  ) {
+    const data = await this.vacationService.chooseOvertimeCompensation({
+      overtimeId: parseInt(id),
+      compensation: body.compensation,
+      userId: req!.user.id,
+    });
     return { code: 0, data };
   }
 

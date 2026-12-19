@@ -6,7 +6,7 @@ import { buildDaily, type Shift, type PunchLog } from '../src/attendance/engine/
 describe('S07 · 考勤规则引擎（纯函数）', () => {
   const dayShift: Shift = { start: '08:00', end: '17:00', isNextDay: false };
 
-  it('正常班次 → status=normal, late=0, overtime=0', () => {
+  it('正常班次 → status=normal, late=0, early=0', () => {
     const r = buildDaily(
       [{ time: '08:00' }, { time: '17:00' }],
       dayShift,
@@ -14,7 +14,6 @@ describe('S07 · 考勤规则引擎（纯函数）', () => {
     expect(r.status).toBe('normal');
     expect(r.lateMinutes).toBe(0);
     expect(r.earlyMinutes).toBe(0);
-    expect(r.overtimeMinutes).toBe(0);
     expect(r.punchCount).toBe(2);
     expect(r.firstPunch).toBe('08:00');
     expect(r.lastPunch).toBe('17:00');
@@ -38,13 +37,13 @@ describe('S07 · 考勤规则引擎（纯函数）', () => {
     expect(r.status).toBe('early');
   });
 
-  it('加班60分钟 → overtimeMinutes=60', () => {
+  it('超出下班时间打卡 → 仍判 normal（引擎不再产出加班时长，ADR-0041）', () => {
     const r = buildDaily(
       [{ time: '08:00' }, { time: '18:00' }],
       dayShift,
     );
-    expect(r.overtimeMinutes).toBe(60);
     expect(r.status).toBe('normal');
+    expect(r.workMinutes).toBe(600);
   });
 
   it('迟到+早退 → status=late_early', () => {
@@ -78,6 +77,37 @@ describe('S07 · 考勤规则引擎（纯函数）', () => {
     expect(r.punchCount).toBe(0);
   });
 
+  describe('单次打卡（缺卡）不再误判成严重早退/迟到', () => {
+    it('只打上班卡（08:00）→ 缺下班卡方向，不凭空算出 540 分钟早退', () => {
+      const r = buildDaily([{ time: '08:00' }], dayShift);
+      expect(r.lateMinutes).toBe(0);
+      expect(r.earlyMinutes).toBe(0);
+      expect(r.workMinutes).toBe(0);
+      expect(r.status).toBe('normal');
+    });
+
+    it('只打上班卡但迟到（08:30）→ 记迟到 30 分钟，不记早退', () => {
+      const r = buildDaily([{ time: '08:30' }], dayShift);
+      expect(r.lateMinutes).toBe(30);
+      expect(r.earlyMinutes).toBe(0);
+      expect(r.status).toBe('late');
+    });
+
+    it('只打下班卡且早走（16:30）→ 记早退 30 分钟，不记迟到', () => {
+      const r = buildDaily([{ time: '16:30' }], dayShift);
+      expect(r.lateMinutes).toBe(0);
+      expect(r.earlyMinutes).toBe(30);
+      expect(r.status).toBe('early');
+    });
+
+    it('跨天班次只打上班卡（22:00）→ 正常，不按次日 06:00 算出早退', () => {
+      const r = buildDaily([{ time: '22:00' }], { start: '22:00', end: '06:00', isNextDay: true });
+      expect(r.lateMinutes).toBe(0);
+      expect(r.earlyMinutes).toBe(0);
+      expect(r.status).toBe('normal');
+    });
+  });
+
   describe('跨天班次（夜班）', () => {
     const nightShift: Shift = { start: '22:00', end: '06:00', isNextDay: true };
 
@@ -91,13 +121,13 @@ describe('S07 · 考勤规则引擎（纯函数）', () => {
       expect(r.lastPunch).toBe('06:00');
     });
 
-    it('跨天班次加班10分钟 → overtimeMinutes=10', () => {
+    it('跨天班次延后 10 分钟下班 → 仍判 normal（不产出加班时长）', () => {
       const r = buildDaily(
         [{ time: '22:00' }, { time: '06:10' }],
         nightShift,
       );
-      expect(r.overtimeMinutes).toBe(10);
       expect(r.status).toBe('normal');
+      expect(r.earlyMinutes).toBe(0);
     });
 
     it('跨天班次迟到20分钟（晚上22:20才到）→ lateMinutes=20', () => {

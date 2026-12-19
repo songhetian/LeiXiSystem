@@ -36,6 +36,9 @@ const mockPrisma: any = {
   position: {
     findMany: jest.fn(),
   },
+  attendanceGroup: {
+    findUnique: jest.fn(),
+  },
   // email 归属 User 模型，个人资料修改会走 user.update
   user: {
     update: jest.fn(),
@@ -812,6 +815,29 @@ describe('EmployeesService (敏感字段)', () => {
     });
   });
 
+  describe('restore（复职）', () => {
+    it('复职时作废原离职结算单（保留历史），恢复后续申请资格', async () => {
+      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [], selfEmployeeId: null });
+      mockPrisma.employee.findUnique.mockResolvedValue({
+        id: 1,
+        name: '张三',
+        departmentId: 1,
+        status: 'resigned',
+        resignDate: new Date('2026-08-27'),
+      });
+      mockPrisma.employee.update.mockResolvedValue({ id: 1, status: 'active', resignDate: null });
+      mockPrisma.employeeChangeLog.createMany.mockResolvedValue({ count: 2 });
+      const resignSettlementService = {
+        voidActiveForRehire: jest.fn().mockResolvedValue({ voided: 1 }),
+      };
+      const svc = new EmployeesService(mockPrisma, mockDataScope, resignSettlementService as any);
+
+      await svc.restore(1, 999);
+
+      expect(resignSettlementService.voidActiveForRehire).toHaveBeenCalledWith(1, 999);
+    });
+  });
+
   describe('updateMyProfile（个人档案）错误码语义', () => {
     it('未找到员工档案时应报「员工不存在」，不得复用 1004（员工已离职）', async () => {
       mockPrisma.employee.findFirst.mockResolvedValue(null);
@@ -897,4 +923,70 @@ describe('EmployeesService (敏感字段)', () => {
       expect(result.delta).toBe(1000);
     });
   });
+
+describe('EmployeesService - 考勤组字段', () => {
+  let service: EmployeesService;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new EmployeesService(mockPrisma, mockDataScope);
+    mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [], selfEmployeeId: null });
+  });
+
+  it('列表按考勤组筛选并返回 attendanceGroupName', async () => {
+    mockPrisma.employee.findMany.mockResolvedValue([
+      { id: 1, name: '张三', attendanceGroupId: 3, attendanceGroup: { id: 3, name: '早班组' } },
+    ]);
+    mockPrisma.employee.count.mockResolvedValue(1);
+    const result = await service.list(1, { page: 1, pageSize: 20, attendanceGroupId: 3 });
+    const args = mockPrisma.employee.findMany.mock.calls[0][0];
+    expect(args.where.attendanceGroupId).toBe(3);
+    expect(args.select.attendanceGroup).toEqual({ select: { id: true, name: true } });
+    expect(result.list[0].attendanceGroupName).toBe('早班组');
+  });
+
+  it('详情返回考勤组信息', async () => {
+    mockPrisma.employee.findUnique.mockResolvedValue({
+      id: 1,
+      name: '张三',
+      departmentId: 1,
+      attendanceGroupId: 3,
+      attendanceGroup: { id: 3, name: '早班组' },
+      tagRelations: [],
+    });
+    const result = await service.detail(1, 1);
+    expect(mockPrisma.employee.findUnique.mock.calls[0][0].include.attendanceGroup).toBeTruthy();
+    expect(result.attendanceGroup).toEqual({ id: 3, name: '早班组' });
+  });
+
+  it('新增/更新时校验考勤组存在，不存在返回 400', async () => {
+    mockPrisma.attendanceGroup.findUnique.mockResolvedValue(null);
+    await expect(
+      service.create({
+        employeeNo: 'E900',
+        name: '新员工',
+        departmentId: 1,
+        hireDate: '2026-01-01',
+        attendanceGroupId: 999,
+      }),
+    ).rejects.toMatchObject({ response: { code: ERROR_CODES.PARAM_INVALID } });
+    expect(mockPrisma.employee.create).not.toHaveBeenCalled();
+  });
+
+  it('更新时允许把考勤组清空（null）', async () => {
+    mockPrisma.employee.findUnique.mockResolvedValue({
+      id: 1,
+      name: '张三',
+      departmentId: 1,
+      attendanceGroupId: 3,
+      salary: 10000,
+      status: 'active',
+    });
+    mockPrisma.employee.update.mockResolvedValue({ id: 1, attendanceGroupId: null });
+    await service.update(1, { attendanceGroupId: null }, 1);
+    expect(mockPrisma.attendanceGroup.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.employee.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ attendanceGroupId: null }) }),
+    );
+  });
+});
 });

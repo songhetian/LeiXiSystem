@@ -136,6 +136,39 @@ describe('MySchedulePage（我的排班）', () => {
     );
   });
 
+  it('概览统计：排班天数、工时（跨夜班按 24h 补）、休息日与今日班次', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-10T02:00:00Z'));
+    (attendanceApi.getMyScheduleList as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        list: [
+          { id: 1, workDate: '2026-11-02', shift: dayShift },
+          {
+            id: 2,
+            workDate: '2026-11-03',
+            shift: { ...dayShift, id: 2, name: '夜班', startTime: '22:00', endTime: '06:00' },
+          },
+        ],
+        total: 2,
+        page: 1,
+        pageSize: 400,
+      },
+    });
+
+    render(<MySchedulePage />);
+
+    const stat = (label: string) => screen.getByText(label).parentElement?.textContent ?? '';
+    // 概览卡在加载前就渲染（值先为 0），等数据落地后再断言
+    await waitFor(() => expect(stat('本月排班')).toBe('本月排班2天'));
+    // 白班 9h + 夜班 8h（22:00-06:00 跨夜）= 17h
+    expect(stat('本月工时')).toBe('本月工时17小时');
+    // 11 月 30 天 - 2 天排班 = 28 天休息
+    expect(stat('休息日')).toBe('休息日28天');
+    // 今日（11-10）无排班
+    expect(stat('今日班次')).toBe('今日班次休息');
+  });
+
   it('加载失败展示错误与重试，重试成功后正常渲染', async () => {
     (attendanceApi.getMyScheduleList as jest.Mock).mockResolvedValueOnce({
       code: 500,

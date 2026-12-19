@@ -62,10 +62,31 @@ export class ApprovalReconcilerService {
       },
     });
 
+    // 有事务性发件箱（event_outbox）时，终态事件由发件箱可靠投递；
+    // 这里只补偿「发件箱里没有对应事件」的历史实例（发件箱上线前的存量 / 绕过发件箱的旧路径），
+    // 否则每 10 分钟会重复重发最近 1 小时的所有终态事件，形成事件风暴。
+    let outboxInstanceIds = new Set<number>();
+    const outbox = (this.prisma as any).eventOutbox;
+    if (outbox?.findMany) {
+      const rows = await outbox.findMany({
+        where: {
+          eventName: { in: ['approval.approved', 'approval.rejected', 'approval.withdrawn'] },
+          createdAt: { gte: since },
+        },
+        select: { payload: true },
+      });
+      outboxInstanceIds = new Set(
+        (rows ?? [])
+          .map((r: any) => Number(r?.payload?.instanceId))
+          .filter((id: number) => Number.isFinite(id)),
+      );
+    }
+
     let emitted = 0;
     for (const inst of instances) {
       const eventName = this.statusToEvent(inst.status);
       if (!eventName) continue;
+      if (outboxInstanceIds.has(inst.id)) continue;
 
       this.eventEmitter.emit(eventName, {
         instanceId: inst.id,

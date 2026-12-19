@@ -1,5 +1,6 @@
 ﻿'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
@@ -85,7 +86,7 @@ export default function ApprovalDetailPage() {
         // 审批完成后强制重拉详情（绕过缓存取最新状态与审批记录）
         revalidate();
       } else {
-        Message.error(result.message || '操作失败');
+        notifyError(result, '操作失败');
       }
     } catch (e) {
       Message.error('操作失败');

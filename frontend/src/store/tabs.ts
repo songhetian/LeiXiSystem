@@ -54,12 +54,15 @@ export const useTabsStore = create<TabsState>((set) => ({
       return { tabs: capTabs(ensureUnique(state.tabs, path, label)) };
     }),
   removeTab: (path) =>
-    set((state) => ({
-      tabs: state.tabs.filter((t) => t.path !== path),
-    })),
+    set((state) => {
+      // 固定页签（工作台/个人中心）不可关闭
+      if (FIXED_PATHS.includes(path)) return state;
+      return { tabs: state.tabs.filter((t) => t.path !== path) };
+    }),
   closeOthers: (path) =>
     set((state) => ({
-      tabs: state.tabs.filter((t) => t.path === path || t.path === DEFAULT_TAB.path),
+      // 固定页签不参与关闭其他（与 PageTabs 的不可关闭口径一致）
+      tabs: state.tabs.filter((t) => t.path === path || FIXED_PATHS.includes(t.path)),
     })),
   closeAll: () => set({ tabs: [DEFAULT_TAB] }),
 }));

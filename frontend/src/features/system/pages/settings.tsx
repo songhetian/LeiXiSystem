@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useEffect, useMemo } from 'react';
 import { Message, Card, Input, Button, Space, Upload, InputNumber, Select, Switch, TimePicker } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -8,8 +9,7 @@ import { PermissionGate } from '@/components/PermissionGate';
 import { settingsApi, SystemSetting } from '@/services/settings';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { useSystemInfo } from '@/hooks/use-system-info';
-import { useAccentStore } from '@/store/accent';
-import { useThemeStore } from '@/store/theme';
+import { useAccent, useTheme } from '@/hooks/use-app-state';
 import { ACCENT_PRESETS, resolveAccentId } from '@/lib/theme-accent';
 import {
   formatDurationValue,
@@ -63,7 +63,7 @@ function SettingField({
   const control = resolveSettingControl(setting.key);
   const placeholder = setting.label || setting.key;
   // 色块取当前主题档（暗色用 preset.dark，否则色块暗到看不出色相）
-  const resolvedTheme = useThemeStore((s) => s.resolved);
+  const { resolved: resolvedTheme } = useTheme();
 
   if (control.kind === 'switch') {
     return (
@@ -201,6 +201,7 @@ const ACTIVE_ATTENDANCE_KEYS = new Set([
 ]);
 
 export default function SettingsPage() {
+  const { setAccent } = useAccent();
   const [saving, setSaving] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   // 品牌信息独立状态（系统名称 / Logo），不依赖数据库已有记录，保存时 upsert 创建
@@ -304,14 +305,14 @@ export default function SettingsPage() {
         // 主题色是「所见即所得」的配置：存库成功后立刻应用到本机，
         // 否则管理员改完要刷新页面才看得到效果，会以为没生效。
         if (merged.some((item) => item.key === 'themeColor')) {
-          useAccentStore.getState().setAccent(values['themeColor']);
+          setAccent(values['themeColor']);
         }
         Message.success('保存成功');
         revalidate();
         // 强制刷新 system:public:info 共享缓存，让标签页标题 / 侧边栏随后读到新值
         await revalidateSystemInfo();
       } else {
-        Message.error(res.message || '保存失败');
+        notifyError(res, '保存失败');
       }
     } catch {
       Message.error('保存失败');
@@ -342,7 +343,7 @@ export default function SettingsPage() {
               {/* Logo 图标（当前效果） */}
               <div className="lx-brand-logo">
                 {brandLogo ? (
-                  <img src={resolveFileUrl(brandLogo)} alt="Logo" className="lx-brand-logo-img" />
+                  <img src={resolveFileUrl(brandLogo)} alt="Logo" width={40} height={40} className="lx-brand-logo-img" />
                 ) : (
                   <span>{(brandName || '雷').charAt(0)}</span>
                 )}

@@ -104,7 +104,7 @@ export default function ReimbursementSettingsPage() {
           Message.success('更新成功');
           setModalVisible(false);
           revalidateTypes();
-        } else Message.error(res.message || '更新失败');
+        } else notifyError(res, '更新失败');
       } else {
         const res = await reimbursementApi.createType({
           name: values.name,
@@ -114,7 +114,7 @@ export default function ReimbursementSettingsPage() {
           Message.success('创建成功');
           setModalVisible(false);
           revalidateTypes();
-        } else Message.error(res.message || '创建失败');
+        } else notifyError(res, '创建失败');
       }
     } catch (e) {
       notifyError(e, '操作失败');
@@ -129,7 +129,7 @@ export default function ReimbursementSettingsPage() {
       if (res.code === 0) {
         Message.success('删除成功');
         revalidateTypes();
-      } else Message.error(res.message || '删除失败');
+      } else notifyError(res, '删除失败');
     } catch (e) {
       notifyError(e, '删除失败');
     }
@@ -171,7 +171,7 @@ export default function ReimbursementSettingsPage() {
           Message.success('更新成功');
           setExpenseVisible(false);
           revalidateExpense();
-        } else Message.error(res.message || '更新失败');
+        } else notifyError(res, '更新失败');
       } else {
         const res = await reimbursementApi.createExpenseType({
           name: values.name,
@@ -182,7 +182,7 @@ export default function ReimbursementSettingsPage() {
           Message.success('创建成功');
           setExpenseVisible(false);
           revalidateExpense();
-        } else Message.error(res.message || '创建失败');
+        } else notifyError(res, '创建失败');
       }
     } catch (e) {
       notifyError(e, '操作失败');
@@ -197,7 +197,7 @@ export default function ReimbursementSettingsPage() {
       if (res.code === 0) {
         Message.success('删除成功');
         revalidateExpense();
-      } else Message.error(res.message || '删除失败');
+      } else notifyError(res, '删除失败');
     } catch (e) {
       notifyError(e, '删除失败');
     }

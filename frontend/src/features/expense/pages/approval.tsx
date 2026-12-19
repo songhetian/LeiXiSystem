@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -78,7 +79,15 @@ export default function ExpenseApprovalPage() {
   const cacheKey = `expense:approvals:${pagination.current}:${pagination.pageSize}`;
   const { data: res, loading, error, revalidate } = useCachedData<ApprovalListEnvelope>(
     cacheKey,
-    () => reimbursementApi.getPendingApprovals({ page: pagination.current, pageSize: pagination.pageSize }),
+    async () => {
+      const envelope = await reimbursementApi.getPendingApprovals({
+        page: pagination.current,
+        pageSize: pagination.pageSize,
+      });
+      // 业务码非 0 视为失败，避免被渲染成「暂无待审批」
+      if (envelope.code !== 0) throw new Error(envelope.message || '待审批列表读取失败');
+      return envelope;
+    },
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];
@@ -138,7 +147,7 @@ export default function ExpenseApprovalPage() {
         setDetailVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       Message.error('操作失败');
@@ -256,7 +265,7 @@ export default function ExpenseApprovalPage() {
         style={{ width: 680 }}
       >
         {detailLoading ? (
-          <div className="text-center py-10">加载中...</div>
+          <div className="text-center py-10">加载中…</div>
         ) : currentItem ? (
           <>
             <Descriptions

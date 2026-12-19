@@ -52,8 +52,12 @@ export class FilesController {
     if (!file) {
       throw new BadRequestException({ code: 4000, message: '请选择文件' });
     }
-    const buffer = await file.toBuffer();
-    const result = await this.filesService.save(buffer, file.filename || 'file', bizType || 'common');
+    // 流式落盘，避免大文件整体读入内存
+    const result = await this.filesService.saveStream(
+      file.file,
+      file.filename || 'file',
+      bizType || 'common',
+    );
     return { code: 0, message: '上传成功', data: result };
   }
 

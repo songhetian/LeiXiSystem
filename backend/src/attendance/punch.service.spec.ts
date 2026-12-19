@@ -39,6 +39,10 @@ function createMockPrisma() {
     attendanceLocation: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    attendanceFieldWork: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
   } as any;
 }
 
@@ -902,28 +906,67 @@ describe('PunchService - 打卡位置校验', () => {
     expect(result.status).toBe('normal');
   });
 
-  it('明显超出围栏且未填原因时抛 400，且不写任何考勤数据', async () => {
+  it('明显超出围栏且无外勤审批时抛 400，且不写任何考勤数据', async () => {
     const payload = await catchPayload(() => service.clockIn(10, { location: { latitude: 31, longitude: 120 } }));
 
-    expect(payload.code).toBe(ERROR_CODES.PUNCH_LOCATION_NOTE_REQUIRED);
-    expect(messageOf(payload.code)).toBe('打卡位置异常，请填写原因后再打卡');
+    expect(payload.code).toBe(ERROR_CODES.PUNCH_FIELD_WORK_APPROVAL_REQUIRED);
+    expect(payload.message).toBe('外勤打卡需要审批，请先提交外出或出差申请');
     expect(prisma.attendanceDaily.upsert).not.toHaveBeenCalled();
     expect(prisma.punchLog.create).not.toHaveBeenCalled();
   });
 
-  it('超出围栏但填了原因时允许打卡，标记 outside 待审并留存说明', async () => {
+  it('超出围栏但有待审批外出/出差申请时提示待生效', async () => {
+    prisma.attendanceFieldWork.findMany.mockResolvedValue([]);
+    prisma.attendanceFieldWork.findFirst.mockResolvedValue({ id: 1 });
+
+    const payload = await catchPayload(() =>
+      service.clockIn(10, { location: { latitude: 31, longitude: 120 } }),
+    );
+
+    expect(payload.code).toBe(ERROR_CODES.PUNCH_FIELD_WORK_APPROVAL_REQUIRED);
+    expect(payload.message).toBe('外勤打卡待生效，外出、出差审批未提交或未通过');
+    expect(prisma.punchLog.create).not.toHaveBeenCalled();
+  });
+
+  it('超出围栏但有已通过外出审批时允许打卡，写入外勤标记且不进待审队列', async () => {
+    prisma.attendanceFieldWork.findMany.mockResolvedValue([
+      { id: 2, type: 'outing', status: 'approved' },
+    ]);
+
     const result = await service.clockIn(10, {
-      location: { latitude: 31, longitude: 120, accuracy: 20, note: '外出拜访客户，已报备' },
+      location: { latitude: 31, longitude: 120, accuracy: 20, address: '石家庄市长安区' },
       clientIp: '8.8.8.8',
     });
 
     expect(result.location.status).toBe('outside');
-    expect(result.location.needsReview).toBe(true);
     expect(prisma.punchLog.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           locationStatus: 'outside',
-          locationNote: '外出拜访客户，已报备',
+          fieldWorkType: 'outing',
+          resultLabel: '外出\n外勤',
+          locationReviewStatus: null,
+          address: '石家庄市长安区',
+          latitude: 31,
+          longitude: 120,
+        }),
+      }),
+    );
+  });
+
+  it('超出围栏且同时有出差与外出审批时优先按出差处理', async () => {
+    prisma.attendanceFieldWork.findMany.mockResolvedValue([
+      { id: 2, type: 'outing', status: 'approved' },
+      { id: 3, type: 'trip', status: 'approved' },
+    ]);
+
+    await service.clockIn(10, { location: { latitude: 31, longitude: 120 } });
+
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          fieldWorkType: 'trip',
+          resultLabel: '出差\n外勤',
         }),
       }),
     );
@@ -988,7 +1031,7 @@ describe('PunchService - 打卡位置校验', () => {
       service.clockOut(10, { location: { latitude: 31, longitude: 120 } }),
     );
 
-    expect(payload.code).toBe(ERROR_CODES.PUNCH_LOCATION_NOTE_REQUIRED);
+    expect(payload.code).toBe(ERROR_CODES.PUNCH_FIELD_WORK_APPROVAL_REQUIRED);
     expect(prisma.attendanceDaily.update).not.toHaveBeenCalled();
     expect(prisma.punchLog.create).not.toHaveBeenCalled();
   });

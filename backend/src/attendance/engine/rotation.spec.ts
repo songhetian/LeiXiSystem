@@ -28,4 +28,31 @@ describe('排班轮转 resolveRotationShift', () => {
   it('天数非法时按第 0 天处理，不抛异常', () => {
     expect(resolveRotationShift({ shiftIds: [5] }, Number.NaN)).toBe(5);
   });
+
+  it('周期天数非法（0 / 负数 / NaN）时回退为序列长度', () => {
+    const plan = { shiftIds: [1, 2, 3] };
+    expect(resolveRotationShift({ ...plan, cycleDays: 0 }, 3)).toBe(1);
+    expect(resolveRotationShift({ ...plan, cycleDays: -2 }, 3)).toBe(1);
+    expect(resolveRotationShift({ ...plan, cycleDays: Number.NaN }, 3)).toBe(1);
+  });
+
+  it('周期天数带小数时向下取整', () => {
+    const plan = { shiftIds: [1, 2, 3], cycleDays: 2.9 };
+    expect([0, 1, 2, 3].map((i) => resolveRotationShift(plan, i))).toEqual([1, 2, 1, 2]);
+  });
+
+  it('负天数按第 0 天处理；小数天数向下取整', () => {
+    expect(resolveRotationShift({ shiftIds: [1, 2, 3] }, -1)).toBe(1);
+    expect(resolveRotationShift({ shiftIds: [1, 2, 3] }, 1.9)).toBe(2);
+  });
+
+  it('天数 Infinity / 极大值不抛异常（Infinity 返回 null，大数按周期循环）', () => {
+    expect(resolveRotationShift({ shiftIds: [1, 2, 3] }, Number.POSITIVE_INFINITY)).toBeNull();
+    expect(resolveRotationShift({ shiftIds: [1, 2, 3] }, 1_000_000)).toBe(2); // 1000000 % 3 = 1 → 第 2 个
+  });
+
+  it('序列全为非法 id 时返回 null；重复 id 保留', () => {
+    expect(resolveRotationShift({ shiftIds: [0, -1, 2.5] }, 0)).toBeNull();
+    expect(resolveRotationShift({ shiftIds: [7, 7, 8] }, 1)).toBe(7);
+  });
 });

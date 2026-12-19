@@ -1,16 +1,14 @@
-﻿'use client';
+'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
-import { Tabs, Button, Space, Modal, Input, Message } from '@arco-design/web-react';
+import { Button, Space, Modal, Input, Message } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
 import { APPROVAL_RECORD_STATUS as approvalStatusMap } from '@/features/approval/lib/status-maps';
 import ProTable, { ProTableColumn } from '@/components/ProTable';
-import { approvalApi, TodoItem, SubmissionItem } from '@/services/approval';
+import { approvalApi, TodoItem } from '@/services/approval';
 import { useCachedData } from '@/hooks/use-cached-data';
-
-const TabPane = Tabs.TabPane;
-
 
 // 分页接口的数据体（code/message 外壳已在 fetcher 中解包）
 interface PageData<T> {
@@ -20,11 +18,13 @@ interface PageData<T> {
   total: number;
 }
 
+/**
+ * 待办审批列表。
+ * 页面级 Tab（待办 / 已办 / 我的申请）由 approval/mine.tsx 的 MergedTabs 承担，
+ * 本组件不再自带 Tabs —— 否则会出现 Tab 套 Tab，且「我的申请」在内外两层各有一份。
+ */
 export default function ApprovalTodoPage() {
-  const [activeTab, setActiveTab] = useState('todos');
-
-  // SWR 共享缓存：待办 / 我的申请两个列表各一个 hook，翻页参数编入 cacheKey 自动重拉；
-  // 两个 Tab 挂载即预取（SWR 语义），切换 Tab 不再手动触发请求
+  // SWR 共享缓存：翻页参数编入 cacheKey 自动重拉
   const [todoPagination, setTodoPagination] = useState({ current: 1, pageSize: 20, total: 0 });
   const { data: todoData, loading: todoLoading, error: todoError, revalidate: revalidateTodos } = useCachedData<PageData<TodoItem>>(
     `approval:todo:${todoPagination.current}:${todoPagination.pageSize}`,
@@ -39,36 +39,15 @@ export default function ApprovalTodoPage() {
     ? { current: todoData.page, pageSize: todoData.pageSize, total: todoData.total }
     : todoPagination;
 
-  const [submissionPagination, setSubmissionPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const { data: submissionData, loading: submissionLoading, error: submissionError, revalidate: revalidateSubmissions } = useCachedData<PageData<SubmissionItem>>(
-    `approval:submissions:${submissionPagination.current}:${submissionPagination.pageSize}`,
-    async () => {
-      const result = await approvalApi.listMySubmissions({ page: submissionPagination.current, pageSize: submissionPagination.pageSize });
-      if (result.code === 0 && result.data) return result.data;
-      throw new Error(result.message || '获取申请列表失败');
-    },
-  );
-  const submissionPageResult = submissionData
-    ? { current: submissionData.page, pageSize: submissionData.pageSize, total: submissionData.total }
-    : submissionPagination;
-
   const [actionModalVisible, setActionModalVisible] = useState(false);
   const [actionType, setActionType] = useState<'approve' | 'reject'>('approve');
   const [currentTodo, setCurrentTodo] = useState<TodoItem | null>(null);
   const [comment, setComment] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
 
-  const handleTabChange = (key: string) => {
-    setActiveTab(key);
-  };
-
   const handleTodoPageChange = (page: number, pageSize: number) => {
     // 携带上次响应的 total，避免加载新页时页码条闪为 0
     setTodoPagination({ ...todoPageResult, current: page, pageSize });
-  };
-
-  const handleSubmissionPageChange = (page: number, pageSize: number) => {
-    setSubmissionPagination({ ...submissionPageResult, current: page, pageSize });
   };
 
   const openApproveModal = (item: TodoItem) => {
@@ -101,7 +80,7 @@ export default function ApprovalTodoPage() {
         // 审批完成后强制刷新待办列表（绕过缓存拉最新数据）
         revalidateTodos();
       } else {
-        Message.error(result.message || '操作失败');
+        notifyError(result, '操作失败');
       }
     } catch (e) {
       Message.error('操作失败');
@@ -157,59 +136,24 @@ export default function ApprovalTodoPage() {
     },
   ];
 
-  const submissionColumns: ProTableColumn[] = [
-    { title: '标题', dataIndex: 'title', width: 200 },
-    { title: '审批流', dataIndex: 'workflowName', width: 120 },
-    { title: '当前节点', dataIndex: 'currentNodeName', width: 120 },
-    { title: '提交时间', dataIndex: 'submitTime', width: 160 },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 100,
-      render: (value: string) => <StatusTag status={value} statusMap={approvalStatusMap} />,
-    },
-  ];
-
   return (
-    <PageContainer >
-      <Tabs activeTab={activeTab} onChange={handleTabChange}>
-        <TabPane key="todos" title="待办审批">
-          <div className="pro-card">
-            <ProTable
-              columns={todoColumns}
-              data={todoData?.list ?? []}
-              rowKey="id"
-              loading={todoLoading}
-              error={todoError}
-              onRetry={revalidateTodos}
-              pagination={{
-                current: todoPageResult.current,
-                pageSize: todoPageResult.pageSize,
-                total: todoPageResult.total,
-              }}
-              onPageChange={handleTodoPageChange}
-            />
-          </div>
-        </TabPane>
-        <TabPane key="submissions" title="我的申请">
-          <div className="pro-card">
-            <ProTable
-              columns={submissionColumns}
-              data={submissionData?.list ?? []}
-              rowKey="id"
-              loading={submissionLoading}
-              error={submissionError}
-              onRetry={revalidateSubmissions}
-              pagination={{
-                current: submissionPageResult.current,
-                pageSize: submissionPageResult.pageSize,
-                total: submissionPageResult.total,
-              }}
-              onPageChange={handleSubmissionPageChange}
-            />
-          </div>
-        </TabPane>
-      </Tabs>
+    <PageContainer>
+      <div className="pro-card">
+        <ProTable
+          columns={todoColumns}
+          data={todoData?.list ?? []}
+          rowKey="id"
+          loading={todoLoading}
+          error={todoError}
+          onRetry={revalidateTodos}
+          pagination={{
+            current: todoPageResult.current,
+            pageSize: todoPageResult.pageSize,
+            total: todoPageResult.total,
+          }}
+          onPageChange={handleTodoPageChange}
+        />
+      </div>
 
       <Modal
         visible={actionModalVisible}

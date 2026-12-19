@@ -9,8 +9,8 @@ import { SearchFieldConfig } from '@/components/SearchForm';
 import { employeeApi, EmployeeChangeLog, EmployeeChangeType, EmployeeChangeLogResult, EmployeeChangeLogParams } from '@/services/employee';
 import { useDepartments } from '@/hooks/use-departments';
 import { useCachedData } from '@/hooks/use-cached-data';
-import { exportToExcel } from '@/lib/excel';
-import { fetchAllPages } from '@/lib/fetch-all';
+import { useUrlFilters } from '@/hooks/use-url-filters';
+import { exportPagedExcel } from '@/lib/fetch-all';
 import { todayStr, formatDateTime } from '@/lib/format';
 import { notifyError } from '@/lib/request';
 
@@ -27,6 +27,7 @@ const TYPE_META: Record<EmployeeChangeType, { label: string; color: string }> = 
 const FIELD_LABELS: Record<string, string> = {
   departmentId: '部门',
   positionId: '职位',
+  attendanceGroupId: '考勤组',
   status: '状态',
   resignDate: '离职日期',
   resignReason: '离职原因',
@@ -119,7 +120,10 @@ const columns: ProTableColumn[] = [
 export default function EmployeeChangeLogsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [searchParams, setSearchParams] = useState<Omit<EmployeeChangeLogParams, 'page' | 'pageSize'>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Omit<EmployeeChangeLogParams, 'page' | 'pageSize'>>(
+    {},
+    { numberKeys: ['departmentId'] },
+  );
   const { departments } = useDepartments();
 
   // 部门维度筛选（对齐员工变动 / 入职审批）：前置部门下拉
@@ -163,32 +167,25 @@ export default function EmployeeChangeLogsPage() {
   };
 
   const handleExport = async () => {
-    try {
-      // 后端 pageSize 上限 100，写 10000 会被静默截断成第一页：必须翻页取全量
-      const list = await fetchAllPages<EmployeeChangeLog>(async (page, pageSize) => {
+    await exportPagedExcel<EmployeeChangeLog>({
+      fileName: `员工变动流水_${todayStr()}.xlsx`,
+      sheetName: '员工变动流水',
+      fetchPage: async (page, pageSize) => {
         const res = await employeeApi.getChangeLogs({ page, pageSize, ...searchParams });
         return { list: res.data?.list ?? [], total: res.data?.total ?? 0 };
-      });
-      if (!exportToExcel(
-        `员工变动流水_${todayStr()}.xlsx`,
-        '员工变动流水',
-        [
-          { title: '工号', value: (r: EmployeeChangeLog) => r.employee?.employeeNo ?? '' },
-          { title: '姓名', value: (r: EmployeeChangeLog) => r.employee?.name ?? '' },
-          { title: '部门', value: (r: EmployeeChangeLog) => r.employee?.department?.name ?? '' },
-          { title: '类型', value: (r: EmployeeChangeLog) => (TYPE_META[r.changeType]?.label ?? r.changeType) },
-          { title: '变动字段', value: (r: EmployeeChangeLog) => fieldLabel(r.field) },
-          { title: '原值', value: (r: EmployeeChangeLog) => fmt(r.oldValue) },
-          { title: '新值', value: (r: EmployeeChangeLog) => fmt(r.newValue) },
-          { title: '变动时间', value: (r: EmployeeChangeLog) => formatDateTime(r.createdAt, '—') },
-        ],
-        list,
-      )) {
-        Message.info('当前没有可导出的变动流水');
-      }
-    } catch (e) {
-      notifyError(e, '导出失败');
-    }
+      },
+      emptyMessage: '当前没有可导出的变动流水',
+      columns: [
+        { title: '工号', value: (r: EmployeeChangeLog) => r.employee?.employeeNo ?? '' },
+        { title: '姓名', value: (r: EmployeeChangeLog) => r.employee?.name ?? '' },
+        { title: '部门', value: (r: EmployeeChangeLog) => r.employee?.department?.name ?? '' },
+        { title: '类型', value: (r: EmployeeChangeLog) => (TYPE_META[r.changeType]?.label ?? r.changeType) },
+        { title: '变动字段', value: (r: EmployeeChangeLog) => fieldLabel(r.field) },
+        { title: '原值', value: (r: EmployeeChangeLog) => fmt(r.oldValue) },
+        { title: '新值', value: (r: EmployeeChangeLog) => fmt(r.newValue) },
+        { title: '变动时间', value: (r: EmployeeChangeLog) => formatDateTime(r.createdAt, '—') },
+      ],
+    });
   };
 
   return (
@@ -201,14 +198,12 @@ export default function EmployeeChangeLogsPage() {
         error={error}
         onRetry={() => revalidate()}
         searchFields={searchFields}
-        searchColumn={3}
-        searchExpandable={false}
+        searchInitialValues={searchParams}
+        searchColumn={4}
         searchInlineActions
         onSearch={handleSearch}
         onReset={handleReset}
-        toolbar={[
-          { key: 'export', label: '导出报表', type: 'outline', onClick: handleExport },
-        ]}
+        secondaryActions={[{ key: 'export', label: '导出报表', onClick: handleExport }]}
         pagination={pagination}
         onPageChange={handlePageChange}
         bordered

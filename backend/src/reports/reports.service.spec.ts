@@ -2,10 +2,30 @@ import { ReportsService } from './reports.service';
 import { EmployeeStatus } from '@prisma/client';
 import { messageOf } from '../common/error-messages';
 import { ERROR_CODES } from '../common/error-codes';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+/** 从 $queryRaw 调用参数中提取所有绑定值（Prisma 以 Sql 对象传递嵌套片段） */
+function rawValues(call: any[]): any[] {
+  const vals: any[] = [];
+  for (const arg of call ?? []) {
+    if (arg && typeof arg === 'object' && Array.isArray(arg.values)) {
+      vals.push(...arg.values);
+    } else if (arg && typeof arg === 'object' && typeof arg.length === 'number') {
+      continue; // TemplateStringsArray
+    } else if (arg !== undefined) {
+      vals.push(arg);
+    }
+  }
+  return vals;
+}
 
 const mockPrisma: any = {
   employee: {
     findMany: jest.fn(),
+    count: jest.fn(),
+    groupBy: jest.fn(),
   },
   approvalInstance: {
     findMany: jest.fn(),
@@ -30,10 +50,13 @@ const mockPrisma: any = {
   },
   recruitmentCost: {
     findMany: jest.fn(),
+    groupBy: jest.fn(),
   },
   trainingCost: {
     findMany: jest.fn(),
+    groupBy: jest.fn(),
   },
+  $queryRaw: jest.fn(),
 };
 
 const mockDataScope: any = {
@@ -55,83 +78,65 @@ describe('ReportsService', () => {
   });
 
   describe('employeeStructure', () => {
-    it('试用期人数应使用 status=probation 判断，而非入职3个月估算', async () => {
+    function mockStructure(opts: {
+      total: number;
+      onProbation: number;
+      deptGroups?: any[];
+      eduGroups?: any[];
+      depts?: any[];
+      hireDates?: Date[];
+    }) {
       mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      mockPrisma.employee.count.mockImplementation(async (args: any) =>
+        args?.where?.status === EmployeeStatus.probation ? opts.onProbation : opts.total,
+      );
+      mockPrisma.employee.groupBy.mockImplementation(async (args: any) =>
+        args?.by?.[0] === 'departmentId' ? (opts.deptGroups ?? []) : (opts.eduGroups ?? []),
+      );
+      mockPrisma.employee.findMany.mockResolvedValue(
+        (opts.hireDates ?? []).map((d) => ({ hireDate: d })),
+      );
+      mockPrisma.department.findMany.mockResolvedValue(opts.depts ?? []);
+    }
 
-      const now = new Date();
+    it('试用期人数应使用 status=probation 判断，而非入职3个月估算', async () => {
       const oneMonthAgo = new Date();
       oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
       const sixMonthsAgo = new Date();
       sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-
-      mockPrisma.employee.findMany.mockResolvedValue([
-        {
-          id: 1,
-          education: '本科',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneMonthAgo,
-          status: EmployeeStatus.active,
-          gender: 'male',
-        },
-        {
-          id: 2,
-          education: '硕士',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: sixMonthsAgo,
-          status: EmployeeStatus.probation,
-          gender: 'female',
-        },
-        {
-          id: 3,
-          education: '本科',
-          departmentId: 2,
-          department: { id: 2, name: '产品部' },
-          hireDate: oneMonthAgo,
-          status: EmployeeStatus.probation,
-          gender: 'male',
-        },
-      ]);
+      mockStructure({
+        total: 3,
+        onProbation: 2,
+        deptGroups: [
+          { departmentId: 1, _count: { _all: 2 } },
+          { departmentId: 2, _count: { _all: 1 } },
+        ],
+        eduGroups: [
+          { education: '本科', _count: { _all: 2 } },
+          { education: '硕士', _count: { _all: 1 } },
+        ],
+        depts: [
+          { id: 1, name: '技术部' },
+          { id: 2, name: '产品部' },
+        ],
+        hireDates: [oneMonthAgo, sixMonthsAgo, oneMonthAgo],
+      });
 
       const result = await service.employeeStructure(1);
 
-      const callArgs = mockPrisma.employee.findMany.mock.calls[0][0];
-      expect(callArgs.select.status).toBe(true);
-
+      expect(mockPrisma.employee.count).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: EmployeeStatus.probation }),
+        }),
+      );
       expect(result.onProbation).toBe(2);
-
-      const activeOneMonthAgo = result.onProbation === 1;
-      expect(activeOneMonthAgo).toBe(false);
     });
 
     // Employee 表没有 gender 列（性别只登记在 Onboarding 上）。此前 select 里写了
     // `gender: true` 并用 `as any` 掩盖，运行期会抛 PrismaClientValidationError → HTTP 500，
     // 而前端从未消费 byGender。这里锁定「不得再查不存在的列、不再返回该维度」。
     it('不得查询 Employee 上不存在的列（gender/email 等），否则整个报表 500', async () => {
-      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
-
-      const oneYearAgo = new Date();
-      oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-
-      mockPrisma.employee.findMany.mockResolvedValue([
-        {
-          id: 1,
-          education: '本科',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-        },
-        {
-          id: 2,
-          education: '硕士',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-        },
-      ]);
+      mockStructure({ total: 2, onProbation: 0, deptGroups: [], eduGroups: [], hireDates: [new Date()] });
 
       const result = await service.employeeStructure(1);
 
@@ -144,37 +149,25 @@ describe('ReportsService', () => {
     });
 
     it('结构维度只含真实存在的列：总人数 / 部门 / 学历 / 工龄', async () => {
-      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
-
       const oneYearAgo = new Date();
       oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-
-      mockPrisma.employee.findMany.mockResolvedValue([
-        {
-          id: 1,
-          education: '本科',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-        },
-        {
-          id: 2,
-          education: '硕士',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-        },
-        {
-          id: 3,
-          education: '本科',
-          departmentId: 2,
-          department: { id: 2, name: '产品部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-        },
-      ]);
+      mockStructure({
+        total: 3,
+        onProbation: 0,
+        deptGroups: [
+          { departmentId: 1, _count: { _all: 2 } },
+          { departmentId: 2, _count: { _all: 1 } },
+        ],
+        eduGroups: [
+          { education: '本科', _count: { _all: 2 } },
+          { education: '硕士', _count: { _all: 1 } },
+        ],
+        depts: [
+          { id: 1, name: '技术部' },
+          { id: 2, name: '产品部' },
+        ],
+        hireDates: [oneYearAgo, oneYearAgo, oneYearAgo],
+      });
 
       const result = await service.employeeStructure(1);
 
@@ -187,32 +180,16 @@ describe('ReportsService', () => {
     });
 
     it('总人数统计应正确', async () => {
-      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
-
-      const now = new Date();
       const oneYearAgo = new Date();
       oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-
-      mockPrisma.employee.findMany.mockResolvedValue([
-        {
-          id: 1,
-          education: '本科',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-          gender: 'male',
-        },
-        {
-          id: 2,
-          education: '硕士',
-          departmentId: 1,
-          department: { id: 1, name: '技术部' },
-          hireDate: oneYearAgo,
-          status: EmployeeStatus.active,
-          gender: 'female',
-        },
-      ]);
+      mockStructure({
+        total: 2,
+        onProbation: 0,
+        deptGroups: [{ departmentId: 1, _count: { _all: 2 } }],
+        eduGroups: [],
+        depts: [{ id: 1, name: '技术部' }],
+        hireDates: [oneYearAgo, oneYearAgo],
+      });
 
       const result = await service.employeeStructure(1);
 
@@ -450,32 +427,30 @@ describe('ReportsService', () => {
       mockPrisma.attendanceDaily.findMany.mockResolvedValue([]);
     });
 
-    it('hiringTrend: 入职区间右端含 endDate 当天（lt 会丢掉末日入职）', async () => {
+    it('hiringTrend: 入职区间右端含 endDate 当天（SQL 聚合使用 >= 与 <=）', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
       await service.getHiringTrend({
         startDate: '2026-09-01',
         endDate: '2026-09-30',
         userId: 1,
       });
 
-      const hiredWhere = mockPrisma.employee.findMany.mock.calls[0][0].where;
-      expect(hiredWhere.hireDate).toEqual({
-        gte: new Date('2026-09-01'),
-        lte: new Date('2026-09-30'),
-      });
+      const hiredCall = mockPrisma.$queryRaw.mock.calls[0];
+      expect(rawValues(hiredCall)).toEqual([new Date('2026-09-01'), new Date('2026-09-30')]);
+      expect(JSON.stringify(hiredCall)).toContain('e.hire_date <= ');
     });
 
     it('hiringTrend: 离职区间右端含 endDate 当天', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
       await service.getHiringTrend({
         startDate: '2026-09-01',
         endDate: '2026-09-30',
         userId: 1,
       });
 
-      const resignedWhere = mockPrisma.employee.findMany.mock.calls[1][0].where;
-      expect(resignedWhere.resignDate).toEqual({
-        gte: new Date('2026-09-01'),
-        lte: new Date('2026-09-30'),
-      });
+      const resignedCall = mockPrisma.$queryRaw.mock.calls[1];
+      expect(rawValues(resignedCall)).toEqual([new Date('2026-09-01'), new Date('2026-09-30')]);
+      expect(JSON.stringify(resignedCall)).toContain("e.status = 'resigned'");
     });
 
     it('probationPassRate: probationEndDate 区间右端含 endDate 当天', async () => {
@@ -578,20 +553,18 @@ describe('ReportsService', () => {
   describe('数据可见范围与显式部门筛选（越权防护）', () => {
     it('attendanceMonthly: 显式部门不应覆盖可见范围，应与其取交集', async () => {
       mockDataScope.visibleScope.mockResolvedValue({ all: false, ids: [1, 2] });
-      mockPrisma.attendanceMonthly.findMany.mockResolvedValue([]);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
 
       await service.attendanceMonthly({ month: '2026-01', userId: 5, departmentId: 99 });
 
-      const where = mockPrisma.attendanceMonthly.findMany.mock.calls[0][0].where;
-      const employeeFilter = JSON.stringify(where.employee);
-      // 必须同时保留可见部门集合与显式部门，不能只留下 departmentId: 99
-      expect(employeeFilter).toContain('[1,2]');
-      expect(employeeFilter).toContain('99');
+      const values = rawValues(mockPrisma.$queryRaw.mock.calls[0]);
+      // 必须同时保留可见部门集合与显式部门，不能只留下部门 99
+      expect(values).toEqual(expect.arrayContaining([1, 2, 99]));
     });
 
     it('hiringTrend: 显式部门不应覆盖可见范围，应与其取交集', async () => {
       mockDataScope.visibleScope.mockResolvedValue({ all: false, ids: [1, 2] });
-      mockPrisma.employee.findMany.mockResolvedValue([]);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
 
       await service.getHiringTrend({
         startDate: '2026-01-01',
@@ -600,28 +573,31 @@ describe('ReportsService', () => {
         departmentId: 99,
       });
 
-      const hiredWhere = mockPrisma.employee.findMany.mock.calls[0][0].where;
-      const filter = JSON.stringify(hiredWhere);
-      expect(filter).toContain('[1,2]');
-      expect(filter).toContain('99');
+      const values = rawValues(mockPrisma.$queryRaw.mock.calls[0]);
+      // 必须同时保留可见部门集合与显式部门，不能只留下部门 99
+      expect(values).toEqual(expect.arrayContaining([1, 2, 99]));
     });
 
     it('attendanceMonthly: 可见范围为空集合时，显式部门不能突破范围', async () => {
       mockDataScope.visibleScope.mockResolvedValue({ all: false, ids: [] });
-      mockPrisma.attendanceMonthly.findMany.mockResolvedValue([]);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
 
       await service.attendanceMonthly({ month: '2026-01', userId: 5, departmentId: 99 });
 
-      const where = mockPrisma.attendanceMonthly.findMany.mock.calls[0][0].where;
-      expect(JSON.stringify(where.employee)).toContain('[]');
-      expect(JSON.stringify(where.employee)).toContain('99');
+      const values = rawValues(mockPrisma.$queryRaw.mock.calls[0]);
+      // 空可见范围映射为 IN (0) 的 fail-closed 条件，仍保留显式部门
+      expect(values).toEqual(expect.arrayContaining([0, 99]));
     });
 
     function mockLaborCostDeps() {
       mockPrisma.payrollRun.findUnique.mockResolvedValue({ id: 7, month: '2026-01' });
       mockPrisma.payrollDetail.findMany.mockResolvedValue([]);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
       mockPrisma.recruitmentCost.findMany.mockResolvedValue([]);
+      mockPrisma.recruitmentCost.groupBy.mockResolvedValue([]);
       mockPrisma.trainingCost.findMany.mockResolvedValue([]);
+      mockPrisma.trainingCost.groupBy.mockResolvedValue([]);
+      mockPrisma.department.findMany.mockResolvedValue([]);
     }
 
     it('laborCost: 显式部门不应覆盖可见范围，招聘/培训成本应与其取交集', async () => {
@@ -630,13 +606,16 @@ describe('ReportsService', () => {
 
       await service.laborCost({ month: '2026-01', userId: 5, departmentId: 99 });
 
-      const rcJson = JSON.stringify(mockPrisma.recruitmentCost.findMany.mock.calls[0][0].where);
-      const tcJson = JSON.stringify(mockPrisma.trainingCost.findMany.mock.calls[0][0].where);
-      // 必须同时保留可见部门集合与显式部门（交集），不能只留下 departmentId: 99
+      const rcJson = JSON.stringify(mockPrisma.recruitmentCost.groupBy.mock.calls[0][0].where);
+      const tcJson = JSON.stringify(mockPrisma.trainingCost.groupBy.mock.calls[0][0].where);
+      // 必须同时保留可见部门集合与显式部门（交集），不能只留下部门 99
       expect(rcJson).toContain('[1,2]');
       expect(rcJson).toContain('99');
       expect(tcJson).toContain('[1,2]');
       expect(tcJson).toContain('99');
+      // 薪资明细聚合 SQL 同样保留范围与显式部门
+      const values = rawValues(mockPrisma.$queryRaw.mock.calls[0]);
+      expect(values).toEqual(expect.arrayContaining([1, 2, 99]));
     });
 
     it('laborCost: 仅本人可见范围时不得返回全公司招聘/培训成本', async () => {
@@ -645,8 +624,8 @@ describe('ReportsService', () => {
 
       await service.laborCost({ month: '2026-01', userId: 5 });
 
-      const rcDept = mockPrisma.recruitmentCost.findMany.mock.calls[0][0].where.departmentId;
-      const tcDept = mockPrisma.trainingCost.findMany.mock.calls[0][0].where.departmentId;
+      const rcDept = mockPrisma.recruitmentCost.groupBy.mock.calls[0][0].where.departmentId;
+      const tcDept = mockPrisma.trainingCost.groupBy.mock.calls[0][0].where.departmentId;
       // 无部门可见范围时不能不加限制地查全公司成本（undefined 即放开全部）
       expect(rcDept).toEqual({ in: [] });
       expect(tcDept).toEqual({ in: [] });
@@ -658,8 +637,8 @@ describe('ReportsService', () => {
 
       await service.laborCost({ month: '2026-01', userId: 1, departmentId: 99 });
 
-      expect(mockPrisma.recruitmentCost.findMany.mock.calls[0][0].where.departmentId).toBe(99);
-      expect(mockPrisma.trainingCost.findMany.mock.calls[0][0].where.departmentId).toBe(99);
+      expect(mockPrisma.recruitmentCost.groupBy.mock.calls[0][0].where.departmentId).toBe(99);
+      expect(mockPrisma.trainingCost.groupBy.mock.calls[0][0].where.departmentId).toBe(99);
     });
   });
 
@@ -744,6 +723,353 @@ describe('ReportsService', () => {
       const code = await captureCode(() => service.getTaskFilePath(1, 7));
       expect(code).toBe(ERROR_CODES.REPORT_FILE_NOT_READY);
       expect(messageOf(code)).toBe('导出文件未就绪');
+    });
+  });
+
+  describe('导出任务队列持久化、分页与清理', () => {
+    it('listTasks 支持分页并返回 page/pageSize/total', async () => {
+      mockPrisma.exportTask = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1 }]),
+        count: jest.fn().mockResolvedValue(35),
+      };
+
+      const result = await service.listTasks(7, 2, 10);
+
+      expect(result).toMatchObject({ total: 35, page: 2, pageSize: 10 });
+      expect(mockPrisma.exportTask.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { createdBy: 7 }, skip: 10, take: 10 }),
+      );
+    });
+
+    it('listTasks 默认第 1 页 20 条，非法分页参数回落默认值', async () => {
+      mockPrisma.exportTask = {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      };
+
+      const result = await service.listTasks(7, 0, -1);
+
+      expect(result).toMatchObject({ page: 1, pageSize: 20 });
+      expect(mockPrisma.exportTask.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 0, take: 20 }),
+      );
+    });
+
+    it('dispatchPendingExportTasks 恢复 pending/processing 任务', async () => {
+      mockPrisma.exportTask = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, createdBy: 7 }]),
+      };
+      const spy = jest
+        .spyOn(service as any, 'processExportTask')
+        .mockResolvedValue(undefined);
+
+      const dispatched = await service.dispatchPendingExportTasks();
+      // setImmediate 异步派发
+      await new Promise((r) => setImmediate(r));
+
+      expect(dispatched).toBe(1);
+      expect(spy).toHaveBeenCalledWith(1, 7);
+      spy.mockRestore();
+    });
+
+    it('cleanupExpiredExports 删除过期任务记录（含文件清理调用）', async () => {
+      mockPrisma.exportTask = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, filePath: '/tmp/not-exist-export.xlsx' }]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+
+      const removed = await service.cleanupExpiredExports(7);
+
+      expect(removed).toBe(1);
+      expect(mockPrisma.exportTask.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: [1] } },
+      });
+    });
+
+    it('processExportTask 失败且未超重试次数时重新落库为 pending（不依赖 setTimeout）', async () => {
+      const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const update = jest.fn().mockResolvedValue({});
+      mockPrisma.exportTask = {
+        updateMany,
+        update,
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5,
+          type: 'labor-cost',
+          format: 'xlsx',
+          month: '2026-01',
+          retryCount: 0,
+          maxRetries: 3,
+          createdBy: 7,
+        }),
+      };
+      jest
+        .spyOn(service as any, 'exportLaborCostXlsx')
+        .mockRejectedValue(new Error('boom'));
+
+      await (service as any).processExportTask(5, 7);
+
+      const pendingUpdate = update.mock.calls.find(
+        (c: any[]) => c[0]?.data?.status === 'pending',
+      );
+      expect(pendingUpdate).toBeDefined();
+      expect(pendingUpdate![0].data.retryCount).toEqual({ increment: 1 });
+      expect(pendingUpdate![0].data.errorMsg).toContain('boom');
+    });
+  });
+});
+
+describe('ReportsService - 导出任务错误路径 / 分页极限 / 清理边界', () => {
+  let service: ReportsService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new ReportsService(mockPrisma, mockDataScope, mockRedis);
+  });
+
+  it('listTasks 对 Infinity / NaN / 小数分页参数归一化，不把非整数 skip/take 传给 Prisma', async () => {
+    mockPrisma.exportTask = {
+      findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+    };
+
+    const inf = await service.listTasks(7, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
+    expect(inf).toMatchObject({ page: 1, pageSize: 20 });
+    expect(mockPrisma.exportTask.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 0, take: 20 }),
+    );
+
+    mockPrisma.exportTask.findMany.mockClear();
+    const frac = await service.listTasks(7, 2.9, 10.7);
+    expect(frac).toMatchObject({ page: 2, pageSize: 10 });
+    expect(mockPrisma.exportTask.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 10, take: 10 }),
+    );
+
+    mockPrisma.exportTask.findMany.mockClear();
+    const nan = await service.listTasks(7, Number.NaN, Number.NaN);
+    expect(nan).toMatchObject({ page: 1, pageSize: 20 });
+    expect(mockPrisma.exportTask.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 0, take: 20 }),
+    );
+
+    const tooLarge = await service.listTasks(7, 1, 250.9);
+    expect(tooLarge).toMatchObject({ page: 1, pageSize: 100 });
+  });
+
+  it('dispatchPendingExportTasks 跳过正在处理中的任务，避免同任务并发重复导出', async () => {
+    mockPrisma.exportTask = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, createdBy: 7 },
+        { id: 2, createdBy: 7 },
+      ]),
+    };
+    (service as any).inFlightExportTasks.add(2);
+    const spy = jest.spyOn(service as any, 'processExportTask').mockResolvedValue(undefined);
+
+    try {
+      const dispatched = await service.dispatchPendingExportTasks();
+      await new Promise((r) => setImmediate(r));
+
+      expect(dispatched).toBe(1);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(1, 7);
+    } finally {
+      (service as any).inFlightExportTasks.delete(2);
+      spy.mockRestore();
+    }
+  });
+
+  it('dispatchPendingExportTasks 查询异常时返回 0，不抛出', async () => {
+    mockPrisma.exportTask = { findMany: jest.fn().mockRejectedValue(new Error('db down')) };
+    await expect(service.dispatchPendingExportTasks()).resolves.toBe(0);
+  });
+
+  it('cleanupExpiredExports 无过期任务时返回 0 且不执行删除', async () => {
+    mockPrisma.exportTask = {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn(),
+    };
+
+    await expect(service.cleanupExpiredExports()).resolves.toBe(0);
+    expect(mockPrisma.exportTask.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('cleanupExpiredExports 按保留天数计算截止时间，只清理 completed / failed 任务', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-18T00:00:00.000Z'));
+    try {
+      mockPrisma.exportTask = {
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn(),
+      };
+
+      await service.cleanupExpiredExports(7);
+
+      const where = mockPrisma.exportTask.findMany.mock.calls[0][0].where;
+      expect(where.createdAt.lt.toISOString()).toBe('2026-12-11T00:00:00.000Z');
+      expect(where.status).toEqual({ in: ['completed', 'failed'] });
+      expect(mockPrisma.exportTask.findMany.mock.calls[0][0].take).toBe(200);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cleanupExpiredExports 混合空路径与文件删除失败时仍删除全部任务记录', async () => {
+    mockPrisma.exportTask = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, filePath: null },
+        { id: 2, filePath: '/tmp/definitely-not-exist-leixi-report.xlsx' },
+      ]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
+    };
+
+    await expect(service.cleanupExpiredExports(1)).resolves.toBe(2);
+    expect(mockPrisma.exportTask.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: [1, 2] } },
+    });
+  });
+
+  it('processExportTask CAS 抢占失败（count=0）时不读取任务、不更新', async () => {
+    const findUnique = jest.fn();
+    const update = jest.fn();
+    mockPrisma.exportTask = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findUnique,
+      update,
+    };
+
+    await (service as any).processExportTask(5, 7);
+
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('processExportTask 抢占后任务被删除时直接返回，不更新状态', async () => {
+    const update = jest.fn();
+    mockPrisma.exportTask = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      update,
+    };
+
+    await (service as any).processExportTask(5, 7);
+
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('processExportTask 失败且重试次数已达上限时置为 failed，不再重新排队', async () => {
+    const update = jest.fn().mockResolvedValue({});
+    mockPrisma.exportTask = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue({
+        id: 5,
+        type: 'labor-cost',
+        format: 'xlsx',
+        month: '2026-01',
+        retryCount: 3,
+        maxRetries: 3,
+        createdBy: 7,
+      }),
+      update,
+    };
+    jest.spyOn(service as any, 'exportLaborCostXlsx').mockRejectedValue(new Error('render failed'));
+
+    await (service as any).processExportTask(5, 7);
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 5 },
+      data: {
+        status: 'failed',
+        errorMsg: 'render failed',
+      },
+    });
+  });
+
+  it('processExportTask 成功时写入文件并落库 completed 元数据', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'leixi-report-test-'));
+    const update = jest.fn().mockResolvedValue({});
+    mockPrisma.exportTask = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue({
+        id: 5,
+        type: 'labor-cost',
+        format: 'csv',
+        month: '2026-01',
+        retryCount: 0,
+        maxRetries: 3,
+        createdBy: 7,
+      }),
+      update,
+    };
+    jest.spyOn(service as any, 'exportLaborCostCsv').mockResolvedValue('a,b\n1,2');
+    jest.spyOn(service as any, 'ensureExportDir').mockResolvedValue(dir);
+
+    try {
+      await (service as any).processExportTask(5, 7);
+
+      const expectedPath = join(dir, '5-labor-cost-2026-01.csv');
+      expect(existsSync(expectedPath)).toBe(true);
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 5 },
+        data: {
+          status: 'completed',
+          fileName: 'labor-cost-2026-01.csv',
+          filePath: expectedPath,
+          fileSize: Buffer.byteLength('a,b\n1,2', 'utf-8'),
+          downloadUrl: '/api/v1/reports/export/5/download',
+        },
+      });
+      expect((service as any).inFlightExportTasks.has(5)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retryTask 成功时重置输出字段、返回递增后的 retryCount 并调度执行', async () => {
+    mockPrisma.exportTask = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 9,
+        createdBy: 7,
+        status: 'failed',
+        retryCount: 2,
+        maxRetries: 3,
+        fileName: 'old.xlsx',
+        filePath: '/tmp/old.xlsx',
+        fileSize: 100,
+        downloadUrl: '/old',
+      }),
+      update: jest.fn().mockResolvedValue({}),
+    };
+    const spy = jest.spyOn(service as any, 'processExportTask').mockResolvedValue(undefined);
+
+    try {
+      const result = await service.retryTask(9, 7);
+      await new Promise((r) => setImmediate(r));
+
+      expect(result).toEqual({ taskId: 9, status: 'pending', retryCount: 3 });
+      expect(mockPrisma.exportTask.update).toHaveBeenCalledWith({
+        where: { id: 9 },
+        data: {
+          status: 'pending',
+          errorMsg: null,
+          fileName: null,
+          filePath: null,
+          fileSize: null,
+          downloadUrl: null,
+        },
+      });
+      expect(spy).toHaveBeenCalledWith(9, 7);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('retryTask 对非本人任务抛「导出任务不存在」', async () => {
+    mockPrisma.exportTask = {
+      findUnique: jest.fn().mockResolvedValue({ id: 9, createdBy: 8, status: 'failed' }),
+    };
+    await expect(service.retryTask(9, 7)).rejects.toMatchObject({
+      response: { code: ERROR_CODES.REPORT_TASK_NOT_FOUND },
     });
   });
 });

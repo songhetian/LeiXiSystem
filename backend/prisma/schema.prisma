@@ -248,6 +248,7 @@ model Employee {
   leaveRecords         LeaveRecord[]
   overtimeRecords      OvertimeRecord[]
   punchMakeups         PunchMakeup[]
+  attendanceFieldWorks AttendanceFieldWork[]
   attendanceDailies    AttendanceDaily[]
   attendanceMonthlies  AttendanceMonthly[]
   attendanceMonthlyLeaveDetails AttendanceMonthlyLeaveDetail[]
@@ -385,6 +386,7 @@ enum PunchLogSource {
   db
   api
   manual
+  makeup
 }
 
 enum PunchLogStatus {
@@ -422,6 +424,15 @@ model PunchLog {
   locationReviewedAt   DateTime? @map("location_reviewed_at")
   /// 审核意见（作废必须写清依据）
   locationReviewNote   String?   @map("location_review_note") @db.VarChar(200)
+  /// 打卡地址（前端上报的逆地理/文本地址，用于报表导出）
+  address     String?        @db.VarChar(255)
+  /// 打卡经纬度（报表留证）
+  latitude    Decimal?       @db.Decimal(10, 6)
+  longitude   Decimal?       @db.Decimal(10, 6)
+  /// 外勤类型：outing 外出 / trip 出差（有效外勤打卡时写入）
+  fieldWorkType String?      @map("field_work_type") @db.VarChar(20)
+  /// 打卡结果文案（管理员修改 / 补卡审批通过 / 外勤 等，报表直接展示）
+  resultLabel String?        @map("result_label") @db.VarChar(100)
   createdAt   DateTime       @default(now()) @map("created_at")
   updatedAt   DateTime       @updatedAt @map("updated_at")
 
@@ -546,6 +557,10 @@ model VacationBalanceChange {
   balanceBefore  Decimal           @map("balance_before") @db.Decimal(5, 2)
   balanceAfter   Decimal           @map("balance_after") @db.Decimal(5, 2)
   reason         String?           @db.VarChar(500)
+  /// 调休来源分账（ADR-0044）：overtime / manual / conversion / reward / other
+  source         String?           @db.VarChar(20)
+  /// 扣减/退回时按来源拆分的明细（如 { "overtime": 0.5, "manual": 0.25 }）
+  sourceBreakdown Json?            @map("source_breakdown")
   referenceType  String?           @map("reference_type") @db.VarChar(50)
   referenceId    Int?              @map("reference_id")
   createdBy      Int?              @map("created_by")
@@ -613,6 +628,60 @@ model OvertimeRecord {
   @@map("overtime_records")
 }
 
+/// 加班补偿三级配置（ADR-0044）：员工 > 部门（沿 parentId 向上）> 全局设置，字段级继承。
+/// 字段为空表示跟随上级，不覆盖。
+model OvertimeCompensationRule {
+  id               Int      @id @default(autoincrement())
+  /// department | employee
+  scope            String   @db.VarChar(20)
+  targetId         Int      @map("target_id")
+  /// keep | auto_comp_time | auto_overtime_pay；null = 跟随上级
+  compensationMode String?  @map("compensation_mode") @db.VarChar(20)
+  /// 统一加班费倍率覆盖；null = 跟随上级
+  overtimeRate     Decimal? @map("overtime_rate") @db.Decimal(5, 2)
+  /// 日类型覆盖倍率；null = 跟随上级
+  weekdayRate      Decimal? @map("weekday_rate") @db.Decimal(5, 2)
+  weekendRate      Decimal? @map("weekend_rate") @db.Decimal(5, 2)
+  holidayRate      Decimal? @map("holiday_rate") @db.Decimal(5, 2)
+  remark           String?  @db.VarChar(255)
+  updatedBy        Int?     @map("updated_by")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@unique([scope, targetId])
+  @@index([scope])
+  @@map("overtime_compensation_rules")
+}
+
+/// 离职结算单（ADR-0044）：(employeeId, resignDate) 唯一保证同一次离职结算幂等；
+/// 员工复职时写 voidedAt 作废，保留历史记录可追溯。
+model ResignSettlement {
+  id             Int       @id @default(autoincrement())
+  employeeId     Int       @map("employee_id")
+  resignDate     DateTime  @map("resign_date") @db.Date
+  settledAt      DateTime  @default(now()) @map("settled_at")
+  /// 结算时强制转为加班费的加班小时数
+  overtimePayHours Decimal @default(0) @map("overtime_pay_hours") @db.Decimal(8, 2)
+  /// 折现的调休天数
+  cashoutDays    Decimal   @default(0) @map("cashout_days") @db.Decimal(8, 2)
+  /// 折现金额（元）
+  cashoutAmount  Decimal   @default(0) @map("cashout_amount") @db.Decimal(10, 2)
+  /// 清零（不可折现）的调休天数
+  clearedDays    Decimal   @default(0) @map("cleared_days") @db.Decimal(8, 2)
+  /// 分来源明细快照
+  detail         Json?
+  settledBy      Int?      @map("settled_by")
+  /// 员工复职时作废时间（作废后不再锁定申请、不再参与算薪）
+  voidedAt       DateTime? @map("voided_at")
+  voidedBy       Int?      @map("voided_by")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@unique([employeeId, resignDate])
+  @@index([employeeId])
+  @@map("resign_settlements")
+}
+
 enum PunchMakeupStatus {
   draft
   pending
@@ -662,6 +731,53 @@ enum AttendanceDailyStatus {
   weekend
 }
 
+/// 外出 / 出差申请（外勤打卡的审批依据）
+model AttendanceFieldWork {
+  id                 Int       @id @default(autoincrement())
+  employeeId         Int       @map("employee_id")
+  employee           Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  /// outing 外出 / trip 出差
+  type               String    @db.VarChar(20)
+  startTime          DateTime  @map("start_time") @db.DateTime
+  endTime            DateTime  @map("end_time") @db.DateTime
+  /// 覆盖的北京业务日天数
+  days               Decimal   @db.Decimal(6, 2)
+  reason             String    @db.VarChar(500)
+  /// pending / approving / approved / rejected / cancelled
+  status             String    @default("pending") @db.VarChar(20)
+  approvalInstanceId Int?      @map("approval_instance_id")
+  approverId         Int?      @map("approver_id")
+  approvedAt         DateTime? @map("approved_at")
+  approvalNote       String?   @map("approval_note") @db.VarChar(500)
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  @@index([employeeId, startTime, endTime])
+  @@index([status])
+  @@map("attendance_field_work")
+}
+
+/// 管理员修改打卡审计记录
+model AttendancePunchModification {
+  id                 Int       @id @default(autoincrement())
+  employeeId         Int       @map("employee_id")
+  workDate           DateTime  @map("work_date") @db.Date
+  punchType          String    @map("punch_type") @db.VarChar(10)
+  originalPunchTime  DateTime? @map("original_punch_time") @db.DateTime
+  newPunchTime       DateTime  @map("new_punch_time") @db.DateTime
+  result             String    @db.VarChar(20)
+  reason             String    @db.VarChar(500)
+  note               String?   @db.VarChar(500)
+  images             Json?
+  operatorId         Int       @map("operator_id")
+  operatorName       String    @map("operator_name") @db.VarChar(50)
+  operatorEmployeeId Int?      @map("operator_employee_id")
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  @@index([employeeId, workDate])
+  @@map("attendance_punch_modification")
+}
+
 model AttendanceDaily {
   id               Int                    @id @default(autoincrement())
   employeeId       Int                    @map("employee_id")
@@ -695,6 +811,10 @@ model AttendanceDaily {
   missingOut       Boolean                @default(false) @map("missing_out")
   /// 当天实际工作时长（分钟）= 首末打卡跨度 − 班次休息时长，不含加班时段之外的推断
   workMinutes      Int                    @default(0) @map("work_minutes")
+  /// 外出时长（分钟）：当日被已通过外出申请覆盖时按标准工时记
+  outingMinutes    Int                    @default(0) @map("outing_minutes")
+  /// 出差时长（分钟）：当日被已通过出差申请覆盖时按标准工时记
+  tripMinutes      Int                    @default(0) @map("trip_minutes")
   status           AttendanceDailyStatus  @default(normal)
   makeupReason     String?                @map("makeup_reason") @db.VarChar(255)
   operatedBy       Int?                   @map("operated_by")
@@ -769,6 +889,10 @@ model AttendanceMonthly {
   totalLateMinutes Int                  @default(0) @map("total_late_minutes")
   totalEarlyMinutes Int                 @default(0) @map("total_early_minutes")
   absentDays     Decimal                @default(0) @map("absent_days") @db.Decimal(5, 1)
+  /// 外出时长（小时，两位小数）：由日报 outingMinutes 汇总
+  outingHours    Decimal                @default(0) @map("outing_hours") @db.Decimal(6, 2)
+  /// 出差时长（小时，两位小数）：由日报 tripMinutes 汇总
+  tripHours      Decimal                @default(0) @map("trip_hours") @db.Decimal(6, 2)
   leaveMinutes   Int                    @default(0) @map("leave_minutes")
   // 其中属于「无薪假」的分钟数（口径同日报：8 小时 = 480 分钟 = 1 天）
   unpaidLeaveMinutes Int                @default(0) @map("unpaid_leave_minutes")
@@ -1323,6 +1447,24 @@ model ApprovalRecord {
   @@index([approverId])
   @@index([status])
   @@map("approval_records")
+}
+
+// 事务性事件发件箱（outbox）：审批终态事件与业务事务同提交，由派发器异步投递。
+// 解决「事务提交后、进程崩溃 / 事件监听失败」导致业务数据未同步的丢事件问题。
+model EventOutbox {
+  id            Int       @id @default(autoincrement())
+  eventName     String    @map("event_name") @db.VarChar(80)
+  payload       Json
+  status        String    @default("pending") @db.VarChar(20)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @map("next_attempt_at")
+  lastError     String?   @map("last_error") @db.Text
+  createdAt     DateTime  @default(now()) @map("created_at")
+  processedAt   DateTime? @map("processed_at")
+
+  @@index([status, nextAttemptAt])
+  @@index([createdAt])
+  @@map("event_outbox")
 }
 
 // ===== S13 · 报销 =====

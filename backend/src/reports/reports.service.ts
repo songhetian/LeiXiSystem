@@ -1,16 +1,22 @@
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, OnModuleInit } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
 import { RedisService } from '../common/redis/redis.service';
 import { Prisma, ExportTaskStatus, ProbationStatus, EmployeeStatus } from '@prisma/client';
 import * as ExcelJS from 'exceljs';
 import { join } from 'path';
-import { writeFileSync, mkdirSync, existsSync } from 'fs';
-import { calculateTenure, formatAvgTenure, beijingDateRangeFilter } from '../common/date.util';
+import { mkdir, writeFile, unlink } from 'fs/promises';
+import { calculateTenure, formatAvgTenure, beijingDateRangeFilter, monthRangeUtc } from '../common/date.util';
 import { createHash } from 'crypto';
 import { ERROR_CODES } from '../common/error-codes';
 import { errorMessage } from '../common/error.util';
 import { getPeriodKey, type GroupByPeriod } from './period-key';
+
+/** 导出任务派发轮询间隔（ms）：补偿进程重启前未完成 / 等待重试的任务 */
+const EXPORT_DISPATCH_INTERVAL_MS = 30_000;
+/** 导出文件保留天数（超期任务连同文件一起清理，避免 exports 目录无限增长） */
+const EXPORT_RETENTION_DAYS = 7;
 
 const REPORT_CACHE_TTL = {
   employeeStructure: 600,
@@ -23,14 +29,74 @@ const REPORT_CACHE_TTL = {
 };
 
 @Injectable()
-export class ReportsService {
+export class ReportsService implements OnModuleInit {
   private readonly logger = new Logger(ReportsService.name);
+  /** 进程内正在处理的导出任务 id，避免即时触发与轮询重复执行同一任务 */
+  private readonly inFlightExportTasks = new Set<number>();
 
   constructor(
     private prisma: PrismaService,
     private dataScope: DataScopeService,
     private redis: RedisService,
   ) {}
+
+  /** 启动时恢复未完成的导出任务（pending / 进程崩溃遗留的 processing） */
+  onModuleInit() {
+    void this.dispatchPendingExportTasks();
+  }
+
+  /**
+   * 定时扫描未完成导出任务并派发：替代进程内 setTimeout 重试，
+   * 进程重启后仍能继续执行排队中 / 待重试的任务。
+   */
+  @Interval(EXPORT_DISPATCH_INTERVAL_MS)
+  async dispatchPendingExportTasks(): Promise<number> {
+    let tasks: Array<{ id: number; createdBy: number }> = [];
+    try {
+      tasks = await this.prisma.exportTask.findMany({
+        where: { status: { in: [ExportTaskStatus.pending, ExportTaskStatus.processing] } },
+        orderBy: { id: 'asc' },
+        take: 20,
+        select: { id: true, createdBy: true },
+      });
+    } catch (e) {
+      this.logger.warn(`扫描未完成导出任务失败: ${errorMessage(e)}`);
+      return 0;
+    }
+    let dispatched = 0;
+    for (const task of tasks ?? []) {
+      if (this.inFlightExportTasks.has(task.id)) continue;
+      dispatched++;
+      setImmediate(() => {
+        void this.processExportTask(task.id, task.createdBy).catch(() => {});
+      });
+    }
+    return dispatched;
+  }
+
+  /** 清理过期导出任务及其磁盘文件（定时执行，避免 exports 目录与任务表无限增长） */
+  @Interval(6 * 60 * 60 * 1000)
+  async cleanupExpiredExports(retentionDays: number = EXPORT_RETENTION_DAYS): Promise<number> {
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+    const expired = await this.prisma.exportTask.findMany({
+      where: {
+        status: { in: [ExportTaskStatus.completed, ExportTaskStatus.failed] },
+        createdAt: { lt: cutoff },
+      },
+      select: { id: true, filePath: true },
+      take: 200,
+    });
+    if (!expired || expired.length === 0) return 0;
+    for (const task of expired) {
+      if (task.filePath) {
+        await unlink(task.filePath).catch(() => {});
+      }
+    }
+    const result = await this.prisma.exportTask.deleteMany({
+      where: { id: { in: expired.map((t) => t.id) } },
+    });
+    return result?.count ?? 0;
+  }
 
   private generateCacheKey(reportName: string, params: Record<string, any>): string {
     const sorted = Object.keys(params)
@@ -91,40 +157,37 @@ export class ReportsService {
     const { month, userId, departmentId } = params;
     const scope = await this.dataScope.visibleScope(userId);
 
-    const where: any = { month };
+    // 数据库侧聚合（JOIN 员工/部门 + GROUP BY 部门），不再把整月月报行拉进内存逐行累加
+    const conditions: Prisma.Sql[] = [Prisma.sql`m.month = ${month}`];
     if (scope.selfEmployeeId) {
-      where.employeeId = scope.selfEmployeeId;
+      conditions.push(Prisma.sql`m.employee_id = ${scope.selfEmployeeId}`);
     } else if (!scope.all) {
-      where.employee = { departmentId: { in: scope.ids } };
+      // 可见范围为空集合时用 IN (0) 保证 fail-closed（不放开全公司）
+      const ids = scope.ids.length ? scope.ids : [0];
+      conditions.push(Prisma.sql`e.department_id IN (${Prisma.join(ids)})`);
     }
     if (departmentId) {
-      if (where.employee && typeof where.employee === 'object') {
-        // 显式部门需与可见范围取交集，不能覆盖
-        where.employee = { AND: [where.employee, { departmentId }] };
-      } else {
-        where.employee = { departmentId };
-      }
+      // 显式部门是收窄条件，与可见范围 AND 组合（上方已加范围条件，不会互相覆盖）
+      conditions.push(Prisma.sql`e.department_id = ${departmentId}`);
     }
+    const whereSql = Prisma.join(conditions, ' AND ');
 
-    const records = await this.prisma.attendanceMonthly.findMany({
-      where,
-      include: {
-        employee: {
-          include: { department: { select: { id: true, name: true } } },
-        },
-      },
-    });
-
-    const deptMap = new Map<number, {
-      id: number;
-      name: string;
-      employeeCount: number;
-      totalWorkDays: Prisma.Decimal;
-      totalLateCount: number;
-      totalEarlyCount: number;
-      totalAbsentDays: Prisma.Decimal;
-      totalOvertimeHours: Prisma.Decimal;
-    }>();
+    const rows = await this.prisma.$queryRaw<any[]>`
+      SELECT e.department_id AS departmentId,
+             d.name AS name,
+             COUNT(*) AS employeeCount,
+             COALESCE(SUM(m.work_days), 0) AS totalWorkDays,
+             COALESCE(SUM(m.late_count), 0) AS totalLateCount,
+             COALESCE(SUM(m.early_count), 0) AS totalEarlyCount,
+             COALESCE(SUM(m.absent_days), 0) AS totalAbsentDays,
+             COALESCE(SUM(m.overtime_hours), 0) AS totalOvertimeHours
+      FROM attendance_monthly m
+      JOIN employees e ON e.id = m.employee_id
+      JOIN departments d ON d.id = e.department_id
+      WHERE ${whereSql}
+      GROUP BY e.department_id, d.name
+      ORDER BY e.department_id ASC
+    `;
 
     let totalEmployees = 0;
     let totalWorkDays = new Prisma.Decimal(0);
@@ -133,45 +196,32 @@ export class ReportsService {
     let totalAbsentDays = new Prisma.Decimal(0);
     let totalOvertimeHours = new Prisma.Decimal(0);
 
-    for (const r of records) {
-      const dept = r.employee.department;
-      if (!dept) continue;
+    const departments = (rows ?? []).map((r) => {
+      const employeeCount = Number(r.employeeCount ?? 0);
+      const workDays = new Prisma.Decimal(r.totalWorkDays ?? 0);
+      const lateCount = Number(r.totalLateCount ?? 0);
+      const earlyCount = Number(r.totalEarlyCount ?? 0);
+      const absentDays = new Prisma.Decimal(r.totalAbsentDays ?? 0);
+      const overtimeHours = new Prisma.Decimal(r.totalOvertimeHours ?? 0);
 
-      if (!deptMap.has(dept.id)) {
-        deptMap.set(dept.id, {
-          id: dept.id,
-          name: dept.name,
-          employeeCount: 0,
-          totalWorkDays: new Prisma.Decimal(0),
-          totalLateCount: 0,
-          totalEarlyCount: 0,
-          totalAbsentDays: new Prisma.Decimal(0),
-          totalOvertimeHours: new Prisma.Decimal(0),
-        });
-      }
+      totalEmployees += employeeCount;
+      totalWorkDays = totalWorkDays.plus(workDays);
+      totalLateCount += lateCount;
+      totalEarlyCount += earlyCount;
+      totalAbsentDays = totalAbsentDays.plus(absentDays);
+      totalOvertimeHours = totalOvertimeHours.plus(overtimeHours);
 
-      const d = deptMap.get(dept.id)!;
-      d.employeeCount += 1;
-      d.totalWorkDays = d.totalWorkDays.plus(r.workDays);
-      d.totalLateCount += r.lateCount;
-      d.totalEarlyCount += r.earlyCount;
-      d.totalAbsentDays = d.totalAbsentDays.plus(r.absentDays);
-      d.totalOvertimeHours = d.totalOvertimeHours.plus(r.overtimeHours);
-
-      totalEmployees += 1;
-      totalWorkDays = totalWorkDays.plus(r.workDays);
-      totalLateCount += r.lateCount;
-      totalEarlyCount += r.earlyCount;
-      totalAbsentDays = totalAbsentDays.plus(r.absentDays);
-      totalOvertimeHours = totalOvertimeHours.plus(r.overtimeHours);
-    }
-
-    const departments = Array.from(deptMap.values()).map((d) => ({
-      ...d,
-      totalWorkDays: d.totalWorkDays.toString(),
-      totalAbsentDays: d.totalAbsentDays.toString(),
-      totalOvertimeHours: d.totalOvertimeHours.toString(),
-    }));
+      return {
+        id: Number(r.departmentId),
+        name: r.name,
+        employeeCount,
+        totalWorkDays: workDays.toString(),
+        totalLateCount: lateCount,
+        totalEarlyCount: earlyCount,
+        totalAbsentDays: absentDays.toString(),
+        totalOvertimeHours: overtimeHours.toString(),
+      };
+    });
 
     return {
       summary: {
@@ -213,34 +263,36 @@ export class ReportsService {
       };
     }
 
-    const where: any = { runId: run.id };
+    // 薪资明细在数据库侧按部门聚合（GROUP BY），不再把整月明细全部拉进内存
+    const detailConditions: Prisma.Sql[] = [Prisma.sql`pd.run_id = ${run.id}`];
     if (scope.selfEmployeeId) {
-      where.employeeId = scope.selfEmployeeId;
+      detailConditions.push(Prisma.sql`pd.employee_id = ${scope.selfEmployeeId}`);
     } else if (!scope.all) {
-      where.employee = { departmentId: { in: scope.ids } };
+      const ids = scope.ids.length ? scope.ids : [0];
+      detailConditions.push(Prisma.sql`e.department_id IN (${Prisma.join(ids)})`);
     }
     if (departmentId) {
-      if (where.employee && typeof where.employee === 'object') {
-        // 显式部门需与可见范围取交集，不能覆盖
-        where.employee = { AND: [where.employee, { departmentId }] };
-      } else {
-        where.employee = { departmentId };
-      }
+      detailConditions.push(Prisma.sql`e.department_id = ${departmentId}`);
     }
-
-    const details = await this.prisma.payrollDetail.findMany({
-      where,
-      include: {
-        employee: {
-          include: { department: { select: { id: true, name: true } } },
-        },
-      },
-    });
+    const detailRows = await this.prisma.$queryRaw<any[]>`
+      SELECT e.department_id AS departmentId,
+             COUNT(DISTINCT pd.employee_id) AS employeeCount,
+             COALESCE(SUM(CASE WHEN pd.item_code = 'base_salary' THEN pd.amount ELSE 0 END), 0) AS totalBaseSalary,
+             COALESCE(SUM(CASE WHEN pd.item_code = 'overtime_pay' THEN pd.amount ELSE 0 END), 0) AS totalOvertimePay,
+             COALESCE(SUM(CASE WHEN pd.item_code NOT IN ('base_salary', 'overtime_pay') AND pd.amount < 0 THEN pd.amount ELSE 0 END), 0) AS totalDeduction,
+             COALESCE(SUM(pd.amount), 0) AS totalSalaryAmount
+      FROM payroll_details pd
+      JOIN employees e ON e.id = pd.employee_id
+      JOIN departments d ON d.id = e.department_id
+      WHERE ${Prisma.join(detailConditions, ' AND ')}
+      GROUP BY e.department_id
+    `;
 
     // 可见部门集合：全量范围 → undefined（不限制）；仅本人 → []（无部门成本可见）
     const costScopeDeptIds = scope.all ? undefined : scope.ids;
-    const costStartDate = new Date(`${month}-01`);
-    const costEndDate = new Date(new Date(`${month}-01`).setMonth(costStartDate.getMonth() + 1));
+    // 成本日期列为 @db.Date（UTC 午夜），月区间必须用 UTC 构造：
+    // 旧实现用本地时区 setMonth，GMT+8 下区间边界偏移 8 小时，月初/月末当天会漏算
+    const { start: costStartDate, end: costEndDate } = monthRangeUtc(month);
 
     const recruitmentCostWhere: any = {
       costDate: { gte: costStartDate, lt: costEndDate },
@@ -264,21 +316,24 @@ export class ReportsService {
     applyCostDeptFilter(recruitmentCostWhere);
     applyCostDeptFilter(trainingCostWhere);
 
-    const [recruitmentCosts, trainingCosts] = await Promise.all([
-      this.prisma.recruitmentCost.findMany({
+    // 招聘/培训成本按部门数据库聚合（无需拉明细行）
+    const [recruitmentGroups, trainingGroups] = await Promise.all([
+      this.prisma.recruitmentCost.groupBy({
+        by: ['departmentId'],
         where: recruitmentCostWhere,
-        include: { department: { select: { id: true, name: true } } },
+        _sum: { amount: true },
       }),
-      this.prisma.trainingCost.findMany({
+      this.prisma.trainingCost.groupBy({
+        by: ['departmentId'],
         where: trainingCostWhere,
-        include: { department: { select: { id: true, name: true } } },
+        _sum: { amount: true },
       }),
     ]);
 
     type DeptStat = {
       id: number;
       name: string;
-      employeeCount: Set<number>;
+      employeeCount: number;
       totalBaseSalary: Prisma.Decimal;
       totalOvertimePay: Prisma.Decimal;
       totalDeduction: Prisma.Decimal;
@@ -288,100 +343,74 @@ export class ReportsService {
       totalAmount: Prisma.Decimal;
     };
 
+    const deptIds = new Set<number>();
+    for (const r of detailRows ?? []) deptIds.add(Number(r.departmentId));
+    for (const g of recruitmentGroups ?? []) deptIds.add(Number(g.departmentId));
+    for (const g of trainingGroups ?? []) deptIds.add(Number(g.departmentId));
+    const deptRows =
+      deptIds.size > 0
+        ? ((await this.prisma.department.findMany({
+            where: { id: { in: [...deptIds] } },
+            select: { id: true, name: true },
+          })) ?? [])
+        : [];
+    const deptNameMap = new Map<number, string>(deptRows.map((d: any) => [d.id, d.name]));
+
     const deptMap = new Map<number, DeptStat>();
-    const allEmployees = new Set<number>();
+    const ensureDept = (id: number): DeptStat => {
+      if (!deptMap.has(id)) {
+        deptMap.set(id, {
+          id,
+          name: deptNameMap.get(id) ?? '',
+          employeeCount: 0,
+          totalBaseSalary: new Prisma.Decimal(0),
+          totalOvertimePay: new Prisma.Decimal(0),
+          totalDeduction: new Prisma.Decimal(0),
+          totalSalaryAmount: new Prisma.Decimal(0),
+          totalRecruitmentCost: new Prisma.Decimal(0),
+          totalTrainingCost: new Prisma.Decimal(0),
+          totalAmount: new Prisma.Decimal(0),
+        });
+      }
+      return deptMap.get(id)!;
+    };
+
+    let totalEmployees = 0;
     let totalBaseSalary = new Prisma.Decimal(0);
     let totalOvertimePay = new Prisma.Decimal(0);
     let totalDeduction = new Prisma.Decimal(0);
     let totalSalaryAmount = new Prisma.Decimal(0);
     let totalRecruitmentCost = new Prisma.Decimal(0);
     let totalTrainingCost = new Prisma.Decimal(0);
-    let totalAmount = new Prisma.Decimal(0);
 
-    for (const d of details) {
-      const dept = d.employee.department;
-      if (!dept) continue;
-
-      if (!deptMap.has(dept.id)) {
-        deptMap.set(dept.id, {
-          id: dept.id,
-          name: dept.name,
-          employeeCount: new Set(),
-          totalBaseSalary: new Prisma.Decimal(0),
-          totalOvertimePay: new Prisma.Decimal(0),
-          totalDeduction: new Prisma.Decimal(0),
-          totalSalaryAmount: new Prisma.Decimal(0),
-          totalRecruitmentCost: new Prisma.Decimal(0),
-          totalTrainingCost: new Prisma.Decimal(0),
-          totalAmount: new Prisma.Decimal(0),
-        });
-      }
-
-      const stat = deptMap.get(dept.id)!;
-      stat.employeeCount.add(d.employeeId);
-      allEmployees.add(d.employeeId);
-
-      const amt = new Prisma.Decimal(d.amount);
-      if (d.itemCode === 'base_salary') {
-        stat.totalBaseSalary = stat.totalBaseSalary.plus(amt);
-        totalBaseSalary = totalBaseSalary.plus(amt);
-      } else if (d.itemCode === 'overtime_pay') {
-        stat.totalOvertimePay = stat.totalOvertimePay.plus(amt);
-        totalOvertimePay = totalOvertimePay.plus(amt);
-      } else if (amt.lessThan(0)) {
-        stat.totalDeduction = stat.totalDeduction.plus(amt);
-        totalDeduction = totalDeduction.plus(amt);
-      }
-      stat.totalSalaryAmount = stat.totalSalaryAmount.plus(amt);
-      totalSalaryAmount = totalSalaryAmount.plus(amt);
+    for (const r of detailRows ?? []) {
+      const stat = ensureDept(Number(r.departmentId));
+      stat.employeeCount += Number(r.employeeCount ?? 0);
+      totalEmployees += Number(r.employeeCount ?? 0);
+      const base = new Prisma.Decimal(r.totalBaseSalary ?? 0);
+      const overtime = new Prisma.Decimal(r.totalOvertimePay ?? 0);
+      const deduction = new Prisma.Decimal(r.totalDeduction ?? 0);
+      const salary = new Prisma.Decimal(r.totalSalaryAmount ?? 0);
+      stat.totalBaseSalary = stat.totalBaseSalary.plus(base);
+      stat.totalOvertimePay = stat.totalOvertimePay.plus(overtime);
+      stat.totalDeduction = stat.totalDeduction.plus(deduction);
+      stat.totalSalaryAmount = stat.totalSalaryAmount.plus(salary);
+      totalBaseSalary = totalBaseSalary.plus(base);
+      totalOvertimePay = totalOvertimePay.plus(overtime);
+      totalDeduction = totalDeduction.plus(deduction);
+      totalSalaryAmount = totalSalaryAmount.plus(salary);
     }
 
-    for (const rc of recruitmentCosts) {
-      const dept = rc.department;
-      if (!dept) continue;
-
-      if (!deptMap.has(dept.id)) {
-        deptMap.set(dept.id, {
-          id: dept.id,
-          name: dept.name,
-          employeeCount: new Set(),
-          totalBaseSalary: new Prisma.Decimal(0),
-          totalOvertimePay: new Prisma.Decimal(0),
-          totalDeduction: new Prisma.Decimal(0),
-          totalSalaryAmount: new Prisma.Decimal(0),
-          totalRecruitmentCost: new Prisma.Decimal(0),
-          totalTrainingCost: new Prisma.Decimal(0),
-          totalAmount: new Prisma.Decimal(0),
-        });
-      }
-
-      const stat = deptMap.get(dept.id)!;
-      const amt = new Prisma.Decimal(rc.amount);
+    for (const g of recruitmentGroups ?? []) {
+      const amt = new Prisma.Decimal(g._sum?.amount ?? 0);
+      const stat = ensureDept(Number(g.departmentId));
       stat.totalRecruitmentCost = stat.totalRecruitmentCost.plus(amt);
       totalRecruitmentCost = totalRecruitmentCost.plus(amt);
     }
 
-    for (const tc of trainingCosts) {
-      const dept = tc.department;
-      if (!dept) continue;
-
-      if (!deptMap.has(dept.id)) {
-        deptMap.set(dept.id, {
-          id: dept.id,
-          name: dept.name,
-          employeeCount: new Set(),
-          totalBaseSalary: new Prisma.Decimal(0),
-          totalOvertimePay: new Prisma.Decimal(0),
-          totalDeduction: new Prisma.Decimal(0),
-          totalSalaryAmount: new Prisma.Decimal(0),
-          totalRecruitmentCost: new Prisma.Decimal(0),
-          totalTrainingCost: new Prisma.Decimal(0),
-          totalAmount: new Prisma.Decimal(0),
-        });
-      }
-
-      const stat = deptMap.get(dept.id)!;
-      const amt = new Prisma.Decimal(tc.amount);
+    for (const g of trainingGroups ?? []) {
+      const amt = new Prisma.Decimal(g._sum?.amount ?? 0);
+      const stat = ensureDept(Number(g.departmentId));
       stat.totalTrainingCost = stat.totalTrainingCost.plus(amt);
       totalTrainingCost = totalTrainingCost.plus(amt);
     }
@@ -389,12 +418,12 @@ export class ReportsService {
     for (const stat of deptMap.values()) {
       stat.totalAmount = stat.totalSalaryAmount.plus(stat.totalRecruitmentCost).plus(stat.totalTrainingCost);
     }
-    totalAmount = totalSalaryAmount.plus(totalRecruitmentCost).plus(totalTrainingCost);
+    const totalAmount = totalSalaryAmount.plus(totalRecruitmentCost).plus(totalTrainingCost);
 
     const departments = Array.from(deptMap.values()).map((d) => ({
       id: d.id,
       name: d.name,
-      employeeCount: d.employeeCount.size,
+      employeeCount: d.employeeCount,
       totalBaseSalary: d.totalBaseSalary.toString(),
       totalOvertimePay: d.totalOvertimePay.toString(),
       totalDeduction: d.totalDeduction.toString(),
@@ -406,7 +435,7 @@ export class ReportsService {
 
     const result = {
       summary: {
-        totalEmployees: allEmployees.size,
+        totalEmployees,
         totalBaseSalary: totalBaseSalary.toString(),
         totalOvertimePay: totalOvertimePay.toString(),
         totalDeduction: totalDeduction.toString(),
@@ -441,22 +470,55 @@ export class ReportsService {
     // ⚠️ Employee 表没有 gender 列（性别只在 Onboarding 上）——此前 select 里写了
     // `gender: true` 并用 `as any` 掩盖，运行期会抛 PrismaClientValidationError（HTTP 500）。
     // 前端从未消费该维度，故移除；若日后需要「性别结构」，须先给 Employee 加列（走迁移）。
-    const employees = await this.prisma.employee.findMany({
-      where,
-      select: {
-        id: true,
-        education: true,
-        departmentId: true,
-        department: { select: { id: true, name: true } },
-        hireDate: true,
-        status: true,
-      },
-    });
+    // 总人数 / 试用期 / 部门 / 学历均在数据库侧聚合；仅工龄分桶需逐行日期计算，
+    // 只取 hireDate 单列，避免整行加载。
+    const [total, onProbation, deptGroups, eduGroups, hireRows] = await Promise.all([
+      this.prisma.employee.count({ where }),
+      this.prisma.employee.count({
+        where: { ...where, status: EmployeeStatus.probation },
+      }),
+      this.prisma.employee.groupBy({
+        by: ['departmentId'],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.employee.groupBy({
+        by: ['education'],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.employee.findMany({
+        where,
+        select: { hireDate: true },
+      }),
+    ]);
 
-    const total = employees.length;
+    const deptIds = (deptGroups ?? [])
+      .map((g: any) => g.departmentId)
+      .filter((id: any): id is number => id !== null && id !== undefined);
+    const deptRows =
+      deptIds.length > 0
+        ? ((await this.prisma.department.findMany({
+            where: { id: { in: deptIds } },
+            select: { id: true, name: true },
+          })) ?? [])
+        : [];
+    const deptNameMap = new Map<number, string>(deptRows.map((d: any) => [d.id, d.name]));
 
-    const byDept: Record<string, { name: string; count: number }> = {};
-    const byEducation: Record<string, number> = {};
+    const byDepartment = (deptGroups ?? [])
+      .filter((g: any) => g.departmentId !== null && g.departmentId !== undefined)
+      .map((g: any) => ({
+        name: deptNameMap.get(Number(g.departmentId)) ?? '',
+        count: Number(g._count?._all ?? 0),
+      }));
+
+    const byEducation = (eduGroups ?? [])
+      .filter((g: any) => !!g.education)
+      .map((g: any) => ({
+        name: g.education as string,
+        count: Number(g._count?._all ?? 0),
+      }));
+
     const tenureBuckets = [
       { name: '0-1年', min: 0, max: 1, count: 0 },
       { name: '1-3年', min: 1, max: 3, count: 0 },
@@ -465,27 +527,13 @@ export class ReportsService {
       { name: '10年以上', min: 10, max: Infinity, count: 0 },
     ];
 
-    let onProbation = 0;
     const now = new Date();
-
     let totalTenureDays = 0;
     let totalTenureMonths = 0;
     let totalTenureYears = 0;
 
-    for (const emp of employees) {
-      if (emp.department) {
-        const key = String(emp.departmentId);
-        if (!byDept[key]) byDept[key] = { name: emp.department.name, count: 0 };
-        byDept[key].count++;
-      }
-
-      if (emp.education) {
-        byEducation[emp.education] = (byEducation[emp.education] || 0) + 1;
-      }
-
-      if (emp.status === EmployeeStatus.probation) onProbation++;
-
-      const tenure = calculateTenure(emp.hireDate, now);
+    for (const row of hireRows ?? []) {
+      const tenure = calculateTenure(row.hireDate, now);
       totalTenureDays += tenure.totalDays;
       totalTenureMonths += tenure.totalMonths;
       totalTenureYears += tenure.totalYears;
@@ -494,16 +542,17 @@ export class ReportsService {
       if (bucket) bucket.count++;
     }
 
-    const avgTenureDays = total > 0 ? Math.floor(totalTenureDays / total) : 0;
-    const avgTenureMonths = total > 0 ? Number((totalTenureMonths / total).toFixed(1)) : 0;
-    const avgTenureYears = total > 0 ? Number((totalTenureYears / total).toFixed(2)) : 0;
+    const totalCount = Number(total ?? 0);
+    const avgTenureDays = totalCount > 0 ? Math.floor(totalTenureDays / totalCount) : 0;
+    const avgTenureMonths = totalCount > 0 ? Number((totalTenureMonths / totalCount).toFixed(1)) : 0;
+    const avgTenureYears = totalCount > 0 ? Number((totalTenureYears / totalCount).toFixed(2)) : 0;
 
     const result = {
-      total,
-      byDepartment: Object.values(byDept),
-      byEducation: Object.entries(byEducation).map(([name, count]) => ({ name, count })),
+      total: totalCount,
+      byDepartment,
+      byEducation,
       byTenure: tenureBuckets.map((b) => ({ name: b.name, count: b.count })),
-      onProbation,
+      onProbation: Number(onProbation ?? 0),
       avgTenure: {
         years: avgTenureYears,
         months: avgTenureMonths,
@@ -566,116 +615,71 @@ export class ReportsService {
       ],
     };
 
-    const [hiredEmployees, resignedEmployees, openingEmployees] = await Promise.all([
-      this.prisma.employee.findMany({
-        where: hiredWhere,
-        select: {
-          id: true,
-          hireDate: true,
-          departmentId: true,
-          department: { select: { id: true, name: true } },
-        },
-      }),
-      this.prisma.employee.findMany({
-        where: resignedWhere,
-        select: {
-          id: true,
-          resignDate: true,
-          departmentId: true,
-          department: { select: { id: true, name: true } },
-        },
-      }),
-      this.prisma.employee.findMany({
-        where: openingWhere,
-        select: {
-          id: true,
-          hireDate: true,
-          resignDate: true,
-          departmentId: true,
-          department: { select: { id: true, name: true } },
-        },
-      }),
-    ]);
-
-    const totalHired = hiredEmployees.length;
-    const totalResigned = resignedEmployees.length;
-    const totalOpening = openingEmployees.length;
-    const totalClosing = totalOpening + totalHired - totalResigned;
-    const turnoverRate = totalOpening + totalHired > 0
-      ? Number(((totalResigned / (totalOpening + totalHired)) * 100).toFixed(1))
-      : 0;
-
+    // 数据库侧聚合：按周期用 SQL GROUP BY，按部门用 Prisma groupBy，
+    // 不再把区间内全部员工行拉进内存逐行计数
+    let totalHired = 0;
+    let totalResigned = 0;
+    let totalOpening = 0;
     let periods: { period: string; opening: number; hired: number; resigned: number; closing: number; turnoverRate: number }[] = [];
     let byDepartment: { departmentId: number; name: string; opening: number; hired: number; resigned: number; closing: number; turnoverRate: number }[] | undefined;
 
-    if (!groupBy || groupBy !== 'department') {
-      const periodMap = new Map<string, { opening: number; hired: number; resigned: number; closing: number }>();
-
-      for (const emp of hiredEmployees) {
-        const key = getPeriodKey(emp.hireDate, periodGroup);
-        if (!periodMap.has(key)) {
-          periodMap.set(key, { opening: 0, hired: 0, resigned: 0, closing: 0 });
-        }
-        periodMap.get(key)!.hired++;
-      }
-
-      for (const emp of resignedEmployees) {
-        if (emp.resignDate) {
-          const key = getPeriodKey(emp.resignDate, periodGroup);
-          if (!periodMap.has(key)) {
-            periodMap.set(key, { opening: 0, hired: 0, resigned: 0, closing: 0 });
-          }
-          periodMap.get(key)!.resigned++;
-        }
-      }
-
-      const periodKeys = Array.from(periodMap.keys()).sort();
-      let prevClosing = totalOpening;
-
-      for (const key of periodKeys) {
-        const data = periodMap.get(key)!;
-        data.opening = prevClosing;
-        data.closing = data.opening + data.hired - data.resigned;
-        prevClosing = data.closing;
-      }
-
-      periods = periodKeys.map((key) => ({
-        period: key,
-        ...periodMap.get(key)!,
-        turnoverRate: periodMap.get(key)!.opening + periodMap.get(key)!.hired > 0
-          ? Number(((periodMap.get(key)!.resigned / (periodMap.get(key)!.opening + periodMap.get(key)!.hired)) * 100).toFixed(1))
-          : 0,
-      }));
-    }
-
     if (groupBy === 'department') {
+      const [hiredGroups, resignedGroups, openingGroups] = await Promise.all([
+        this.prisma.employee.groupBy({ by: ['departmentId'], where: hiredWhere, _count: { _all: true } }),
+        this.prisma.employee.groupBy({ by: ['departmentId'], where: resignedWhere, _count: { _all: true } }),
+        this.prisma.employee.groupBy({ by: ['departmentId'], where: openingWhere, _count: { _all: true } }),
+      ]);
+
+      const deptIds = new Set<number>();
+      const collect = (groups: any[]) => {
+        for (const g of groups ?? []) {
+          if (g.departmentId !== null && g.departmentId !== undefined) deptIds.add(Number(g.departmentId));
+        }
+      };
+      collect(hiredGroups);
+      collect(resignedGroups);
+      collect(openingGroups);
+      const deptRows =
+        deptIds.size > 0
+          ? ((await this.prisma.department.findMany({
+              where: { id: { in: [...deptIds] } },
+              select: { id: true, name: true },
+            })) ?? [])
+          : [];
+      const deptNameMap = new Map<number, string>(deptRows.map((d: any) => [d.id, d.name]));
+
       const deptMap = new Map<number, { departmentId: number; name: string; opening: number; hired: number; resigned: number; closing: number }>();
-
-      for (const emp of openingEmployees) {
-        const deptId = emp.departmentId;
-        const deptName = emp.department?.name || '';
+      const ensureDept = (deptId: number) => {
         if (!deptMap.has(deptId)) {
-          deptMap.set(deptId, { departmentId: deptId, name: deptName, opening: 0, hired: 0, resigned: 0, closing: 0 });
+          deptMap.set(deptId, {
+            departmentId: deptId,
+            name: deptNameMap.get(deptId) ?? '',
+            opening: 0,
+            hired: 0,
+            resigned: 0,
+            closing: 0,
+          });
         }
-        deptMap.get(deptId)!.opening++;
+        return deptMap.get(deptId)!;
+      };
+
+      for (const g of openingGroups ?? []) {
+        if (g.departmentId === null || g.departmentId === undefined) continue;
+        const cnt = Number((g as any)._count?._all ?? 0);
+        ensureDept(Number(g.departmentId)).opening += cnt;
+        totalOpening += cnt;
       }
-
-      for (const emp of hiredEmployees) {
-        const deptId = emp.departmentId;
-        const deptName = emp.department?.name || '';
-        if (!deptMap.has(deptId)) {
-          deptMap.set(deptId, { departmentId: deptId, name: deptName, opening: 0, hired: 0, resigned: 0, closing: 0 });
-        }
-        deptMap.get(deptId)!.hired++;
+      for (const g of hiredGroups ?? []) {
+        if (g.departmentId === null || g.departmentId === undefined) continue;
+        const cnt = Number((g as any)._count?._all ?? 0);
+        ensureDept(Number(g.departmentId)).hired += cnt;
+        totalHired += cnt;
       }
-
-      for (const emp of resignedEmployees) {
-        const deptId = emp.departmentId;
-        const deptName = emp.department?.name || '';
-        if (!deptMap.has(deptId)) {
-          deptMap.set(deptId, { departmentId: deptId, name: deptName, opening: 0, hired: 0, resigned: 0, closing: 0 });
-        }
-        deptMap.get(deptId)!.resigned++;
+      for (const g of resignedGroups ?? []) {
+        if (g.departmentId === null || g.departmentId === undefined) continue;
+        const cnt = Number((g as any)._count?._all ?? 0);
+        ensureDept(Number(g.departmentId)).resigned += cnt;
+        totalResigned += cnt;
       }
 
       byDepartment = Array.from(deptMap.values()).map((d) => ({
@@ -685,7 +689,101 @@ export class ReportsService {
           ? Number(((d.resigned / (d.opening + d.hired)) * 100).toFixed(1))
           : 0,
       }));
+    } else {
+      // 周期分组：SQL 侧按 hire_date / resign_date 格式化分组计数
+      const baseSql: Prisma.Sql[] = [];
+      if (scope.selfEmployeeId) {
+        baseSql.push(Prisma.sql`e.id = ${scope.selfEmployeeId}`);
+      } else if (!scope.all) {
+        const ids = scope.ids.length ? scope.ids : [0];
+        baseSql.push(Prisma.sql`e.department_id IN (${Prisma.join(ids)})`);
+      }
+      if (departmentId) {
+        baseSql.push(Prisma.sql`e.department_id = ${departmentId}`);
+      }
+      const periodExpr = (col: 'hire_date' | 'resign_date'): Prisma.Sql => {
+        if (periodGroup === 'year') return Prisma.sql`DATE_FORMAT(e.${Prisma.raw(col)}, '%Y')`;
+        if (periodGroup === 'quarter') {
+          return Prisma.sql`CONCAT(YEAR(e.${Prisma.raw(col)}), '-Q', QUARTER(e.${Prisma.raw(col)}))`;
+        }
+        return Prisma.sql`DATE_FORMAT(e.${Prisma.raw(col)}, '%Y-%m')`;
+      };
+
+      const [hiredRows, resignedRows, openingRows] = await Promise.all([
+        this.prisma.$queryRaw<any[]>`
+          SELECT ${periodExpr('hire_date')} AS period, COUNT(*) AS cnt
+          FROM employees e
+          WHERE ${Prisma.join(
+            [...baseSql, Prisma.sql`e.hire_date >= ${start} AND e.hire_date <= ${end}`],
+            ' AND ',
+          )}
+          GROUP BY period
+        `,
+        this.prisma.$queryRaw<any[]>`
+          SELECT ${periodExpr('resign_date')} AS period, COUNT(*) AS cnt
+          FROM employees e
+          WHERE ${Prisma.join(
+            [
+              ...baseSql,
+              Prisma.sql`e.resign_date >= ${start} AND e.resign_date <= ${end} AND e.status = 'resigned'`,
+            ],
+            ' AND ',
+          )}
+          GROUP BY period
+        `,
+        this.prisma.$queryRaw<any[]>`
+          SELECT COUNT(*) AS cnt
+          FROM employees e
+          WHERE ${Prisma.join(
+            [
+              ...baseSql,
+              Prisma.sql`e.hire_date < ${start} AND (e.resign_date >= ${start} OR e.resign_date IS NULL)`,
+            ],
+            ' AND ',
+          )}
+        `,
+      ]);
+
+      totalOpening = Number(openingRows?.[0]?.cnt ?? 0);
+      const periodMap = new Map<string, { opening: number; hired: number; resigned: number; closing: number }>();
+      const ensurePeriod = (key: string) => {
+        if (!periodMap.has(key)) {
+          periodMap.set(key, { opening: 0, hired: 0, resigned: 0, closing: 0 });
+        }
+        return periodMap.get(key)!;
+      };
+      for (const row of hiredRows ?? []) {
+        const cnt = Number(row.cnt ?? 0);
+        ensurePeriod(row.period).hired += cnt;
+        totalHired += cnt;
+      }
+      for (const row of resignedRows ?? []) {
+        const cnt = Number(row.cnt ?? 0);
+        ensurePeriod(row.period).resigned += cnt;
+        totalResigned += cnt;
+      }
+
+      const periodKeys = Array.from(periodMap.keys()).sort();
+      let prevClosing = totalOpening;
+      for (const key of periodKeys) {
+        const data = periodMap.get(key)!;
+        data.opening = prevClosing;
+        data.closing = data.opening + data.hired - data.resigned;
+        prevClosing = data.closing;
+      }
+      periods = periodKeys.map((key) => ({
+        period: key,
+        ...periodMap.get(key)!,
+        turnoverRate: periodMap.get(key)!.opening + periodMap.get(key)!.hired > 0
+          ? Number(((periodMap.get(key)!.resigned / (periodMap.get(key)!.opening + periodMap.get(key)!.hired)) * 100).toFixed(1))
+          : 0,
+      }));
     }
+
+    const totalClosing = totalOpening + totalHired - totalResigned;
+    const turnoverRate = totalOpening + totalHired > 0
+      ? Number(((totalResigned / (totalOpening + totalHired)) * 100).toFixed(1))
+      : 0;
 
     const result = {
       periods,
@@ -1344,9 +1442,11 @@ export class ReportsService {
   }
 
   private static dateOnly(value: Date): string {
-    const y = value.getFullYear();
-    const m = String(value.getMonth() + 1).padStart(2, '0');
-    const d = String(value.getDate()).padStart(2, '0');
+    // 业务日列（@db.Date）以 UTC 午夜存储：必须用 getUTC* 取年月日，
+    // 本地 getFullYear 在负时区会把日期退回前一天
+    const y = value.getUTCFullYear();
+    const m = String(value.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(value.getUTCDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
   }
 
@@ -1401,9 +1501,9 @@ export class ReportsService {
     return [header, ...rows].join('\n');
   }
 
-  private getExportDir() {
+  private async ensureExportDir(): Promise<string> {
     const dir = join(process.cwd(), 'exports');
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    await mkdir(dir, { recursive: true });
     return dir;
   }
 
@@ -1447,16 +1547,17 @@ export class ReportsService {
     };
   }
 
-  private async processExportTask(taskId: number, userId: number, isRetry = false) {
+  private async processExportTask(taskId: number, userId: number) {
+    if (this.inFlightExportTasks.has(taskId)) return;
+    this.inFlightExportTasks.add(taskId);
     try {
-      const updateData: any = { status: ExportTaskStatus.processing };
-      if (isRetry) {
-        updateData.retryCount = { increment: 1 };
-      }
-      await this.prisma.exportTask.update({
-        where: { id: taskId },
-        data: updateData,
+      // CAS 抢占：只有仍处于 pending / processing 的任务才能被本进程处理，
+      // 避免多实例轮询时重复生成同一任务
+      const claimed = await this.prisma.exportTask.updateMany({
+        where: { id: taskId, status: { in: [ExportTaskStatus.pending, ExportTaskStatus.processing] } },
+        data: { status: ExportTaskStatus.processing },
       });
+      if (claimed?.count === 0) return;
 
       const task = await this.prisma.exportTask.findUnique({ where: { id: taskId } });
       if (!task) return;
@@ -1483,9 +1584,10 @@ export class ReportsService {
         throw new BadRequestException({ code: 5008, message: '不支持的报表类型' });
       }
 
-      const dir = this.getExportDir();
+      const dir = await this.ensureExportDir();
       const filePath = join(dir, `${taskId}-${fileName}`);
-      writeFileSync(filePath, buffer);
+      // 异步写文件，避免大 xlsx 生成期间阻塞事件循环
+      await writeFile(filePath, buffer);
 
       const downloadUrl = `/api/v1/reports/export/${taskId}/download`;
 
@@ -1507,10 +1609,19 @@ export class ReportsService {
       const maxRetries = task.maxRetries || 3;
 
       if (currentRetryCount < maxRetries) {
-        this.logger.log(`导出任务 ${taskId} 失败，正在自动重试 (${currentRetryCount + 1}/${maxRetries})`);
-        setTimeout(() => {
-          this.processExportTask(taskId, userId, true).catch(() => {});
-        }, 2000 * (currentRetryCount + 1));
+        // 失败重排回 pending 并落库重试次数：由定时派发器接手（不依赖进程内 setTimeout，
+        // 进程重启后仍会继续重试）
+        this.logger.log(`导出任务 ${taskId} 失败，已重新排队 (${currentRetryCount + 1}/${maxRetries})`);
+        await this.prisma.exportTask
+          .update({
+            where: { id: taskId },
+            data: {
+              status: ExportTaskStatus.pending,
+              retryCount: { increment: 1 },
+              errorMsg: errorMessage(e) || 'export failed',
+            },
+          })
+          .catch(() => {});
         return;
       }
 
@@ -1521,6 +1632,8 @@ export class ReportsService {
           errorMsg: errorMessage(e) || 'export failed',
         },
       }).catch(() => {});
+    } finally {
+      this.inFlightExportTasks.delete(taskId);
     }
   }
 
@@ -1545,7 +1658,7 @@ export class ReportsService {
       },
     });
 
-    setImmediate(() => this.processExportTask(taskId, userId, true).catch(() => {}));
+    setImmediate(() => this.processExportTask(taskId, userId).catch(() => {}));
 
     return {
       taskId: task.id,
@@ -1572,11 +1685,23 @@ export class ReportsService {
     };
   }
 
-  async listTasks(userId: number) {
+  async listTasks(userId: number, page = 1, pageSize = 20) {
+    // 分页参数归一化：非有限值 / 非正数回落默认，小数向下取整，避免 skip/take 出现 Infinity/小数
+    const normalizePage = (value: number, fallback: number, max?: number): number => {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 1) return fallback;
+      const floored = Math.floor(n);
+      return max !== undefined && floored > max ? max : floored;
+    };
+    const safePage = normalizePage(page, 1);
+    const safePageSize = normalizePage(pageSize, 20, 100);
+    const where = { createdBy: userId };
     const [list, total] = await Promise.all([
       this.prisma.exportTask.findMany({
-        where: { createdBy: userId },
+        where,
         orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safePageSize,
+        take: safePageSize,
         select: {
           id: true,
           type: true,
@@ -1591,9 +1716,9 @@ export class ReportsService {
           createdAt: true,
         },
       }),
-      this.prisma.exportTask.count({ where: { createdBy: userId } }),
+      this.prisma.exportTask.count({ where }),
     ]);
-    return { list, total };
+    return { list, total, page: safePage, pageSize: safePageSize };
   }
 
   async getTaskFilePath(taskId: number, userId: number) {

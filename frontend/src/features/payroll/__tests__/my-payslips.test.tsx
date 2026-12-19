@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import MyPayslipsPage, { buildSearchFields } from '@/features/payroll/pages/my-payslips';
@@ -49,8 +49,9 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, loading, searchFields, toolbar, pagination, onSearch, onPageChange, onRowClick }: any) => (
-    <div data-testid="pro-table" data-loading={loading}>
+  default: ({ columns, data, rowKey, loading, error, onRetry, searchFields, toolbar, pagination, onSearch, onPageChange, onRowClick }: any) => (
+    <div data-testid="pro-table" data-loading={loading} data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       {searchFields && (
         <div data-testid="search-area">
           {searchFields.map((f: any) => (
@@ -871,6 +872,42 @@ describe('MyPayslipsPage', () => {
       render(<MyPayslipsPage />);
       await waitFor(() => {
         expect(payslipApi.getMyPayslips).toHaveBeenCalled();
+      });
+    });
+
+    it('列表 reject 展示错误信息，点击重试可恢复', async () => {
+      (payslipApi.getMyPayslips as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+      render(<MyPayslipsPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
+      });
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '');
+        expect(screen.getAllByTestId('table-row').length).toBeGreaterThan(0);
+      });
+    });
+
+    it('列表业务码非 0 时展示错误文案而非空列表', async () => {
+      (payslipApi.getMyPayslips as jest.Mock).mockResolvedValueOnce({
+        code: 500,
+        message: '工资条列表读取失败',
+        data: null,
+      });
+      render(<MyPayslipsPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '工资条列表读取失败');
+      });
+    });
+
+    it('年度累计业务码非 0 时提示统计失败（不卡在统计中）', async () => {
+      (payslipApi.getMyYearSummary as jest.Mock).mockResolvedValueOnce({
+        code: 500,
+        message: '统计服务异常',
+      });
+      render(<MyPayslipsPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('payslip-year')).toHaveTextContent('统计失败');
       });
     });
   });

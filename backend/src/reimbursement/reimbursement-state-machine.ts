@@ -30,16 +30,16 @@ export function validateStateTransition(
   currentState: ReimbursementStatus,
   targetState: ReimbursementStatus,
 ): { valid: boolean; message?: string } {
-  if (currentState === targetState) {
-    return { valid: true };
-  }
-
   const allowed = validTransitions[currentState];
   if (!allowed) {
     return {
       valid: false,
       message: `未知的当前状态：${currentState}`,
     };
+  }
+
+  if (currentState === targetState) {
+    return { valid: true };
   }
 
   if (!allowed.includes(targetState)) {

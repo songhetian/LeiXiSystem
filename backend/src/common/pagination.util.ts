@@ -18,14 +18,15 @@ export function parsePagination(
   const maxPageSize = options.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE;
   const defaultPageSize = options.defaultPageSize ?? DEFAULT_PAGE_SIZE;
 
-  const pageRaw = params.page;
-  const pageSizeRaw = params.pageSize;
+  const normalize = (raw: string | number | undefined, fallback: number): number => {
+    const parsed = typeof raw === 'number' ? raw : parseInt(raw ?? '', 10);
+    // 非有限值（NaN / Infinity）或 <1 一律回退默认，避免把 Infinity / 小数传给数据库
+    if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+    return Math.floor(parsed);
+  };
 
-  let page = typeof pageRaw === 'number' ? pageRaw : parseInt(pageRaw ?? '', 10);
-  if (isNaN(page) || page < 1) page = 1;
-
-  let pageSize = typeof pageSizeRaw === 'number' ? pageSizeRaw : parseInt(pageSizeRaw ?? '', 10);
-  if (isNaN(pageSize) || pageSize < 1) pageSize = defaultPageSize;
+  const page = normalize(params.page, 1);
+  let pageSize = normalize(params.pageSize, defaultPageSize);
   if (pageSize > maxPageSize) pageSize = maxPageSize;
 
   return { page, pageSize };

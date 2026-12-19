@@ -45,7 +45,7 @@ describe('LocationsPage 按钮级权限', () => {
   beforeEach(() => {
     clearDataCache();
     jest.clearAllMocks();
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: ADMIN_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: ADMIN_USER }); return typeof sel === 'function' ? sel(state) : state; });
     (attendanceLocationApi.list as jest.Mock).mockResolvedValue({ code: 0, data: { list: mockLocations } });
   });
 
@@ -59,7 +59,7 @@ describe('LocationsPage 按钮级权限', () => {
   });
 
   it('无 attendance:location:manage 时写按钮不渲染，列表仍可查看', async () => {
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: STAFF_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: STAFF_USER }); return typeof sel === 'function' ? sel(state) : state; });
     render(<LocationsPage />);
     await waitFor(() => expect(attendanceLocationApi.list).toHaveBeenCalled());
     expect(await screen.findByText('总部大楼')).toBeInTheDocument();

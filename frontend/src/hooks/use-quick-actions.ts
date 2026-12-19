@@ -86,7 +86,14 @@ export function useQuickActions(
   // 挂载后才读存储：SSR 首帧与客户端首帧渲染一致，读盘放在 effect 里
   useEffect(() => {
     setMounted(true);
-    const stored = parseStored(window.localStorage.getItem(storageKey));
+    // 隐私模式 / 禁用存储时 getItem 会直接抛错：视为无存储数据，不阻断首页渲染
+    let raw: string | null = null;
+    try {
+      raw = window.localStorage.getItem(storageKey);
+    } catch {
+      raw = null;
+    }
+    const stored = parseStored(raw);
     if (stored) {
       stateRef.current = stored;
       setState(stored);

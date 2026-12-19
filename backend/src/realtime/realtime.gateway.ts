@@ -86,7 +86,7 @@ export class RealtimeGateway
       }
 
       const jti = (payload as { jti?: string }).jti;
-      if (jti && this.redis.isEnabled) {
+      if (jti && this.redis.isAvailable()) {
         const blacklisted = await this.redis.get(`auth:blacklist:${jti}`);
         if (blacklisted) {
           this.logger.warn(
@@ -101,7 +101,7 @@ export class RealtimeGateway
       // 当前会话 token 与握手 token 不一致，说明该 token 已被新设备顶替或改密失效，
       // 必须拒绝建连，否则旧设备仍能持续接收通知推送。
       // key 不存在时 fail-open，避免 Redis 重启后误踢全部在线用户。
-      if (this.redis.isEnabled) {
+      if (this.redis.isAvailable()) {
         const activeToken = await this.redis.get(`user:session:${userId}`);
         if (activeToken && activeToken !== token) {
           this.logger.warn(

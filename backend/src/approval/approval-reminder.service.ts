@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationClientInterface } from '../notification/notification-client.interface';
 import { SettingsService } from '../settings/settings.service';
+import { beijingNow, beijingDateRangeFilter } from '../common/date.util';
 
 @Injectable()
 export class ApprovalReminderService {
@@ -83,15 +84,14 @@ export class ApprovalReminderService {
     }
 
     let remindedCount = 0;
-    const todayStart = this.getTodayStart();
-    const todayEnd = this.getTodayEnd();
+    const { start: todayStart, end: todayEnd } = this.getTodayRange();
 
     for (const [userId, userInstances] of approverInstancesMap.entries()) {
       const alreadyNotified = await this.prisma.notification.count({
         where: {
           userId,
           type: this.NOTIFICATION_TYPE,
-          createdAt: { gte: todayStart, lte: todayEnd },
+          createdAt: { gte: todayStart, lt: todayEnd },
         },
       });
 
@@ -204,13 +204,15 @@ export class ApprovalReminderService {
     return dept?.manager?.userId ?? null;
   }
 
-  private getTodayStart(): Date {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  }
-
-  private getTodayEnd(): Date {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  /**
+   * 「今天」按北京业务日边界取左闭右开区间 [start, end)：
+   * 旧实现用宿主机本地时区构造零点，UTC 容器下与用户感知的「今天」错位 8 小时，
+   * 凌晨/夜间会重复提醒或漏提醒。
+   */
+  private getTodayRange(): { start: Date; end: Date } {
+    const { year, month, day } = beijingNow();
+    const today = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const range = beijingDateRangeFilter(today, today)!;
+    return { start: range.gte!, end: range.lt! };
   }
 }

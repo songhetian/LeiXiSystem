@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsInt, IsNumber } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsInt, IsNumber, IsIn } from 'class-validator';
 
 export class CreateOvertimeDto {
   @IsInt()
@@ -22,6 +22,16 @@ export class CreateOvertimeDto {
   @IsString()
   @IsOptional()
   reason?: string;
+
+  /** 补偿方式：comp_time 转调休 / overtime_pay 转加班费 / pending 保留待选（缺省按系统设置，ADR-0043） */
+  @IsIn(['comp_time', 'overtime_pay', 'pending'])
+  @IsOptional()
+  compensation?: 'comp_time' | 'overtime_pay' | 'pending';
+}
+
+export class ChooseOvertimeCompensationDto {
+  @IsIn(['comp_time', 'overtime_pay'])
+  compensation!: 'comp_time' | 'overtime_pay';
 }
 
 /**

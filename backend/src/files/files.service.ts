@@ -33,6 +33,16 @@ export class FilesService {
     return this.driver.save(buffer, originalName, bizType);
   }
 
+  /** 流式保存：大文件上传不再整体 toBuffer 进内存 */
+  async saveStream(
+    stream: import('stream').Readable,
+    originalName: string,
+    bizType: string = 'common',
+    maxBytes?: number,
+  ): Promise<{ url: string; fileName: string; size?: number }> {
+    return this.driver.saveStream(stream, originalName, bizType, maxBytes);
+  }
+
   /**
    * 将相对上传路径解析为绝对磁盘路径，并保证落在 baseDir 内（防目录穿越）。
    * 兼容带 /uploads/ 前缀的入库 URL（如 getDetail 返回的 attachmentUrl）。

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import DepartmentsPage from '@/features/system/pages/departments';
@@ -9,7 +9,6 @@ import { clearDataCache } from '@/hooks/use-cached-data';
 jest.mock('@/services/system', () => ({
   systemApi: {
     listDepartments: jest.fn(),
-    // 组织架构页挂载了 PositionList（岗位 Tab），需提供岗位接口 mock
     listPositions: jest.fn().mockResolvedValue({ code: 0, data: [] }),
     createDepartment: jest.fn(),
     updateDepartment: jest.fn(),
@@ -40,7 +39,18 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/DataState', () => ({
   __esModule: true,
-  default: ({ children }: any) => <div data-testid="data-state">{children}</div>,
+  default: ({ children, error, onRetry, loading }: any) => (
+    <div data-testid="data-state" data-error={error ?? ''} data-loading={String(!!loading)}>
+      {error ? (
+        <div>
+          <span>{error}</span>
+          {onRetry && <button type="button" onClick={onRetry}>重试</button>}
+        </div>
+      ) : (
+        children
+      )}
+    </div>
+  ),
 }));
 
 // 精简 Arco 交互组件，便于断言；表单相关（Form/Input/Select/Modal 主体）保留原实现
@@ -172,5 +182,28 @@ describe('部门管理（描述/启停/回收站/恢复）', () => {
     expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('status-switch')).not.toBeInTheDocument();
+  });
+
+  it('部门列表业务码非 0 时展示错误态，点击重试可恢复', async () => {
+    (systemApi.listDepartments as jest.Mock).mockResolvedValueOnce({
+      code: 500,
+      message: '部门列表读取失败',
+      data: null,
+    });
+    render(<DepartmentsPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('data-state')).toHaveAttribute('data-error', '部门列表读取失败');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('技术部')).toBeInTheDocument();
+    expect(screen.getByTestId('data-state')).toHaveAttribute('data-error', '');
+  });
+
+  it('部门列表接口 reject 时展示错误信息', async () => {
+    (systemApi.listDepartments as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    render(<DepartmentsPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('data-state')).toHaveAttribute('data-error', '网络错误');
+    });
   });
 });

@@ -1,6 +1,7 @@
 ﻿'use client';
 
-import { useState } from 'react';
+import { notifyError } from '@/lib/request';
+import { useState, useEffect, useRef } from 'react';
 import { Message, Modal, Tag, Space, Button, Form, Input, Radio, Select } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
@@ -12,7 +13,7 @@ import { systemApi, SysUser } from '@/services/system';
 import { usePermission } from '@/hooks/use-permission';
 import { useDepartments } from '@/hooks/use-departments';
 import { useCachedData } from '@/hooks/use-cached-data';
-import { fetchAllPages } from '@/lib/fetch-all';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { sanitizeHtml } from '@/lib/sanitize';
 
 interface BroadcastListEnvelope {
@@ -28,7 +29,7 @@ const PRIORITY_COLOR: Record<number, string> = { 0: 'gray', 1: 'orange', 2: 'red
 export default function BroadcastsPage() {
   const { can } = usePermission();
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
 
   const [detailVisible, setDetailVisible] = useState(false);
   const [currentBroadcast, setCurrentBroadcast] = useState<Broadcast | null>(null);
@@ -38,6 +39,38 @@ export default function BroadcastsPage() {
   const [creating, setCreating] = useState(false);
   const [users, setUsers] = useState<SysUser[]>([]);
   const [usersLoaded, setUsersLoaded] = useState(false);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const userSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 接收人员远程搜索：首屏 20 条，输入关键字后按 300ms 防抖查询，避免全量拉取
+  const searchUsers = async (keyword?: string) => {
+    setUsersLoading(true);
+    try {
+      const res = await systemApi.listUsers({
+        page: 1,
+        pageSize: 20,
+        keyword: keyword?.trim() || undefined,
+      });
+      setUsers(res.data?.list ?? []);
+    } catch {
+      // 无用户查看权限时「全员/指定部门」仍可发，不阻塞表单
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
+  const handleUserSearch = (keyword: string) => {
+    if (userSearchTimerRef.current) clearTimeout(userSearchTimerRef.current);
+    userSearchTimerRef.current = setTimeout(() => {
+      void searchUsers(keyword);
+    }, 300);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (userSearchTimerRef.current) clearTimeout(userSearchTimerRef.current);
+    };
+  }, []);
   const [createForm] = Form.useForm();
   const { departments } = useDepartments();
 
@@ -74,7 +107,7 @@ export default function BroadcastsPage() {
         setCurrentBroadcast(res.data);
         setDetailVisible(true);
       } else {
-        Message.error(res.message || '获取公告详情失败');
+        notifyError(res, '获取公告详情失败');
       }
     } catch (e) {
       Message.error('获取公告详情失败');
@@ -92,7 +125,7 @@ export default function BroadcastsPage() {
             Message.success('发布成功');
             revalidate();
           } else {
-            Message.error(res.message || '发布失败');
+            notifyError(res, '发布失败');
           }
         } catch (e) {
           Message.error('发布失败');
@@ -112,7 +145,7 @@ export default function BroadcastsPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           Message.error('删除失败');
@@ -131,17 +164,8 @@ export default function BroadcastsPage() {
     createForm.setFieldsValue({ recipientType: 'all', priority: 0 });
     setCreateVisible(true);
     if (usersLoaded) return;
-    try {
-      // 指定人员要全量候选：后端 pageSize 上限 100，只取首页会缺人
-      const list = await fetchAllPages<SysUser>(async (page, pageSize) => {
-        const res = await systemApi.listUsers({ page, pageSize });
-        return { list: res.data?.list ?? [], total: res.data?.total ?? 0 };
-      });
-      setUsers(list);
-      setUsersLoaded(true);
-    } catch {
-      // 无用户查看权限时「全员/指定部门」仍可发，不阻塞表单
-    }
+    setUsersLoaded(true);
+    void searchUsers();
   };
 
   const handleCreate = async (publish: boolean) => {
@@ -280,6 +304,7 @@ export default function BroadcastsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}
@@ -364,6 +389,9 @@ export default function BroadcastsPage() {
                     <Select
                       mode="multiple"
                       showSearch
+                      filterOption={false}
+                      onSearch={handleUserSearch}
+                      loading={usersLoading}
                       placeholder="请选择接收人员"
                       options={users.map((u) => ({ label: u.name || u.username, value: u.id }))}
                     />

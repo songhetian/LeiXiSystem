@@ -39,10 +39,10 @@ export interface SearchFormProps {
   /** 是否让“查询/重置”与字段排在同一行（右侧固定），默认 true（全站统一单行布局） */
   inlineActions?: boolean;
   /**
-   * 内嵌模式：脱掉自身 Card 外壳（无边框/阴影/外边距），由宿主容器提供分区与分隔线。
-   * 用于 ProTable —— 避免出现「卡片套卡片」的双重边框；独立使用（如 shifts 页）保持默认 false。
+   * 外观变体：`card`（默认，自带卡片外壳）/ `bare`（脱掉外壳，由宿主提供分区与分隔线）。
+   * ProTable 内嵌时传 `bare`，避免「卡片套卡片」的双重边框。
    */
-  bare?: boolean;
+  variant?: 'card' | 'bare';
 }
 
 export default function SearchForm({
@@ -54,7 +54,7 @@ export default function SearchForm({
   debounceMs = 0,
   expandable = true,
   inlineActions = true,
-  bare = false,
+  variant = 'card',
 }: SearchFormProps) {
   const [values, setValues] = useState<Record<string, any>>(initialValues);
   // 「已生效条件」只反映真正提交过（或页面默认带）的筛选，不跟着正在编辑的输入框实时变
@@ -362,7 +362,7 @@ export default function SearchForm({
   );
 
   // bare：内嵌到 ProTable，去外壳由宿主统一控制分区边界
-  if (bare) {
+  if (variant === 'bare') {
     return form;
   }
 

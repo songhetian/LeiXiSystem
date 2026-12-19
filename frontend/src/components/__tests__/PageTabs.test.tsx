@@ -58,12 +58,12 @@ describe('PageTabs 可访问性', () => {
     expect(screen.getByRole('button', { name: /更多操作/ })).toBeInTheDocument();
   });
 
-  it('进入 /attendance/statistics 时自动登记「考勤统计」页签', async () => {
-    mockPathname.current = '/attendance/statistics';
+  it('进入 /attendance/reports 时自动登记「考勤报表」页签', async () => {
+    mockPathname.current = '/attendance/reports';
     useTabsStore.setState({ tabs: [{ path: '/', label: '工作台' }] });
     render(<PageTabs />);
     await waitFor(() => {
-      expect(screen.getByRole('tab', { name: /考勤统计/ })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /考勤报表/ })).toBeInTheDocument();
     });
   });
 
@@ -267,5 +267,83 @@ describe('PageTabs 键盘可达与 ARIA 结构（WCAG SC 2.1.1 / 4.1.2 / 2.4.3�
     bar.dispatchEvent(evt);
     // 未被 preventDefault：用户仍可用「在新标签页打开」「复制链接」等原生能力
     expect(evt.defaultPrevented).toBe(false);
+  });
+});
+
+describe('PageTabs 关闭/刷新边界', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPathname.current = '/';
+    useTabsStore.setState({
+      tabs: [
+        { path: '/', label: '工作台' },
+        { path: '/profile', label: '个人中心' },
+        { path: '/employees', label: '员工列表' },
+        { path: '/attendance/shifts', label: '班次管理' },
+      ],
+    });
+  });
+
+  const rightClickOnTab = (label: string) => {
+    const tab = screen.getByRole('tab', { name: new RegExp(label) });
+    const wrap = tab.closest('.page-tab-wrap') as HTMLElement;
+    fireEvent.contextMenu(wrap);
+  };
+
+  it('个人中心也是固定页签：不渲染关闭按钮，且「关闭其他」保留它', async () => {
+    const user = userEvent.setup();
+    render(<PageTabs />);
+    // 固定页签 / 与 /profile 无关闭按钮；只有业务页签有
+    expect(screen.getAllByRole('button', { name: '关闭' })).toHaveLength(2);
+
+    rightClickOnTab('员工列表');
+    await user.click(screen.getByText('关闭其他'));
+    expect(useTabsStore.getState().tabs.map((t) => t.path)).toEqual([
+      '/',
+      '/profile',
+      '/employees',
+    ]);
+  });
+
+  it('在非首页位置点击「关闭所有」会跳回工作台', async () => {
+    mockPathname.current = '/employees';
+    const user = userEvent.setup();
+    render(<PageTabs />);
+    rightClickOnTab('员工列表');
+    await user.click(screen.getByText('关闭所有'));
+    expect(useTabsStore.getState().tabs.map((t) => t.path)).toEqual(['/']);
+    expect(push).toHaveBeenCalledWith('/');
+  });
+
+  it('刷新非当前页签时先跳转过去，再异步 router.refresh()', async () => {
+    mockPathname.current = '/employees';
+    const user = userEvent.setup();
+    render(<PageTabs />);
+    rightClickOnTab('班次管理');
+    await user.click(screen.getByText('刷新当前页'));
+    expect(push).toHaveBeenCalledWith('/attendance/shifts');
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  });
+
+  it('在非当前页签右键「关闭其他」会切到该页签', async () => {
+    mockPathname.current = '/employees';
+    const user = userEvent.setup();
+    render(<PageTabs />);
+    rightClickOnTab('班次管理');
+    await user.click(screen.getByText('关闭其他'));
+    expect(push).toHaveBeenCalledWith('/attendance/shifts');
+    expect(useTabsStore.getState().tabs.map((t) => t.path)).toEqual([
+      '/',
+      '/profile',
+      '/attendance/shifts',
+    ]);
+  });
+
+  it('更多操作菜单：当前页签为固定页签时「关闭其他」禁用', async () => {
+    mockPathname.current = '/';
+    const user = userEvent.setup();
+    render(<PageTabs />);
+    await user.click(screen.getByRole('button', { name: /更多操作/ }));
+    expect(screen.getByText('关闭其他').closest('button')).toBeDisabled();
   });
 });

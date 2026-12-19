@@ -117,7 +117,6 @@ export default function LoginDevicesPage() {
           退出其他设备{others > 0 ? `（${others}）` : ''}
         </Button>
       }
-      card
     >
       <DataState
         loading={loading}

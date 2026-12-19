@@ -2,7 +2,7 @@
 // 依据：CONTEXT.md 业务规则、spec 2.2、prototypes/engine-demo.mjs 验证结论
 // 规则 C1：跨天班次按班次归属日归集
 // 规则 C3：首次=上班卡、最后一次=下班卡；>4 次标记异常
-// 规则 C5：加班 = 实际超出班次结束时长（生产版需 min(申请,实际)，见 S06 加班记录）
+// 规则 C5（2026-12-17，ADR-0041）：引擎不再产出加班时长 —— 加班以已批加班申请的起止时间为准
 // 规则 C6（S25）：迟到/早退先过宽限判定，打卡归位遵循提前到岗窗口（见 shift-thresholds.ts）
 
 import { alignPunchMinute, applyGrace } from './shift-thresholds';
@@ -42,7 +42,6 @@ export interface DailyResult {
   lastMinute: number | null;
   lateMinutes: number;
   earlyMinutes: number;
-  overtimeMinutes: number;
   /** 实际工作时长（分钟）= 首末卡跨度 − 班次休息时长，负值归 0 */
   workMinutes: number;
   status: 'normal' | 'late' | 'early' | 'late_early' | 'abnormal' | 'absent';
@@ -72,7 +71,6 @@ export function buildDaily(
       lastMinute: null,
       lateMinutes: 0,
       earlyMinutes: 0,
-      overtimeMinutes: 0,
       workMinutes: 0,
       status: 'absent',
     };
@@ -97,15 +95,23 @@ export function buildDaily(
   const first = times[0];
   const last = times[times.length - 1];
 
-  // 宽限只作用于迟到/早退的**判定**，加班（实际超时）不受影响
-  const lateMinutes = applyGrace(first.min > startMin ? first.min - startMin : 0, options.lateGrace ?? 0);
-  const earlyMinutes = applyGrace(last.min < endMin ? endMin - last.min : 0, options.earlyGrace ?? 0);
-  const overtimeMinutes = last.min > endMin ? last.min - endMin : 0;
+  // 单次打卡无法同时证明到岗与离岗：按班次中点判定缺的是哪一头（与 resolveMissingPunch 同口径），
+  // 只对「有卡的那一侧」做迟到/早退判定。此前把唯一一张卡同时当首末卡，
+  // 09:00 上班卡会被算出 540 分钟早退（18:00 - 09:00），把缺卡日误判成严重早退。
+  const midMin = (startMin + endMin) / 2;
+  const isSinglePunch = times.length === 1;
+  const singleIsClockInSide = isSinglePunch && first.min < midMin;
+  const lateRaw =
+    isSinglePunch && !singleIsClockInSide ? 0 : first.min > startMin ? first.min - startMin : 0;
+  const earlyRaw =
+    isSinglePunch && singleIsClockInSide ? 0 : last.min < endMin ? endMin - last.min : 0;
+  // 宽限只作用于迟到/早退的**判定**
+  const lateMinutes = applyGrace(lateRaw, options.lateGrace ?? 0);
+  const earlyMinutes = applyGrace(earlyRaw, options.earlyGrace ?? 0);
   // 工作时长扣掉班次休息时长；只打一次卡时跨度为 0，工作时长也是 0（无下班卡无法证明干了多久）
-  const workMinutes = Math.max(
-    0,
-    last.min - first.min - Math.max(0, Math.floor(Number(shift.restDuration ?? 0))),
-  );
+  const restRaw = Math.floor(Number(shift.restDuration ?? 0));
+  const restDuration = Number.isFinite(restRaw) ? Math.max(0, restRaw) : 0;
+  const workMinutes = Math.max(0, last.min - first.min - restDuration);
 
   let status: DailyResult['status'] = 'normal';
   if (times.length > 4) {
@@ -126,7 +132,6 @@ export function buildDaily(
     lastMinute: last.min,
     lateMinutes,
     earlyMinutes,
-    overtimeMinutes,
     workMinutes,
     status,
   };
@@ -136,10 +141,9 @@ export function buildDaily(
  * 休息日 / 法定节假日**没有排班**时的到岗记录。
  *
  * 日报原本只按排班循环生成，因此「周末/节假日到岗但没排班」根本不会产生日报，
- * 加班费也就无从计算（漏发）。此函数为这类日子提供基础结果：
+ * 出勤事实丢失。此函数为这类日子提供基础结果：
  *  - 没有班次可比对，故不判定迟到/早退；
- *  - 加班时长取首末打卡之间的跨度；只有一次打卡时跨度为 0（无法判定工作时长），记 0。
- * 实际的计薪加班时长还需经 min(已批加班申请, 本结果) 封顶，见 overtime-cap.ts。
+ *  - 只记录首末卡与工作时长（首末卡跨度）；加班不再从打卡推算（ADR-0041）。
  */
 export function buildRestDayDaily(punchLogs: PunchLog[]): DailyResult {
   if (!punchLogs.length) {
@@ -151,7 +155,6 @@ export function buildRestDayDaily(punchLogs: PunchLog[]): DailyResult {
       lastMinute: null,
       lateMinutes: 0,
       earlyMinutes: 0,
-      overtimeMinutes: 0,
       workMinutes: 0,
       status: 'absent',
     };
@@ -172,7 +175,6 @@ export function buildRestDayDaily(punchLogs: PunchLog[]): DailyResult {
     lastMinute: last.min,
     lateMinutes: 0,
     earlyMinutes: 0,
-    overtimeMinutes: last.min > first.min ? last.min - first.min : 0,
     workMinutes: last.min > first.min ? last.min - first.min : 0,
     status: 'normal',
   };

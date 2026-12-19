@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Grid, Typography, Button, Select } from '@arco-design/web-react';
+import { Grid, Button, Select } from '@arco-design/web-react';
 import {
   IconUserGroup,
   IconCheckCircle,
@@ -19,12 +19,15 @@ import DataState from '@/components/DataState';
 import QuickActionsManager from '@/components/QuickActionsManager';
 import StatCard from '@/components/StatCard';
 import TrendChart from '@/components/TrendChart';
+import Segmented from '@/components/Segmented';
 import { useQuickActions, QuickActionDef } from '@/hooks/use-quick-actions';
 import { dashboardApi, DashboardStats, DashboardNotificationItem, AttendanceTrendPoint, DepartmentStat } from '@/services/dashboard';
 import { attendanceApi, PunchTodayResult, VacationBalance } from '@/services/attendance';
+import { approvalApi, ApprovedItem, SubmissionItem } from '@/services/approval';
+import { broadcastApi, Broadcast } from '@/services/broadcast';
 import { usePermission } from '@/hooks/use-permission';
 import { paletteCommandsFor, toneOfPath } from '@/config/navigation';
-import { useAuthStore } from '@/store/auth';
+import { useAuth } from '@/hooks/use-app-state';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { useDepartments } from '@/hooks/use-departments';
 import { shortDate, summarizeTrend } from '@/lib/dashboard-trend';
@@ -35,7 +38,6 @@ import {
 } from '@/features/approval/lib/status-maps';
 
 const { Row, Col } = Grid;
-const { Text } = Typography;
 
 interface QuickAction {
   label: string;
@@ -45,11 +47,11 @@ interface QuickAction {
 
 const QUICK_ACTIONS: QuickAction[] = [
   { label: '员工管理', path: '/employees', icon: IconUserGroup },
-  { label: '打卡', path: '/attendance/punch', icon: IconClockCircle },
-  { label: '考勤日报', path: '/attendance/daily', icon: IconCheckCircle },
-  { label: '请假申请', path: '/attendance/vacation/leave', icon: IconCalendar },
-  { label: '加班申请', path: '/attendance/vacation/overtime', icon: IconEdit },
-  { label: '报销申请', path: '/expense/my', icon: IconArchive },
+  { label: '打卡', path: '/attendance/mine?tab=punch', icon: IconClockCircle },
+  { label: '考勤日报', path: '/attendance/reports?tab=daily', icon: IconCheckCircle },
+  { label: '请假申请', path: '/attendance/vacation?tab=leave', icon: IconCalendar },
+  { label: '加班申请', path: '/attendance/vacation?tab=overtime', icon: IconEdit },
+  { label: '报销申请', path: '/expense?tab=my', icon: IconArchive },
   { label: '绩效管理', path: '/performance/cycles', icon: IconCalendar },
 ];
 
@@ -150,7 +152,8 @@ export default function HomePage() {
   const quick = useQuickActions(QUICK_POOL);
   const [quickManagerOpen, setQuickManagerOpen] = useState(false);
   // 自定义入口的可选页面：由导航真值源派生并按权限过滤，用户只选不手输
-  const permissions = useAuthStore((s) => s.user?.permissions);
+  const { user } = useAuth();
+  const permissions = user?.permissions;
   const quickRoutes = useMemo(
     () => (permissions ? paletteCommandsFor(permissions).map((c) => ({ path: c.path, label: c.label })) : []),
     [permissions],
@@ -194,11 +197,11 @@ export default function HomePage() {
     ];
   }, [departments, deptScope]);
 
-  // 权限/组织变化后，已选部门可能已不在可选范围内：回落「全部部门」，不留悬空筛选
-  useEffect(() => {
-    if (!departmentId || deptOptions.length <= 1) return;
-    if (!deptOptions.some((o) => o.value === departmentId)) setDepartmentId(null);
-  }, [departmentId, deptOptions]);
+  // 权限/组织变化后，已选部门可能已不在可选范围内：渲染期回落「全部部门」，不留悬空筛选
+  // （替代 useEffect 二次渲染，避免先渲染一帧无效部门再重取）
+  if (departmentId && deptOptions.length > 1 && !deptOptions.some((o) => o.value === departmentId)) {
+    setDepartmentId(null);
+  }
 
   const departmentName = departmentId
     ? deptOptions.find((o) => o.value === departmentId)?.label ?? '所选部门'
@@ -246,7 +249,7 @@ export default function HomePage() {
               ? `出勤率 ${attendanceRate}%`
               : undefined
         : undefined,
-      onClick: () => router.push('/attendance/daily'),
+      onClick: () => router.push('/attendance/reports?tab=daily'),
     },
     {
       label: '待审批',
@@ -256,7 +259,7 @@ export default function HomePage() {
       accent: 'var(--lx-purple-text)',
       // 有待办才亮：0 项时这一格必须安静，否则"亮"就不代表任何事了
       tone: stats && stats.pendingApprovals > 0 ? 'attention' : undefined,
-      onClick: () => router.push('/approval/todo'),
+      onClick: () => router.push('/approval/mine?tab=todo'),
     },
     {
       label: '本月加班',
@@ -264,7 +267,7 @@ export default function HomePage() {
       suffix: '小时',
       accent: 'var(--lx-coral-text)',
       hint: departmentName ? `${departmentName}累计` : '全员累计',
-      onClick: () => router.push('/attendance/vacation/overtime'),
+      onClick: () => router.push('/attendance/vacation?tab=overtime'),
     },
   ];
 
@@ -281,7 +284,7 @@ export default function HomePage() {
           ? `迟到 ${stats.myWeek.lateDays} 天`
           : '全勤'
         : undefined,
-      onClick: () => router.push('/attendance/punch'),
+      onClick: () => router.push('/attendance/mine?tab=punch'),
     },
     {
       label: '本周缺勤',
@@ -290,7 +293,7 @@ export default function HomePage() {
       accent: 'var(--lx-danger)',
       tone: stats?.myWeek && stats.myWeek.absentDays > 0 ? 'danger' : undefined,
       hint: stats?.myWeek && stats.myWeek.absentDays > 0 ? '需补交说明' : undefined,
-      onClick: () => router.push('/attendance/punch'),
+      onClick: () => router.push('/attendance/mine?tab=punch'),
     },
     {
       label: '日均工时',
@@ -298,7 +301,7 @@ export default function HomePage() {
       suffix: 'h',
       accent: 'var(--lx-coral-text)',
       hint: '已扣班次休息',
-      onClick: () => router.push('/attendance/punch'),
+      onClick: () => router.push('/attendance/mine?tab=punch'),
     },
     {
       label: '待我审批',
@@ -307,7 +310,7 @@ export default function HomePage() {
       hint: '待处理',
       accent: 'var(--lx-purple-text)',
       tone: stats && stats.pendingApprovals > 0 ? 'attention' : undefined,
-      onClick: () => router.push('/approval/todo'),
+      onClick: () => router.push('/approval/mine?tab=todo'),
     },
   ];
 
@@ -344,206 +347,102 @@ export default function HomePage() {
         </div>
       }
     >
-      {/* 欢迎横幅 */}
-      <div className="dsh-hero">
-        <div>
-          <h2 className="dsh-hero-title">今日概览</h2>
-          <p className="dsh-hero-desc">{heroDesc}</p>
-        </div>
-        <div className="dsh-hero-side">
-          {/* 日期与更新时间就是两段元信息，不做胶囊装饰 */}
-          <span className="dsh-hero-chip">{todayText()}</span>
-          {updatedAt != null && (
-            <span className="dsh-hero-chip dsh-hero-chip-muted">
-              更新于 {relativeTime(new Date(updatedAt))}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* KPI 指标卡：加载中不摆出 0，失败展示错误态 + 重试，不再把 0 当真实数据 */}
-      <div style={{ marginBottom: 24 }}>
-        <DataState loading={loading} skeleton skeletonRows={1} error={error} onRetry={refreshStats}>
-          <div className="dsh-kpi-grid">
-            {metrics.map((m) => (
-              <StatCard
-                key={m.label}
-                label={m.label}
-                value={m.value}
-                suffix={m.suffix}
-                hint={m.hint}
-                tone={m.tone}
-                accent={m.accent}
-                onClick={m.onClick}
-              />
-            ))}
-          </div>
-        </DataState>
-      </div>
-
-      {/* 近 30 日出勤趋势：工作台的主图表 —— 全页最大最精的一块，
-          出勤节奏一眼可读；有考勤查看权才请求（接口按 attendance:view 收口） */}
-      {can('attendance:view') && (
-        <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
-      )}
-
-      {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
-      <TodayStatus />
-
-      {/* 快捷操作 */}
-      <div style={{ marginBottom: 24 }}>
-        <div className="dsh-panel">
-          <div className="dsh-panel-head">
-            <h3 className="dsh-panel-title" style={panelTone('/')}>快捷操作</h3>
-            <button
-              type="button"
-              className="dsh-panel-more"
-              onClick={() => setQuickManagerOpen(true)}
-            >
-              管理 <IconRight style={{ fontSize: 12 }} />
-            </button>
-          </div>
-          <div className="dsh-quick-grid">
-          {quick.visible.map((a) => {
-            const Icon = quickIconOf(a);
-            const tone = toneOfPath(a.path);
-            return (
-              <button
-                key={a.key}
-                type="button"
-                className="dsh-quick-item"
-                onClick={() => router.push(a.path)}
-                title={a.label}
-              >
-                <span
-                  className="dsh-quick-ic"
-                  style={{ '--quick-fg': tone.fg, '--quick-bg': tone.bg } as React.CSSProperties}
-                >
-                  <Icon />
-                </span>
-                <span className="dsh-quick-label">{a.label}</span>
-              </button>
-            );
-          })}
-          </div>
-        </div>
-      </div>
-
-      <QuickActionsManager
-        visible={quickManagerOpen}
-        onClose={() => setQuickManagerOpen(false)}
-        api={quick}
-        routes={quickRoutes}
-        renderIcon={(a) => {
-          const Icon = quickIconOf(a);
-          return <Icon />;
-        }}
-      />
-
-      {/* 审批域合并：别人等我办的 + 我提交的进度，同一区域连续呈现，不再被通知区块割裂 */}
-      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col xs={24} lg={14}>
-          <div className="dsh-panel">
-            <div className="dsh-panel-head">
-              <h3 className="dsh-panel-title" style={panelTone('/approval/todo')}>待办事项</h3>
-              <button type="button" className="dsh-panel-more" onClick={() => router.push('/approval/todo')}>
-                查看全部 <IconRight style={{ fontSize: 12 }} />
-              </button>
+      {/* 参考 Arco Design Pro Workplace：主区承载概览与待办，右列 280px 放快捷入口 / 公告 / 通知 / 部门分布 */}
+      <div className="dsh-layout">
+        <div className="dsh-main">
+          {/* 概览大卡：欢迎横幅 + 指标 + 出勤趋势合并为同一张卡，划分两个分区 */}
+          <section className="dsh-overview">
+            <div className="dsh-hero">
+              <div>
+                <h2 className="dsh-hero-title">今日概览</h2>
+                <p className="dsh-hero-desc">{heroDesc}</p>
+              </div>
+              <div className="dsh-hero-side">
+                {/* 日期与更新时间就是两段元信息，不做胶囊装饰 */}
+                <span className="dsh-hero-chip">{todayText()}</span>
+                {updatedAt != null && (
+                  <span className="dsh-hero-chip dsh-hero-chip-muted">
+                    更新于 {relativeTime(new Date(updatedAt))}
+                  </span>
+                )}
+              </div>
             </div>
-            <DataState
-              loading={loading}
-              skeleton
-              skeletonType="list"
-              skeletonRows={3}
-              error={error}
-              onRetry={refreshStats}
-              isEmpty={(stats?.todoTop ?? []).length === 0}
-              emptyText="暂无待办"
-              emptyActionLabel={can('approval:todo:view') ? '去审批中心' : undefined}
-              onEmptyAction={() => router.push('/approval/todo')}
-            >
-              {(stats?.todoTop ?? []).map((item) => (
-                // 直达单据详情：原来跳列表页，用户还得在列表里再找一遍这条单
-                <button
-                  type="button"
-                  className="dsh-feed-item"
-                  key={item.id}
-                  onClick={() => router.push(`/approval/instances/${item.instanceId}`)}
-                >
-                  <span className="dsh-feed-dot" style={{ background: 'var(--lx-primary)' }} />
-                  <div className="dsh-feed-main">
-                    <div className="dsh-feed-title">{item.title}</div>
-                    <div className="dsh-feed-meta">待审批 · {relativeTime(item.createdAt)}</div>
-                  </div>
-                </button>
-              ))}
-            </DataState>
-          </div>
-        </Col>
-        <Col xs={24} lg={10}>
-          <div className="dsh-panel">
-            <div className="dsh-panel-head">
-              <h3 className="dsh-panel-title" style={panelTone('/approval/submissions')}>我的申请进度</h3>
-              <button type="button" className="dsh-panel-more" onClick={() => router.push('/approval/submissions')}>
-                查看全部 <IconRight style={{ fontSize: 12 }} />
-              </button>
-            </div>
-            <DataState
-              loading={loading}
-              skeleton
-              skeletonType="list"
-              skeletonRows={3}
-              error={error}
-              onRetry={refreshStats}
-              isEmpty={(stats?.mySubmissionsTop ?? []).length === 0}
-              emptyText="暂无申请"
-            >
-              {(stats?.mySubmissionsTop ?? []).map((item) => {
-                const s = APPROVAL_INSTANCE_STATUS[item.status] ?? {
-                  label: item.status,
-                  color: 'default',
-                };
-                return (
-                  // 原来是个只读 div：有状态文字但没有后续动作，点了没反应
-                  <button
-                    type="button"
-                    className="dsh-feed-item"
-                    key={item.id}
-                    onClick={() => router.push('/approval/submissions')}
-                  >
-                    <span
-                      className="dsh-feed-dot"
-                      style={{
-                        background:
-                          APPROVAL_STATUS_COLOR_VAR[item.status] ?? 'var(--lx-text-4)',
-                      }}
+
+            <div className="dsh-overview-body">
+              {/* KPI 指标卡：加载中不摆出 0，失败展示错误态 + 重试，不再把 0 当真实数据 */}
+              <DataState loading={loading} loadingVariant="skeleton" skeletonRows={1} error={error} onRetry={refreshStats}>
+                <div className="dsh-kpi-grid">
+                  {metrics.map((m) => (
+                    <StatCard
+                      key={m.label}
+                      label={m.label}
+                      value={m.value}
+                      suffix={m.suffix}
+                      hint={m.hint}
+                      tone={m.tone}
+                      accent={m.accent}
+                      onClick={m.onClick}
                     />
-                    <div className="dsh-feed-main">
-                      <div className="dsh-feed-title">{item.title}</div>
-                    </div>
-                    <div className="dsh-feed-side">
-                      <span
-                        style={{
-                          fontSize: 12,
-                          color: APPROVAL_STATUS_COLOR_VAR[item.status] ?? 'var(--lx-text-3)',
-                          fontWeight: 400,
-                        }}
-                      >
-                        {s.label}
-                      </span>
-                    </div>
+                  ))}
+                </div>
+              </DataState>
+
+              {/* 近 30 日出勤趋势：与欢迎区、指标同卡分区呈现，
+                  有考勤查看权才请求（接口按 attendance:view 收口） */}
+              {can('attendance:view') && (
+                <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
+              )}
+            </div>
+          </section>
+
+          {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
+          <TodayStatus />
+
+          {/* 审批域：同一面板内用分段切换 待办 / 我的申请 / 已办（各带数量） */}
+          <ApprovalFeed stats={stats} loading={loading} error={error} onRetry={refreshStats} />
+        </div>
+
+        <aside className="dsh-side">
+          {/* 快捷操作：右列 2 列图标块（Arco Pro Shortcuts 样式），彩色渐变图标块 */}
+          <div className="dsh-panel dsh-side-block">
+            <div className="dsh-panel-head">
+              <h3 className="dsh-panel-title" style={panelTone('/')}>快捷操作</h3>
+              <button
+                type="button"
+                className="dsh-panel-more"
+                onClick={() => setQuickManagerOpen(true)}
+              >
+                管理 <IconRight style={{ fontSize: 12 }} />
+              </button>
+            </div>
+            <div className="dsh-quick-grid is-side">
+              {quick.visible.map((a, index) => {
+                const Icon = quickIconOf(a);
+                return (
+                  <button
+                    key={a.key}
+                    type="button"
+                    className="dsh-quick-item"
+                    /* 六色轮转（CSS 侧 data-tone 决定渐变），相邻入口不撞色 */
+                    data-tone={index % 6}
+                    onClick={() => router.push(a.path)}
+                    title={a.label}
+                  >
+                    <span className="dsh-quick-ic">
+                      <Icon />
+                    </span>
+                    <span className="dsh-quick-label">{a.label}</span>
                   </button>
                 );
               })}
-            </DataState>
+            </div>
           </div>
-        </Col>
-      </Row>
 
-      {/* 最新通知；本周考勤概览仅管理者展示 —— 员工的 myWeek 已在 KPI 卡呈现，重复出现等于同一份数据说两遍 */}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={isAdmin ? 14 : 24}>
-          <div className="dsh-panel">
+          {/* 公告：Arco Pro Workplace 的 Announcement 区块 */}
+          <BroadcastPanel />
+
+          {/* 最新通知 */}
+          <div className="dsh-panel dsh-side-block">
             <div className="dsh-panel-head">
               <h3 className="dsh-panel-title" style={panelTone('/notifications')}>最新通知</h3>
               <button type="button" className="dsh-panel-more" onClick={() => router.push('/notifications')}>
@@ -552,7 +451,7 @@ export default function HomePage() {
             </div>
             <DataState
               loading={loading}
-              skeleton
+              loadingVariant="skeleton"
               skeletonType="list"
               skeletonRows={3}
               error={error}
@@ -571,61 +470,389 @@ export default function HomePage() {
               ))}
             </DataState>
           </div>
-        </Col>
-        {isAdmin && (
-          <Col xs={24} lg={10}>
-            <div className="dsh-panel">
+
+          {/* 本周考勤概览仅管理者展示 —— 员工的 myWeek 已在 KPI 卡呈现 */}
+          {isAdmin && (
+            <div className="dsh-panel dsh-side-block">
               <div className="dsh-panel-head">
-                <h3 className="dsh-panel-title" style={panelTone('/attendance/daily')}>本周考勤概览</h3>
+                <h3 className="dsh-panel-title" style={panelTone('/attendance/reports')}>本周考勤概览</h3>
                 <button type="button" className="dsh-panel-more" onClick={() => router.push('/attendance/daily')}>
                   查看详情 <IconRight style={{ fontSize: 12 }} />
                 </button>
               </div>
-              <DataState loading={loading} skeleton skeletonRows={1} error={error} onRetry={refreshStats}>
-              <div className="dsh-kpi">
-                <div className="dsh-kpi-item">
-                  <div className="dsh-kpi-value" style={{ color: 'var(--lx-success)' }}>
-                    {stats?.myWeek ? stats.myWeek.workDays : '—'}
+              <DataState loading={loading} loadingVariant="skeleton" skeletonRows={1} error={error} onRetry={refreshStats}>
+                <div className="dsh-kpi">
+                  <div className="dsh-kpi-item">
+                    <div className="dsh-kpi-value" style={{ color: 'var(--lx-success)' }}>
+                      {stats?.myWeek ? stats.myWeek.workDays : '—'}
+                    </div>
+                    <div className="dsh-kpi-label">正常出勤</div>
                   </div>
-                  <div className="dsh-kpi-label">正常出勤</div>
-                </div>
-                <div className="dsh-kpi-divider" />
-                <div className="dsh-kpi-item">
-                  <div className="dsh-kpi-value" style={{ color: 'var(--lx-warning)' }}>
-                    {stats?.myWeek ? stats.myWeek.lateDays : '—'}
+                  <div className="dsh-kpi-divider" />
+                  <div className="dsh-kpi-item">
+                    <div className="dsh-kpi-value" style={{ color: 'var(--lx-warning)' }}>
+                      {stats?.myWeek ? stats.myWeek.lateDays : '—'}
+                    </div>
+                    <div className="dsh-kpi-label">迟到</div>
                   </div>
-                  <div className="dsh-kpi-label">迟到</div>
-                </div>
-                <div className="dsh-kpi-divider" />
-                <div className="dsh-kpi-item">
-                  <div className="dsh-kpi-value" style={{ color: 'var(--lx-danger)' }}>
-                    {stats?.myWeek ? stats.myWeek.absentDays : '—'}
+                  <div className="dsh-kpi-divider" />
+                  <div className="dsh-kpi-item">
+                    <div className="dsh-kpi-value" style={{ color: 'var(--lx-danger)' }}>
+                      {stats?.myWeek ? stats.myWeek.absentDays : '—'}
+                    </div>
+                    <div className="dsh-kpi-label">缺勤</div>
                   </div>
-                  <div className="dsh-kpi-label">缺勤</div>
-                </div>
-                <div className="dsh-kpi-divider" />
-                <div className="dsh-kpi-item">
-                  <div className="dsh-kpi-value" style={{ color: 'var(--lx-primary)' }}>
-                    {stats?.myWeek ? `${stats.myWeek.avgWorkHours}h` : '—'}
+                  <div className="dsh-kpi-divider" />
+                  <div className="dsh-kpi-item">
+                    <div className="dsh-kpi-value" style={{ color: 'var(--lx-primary)' }}>
+                      {stats?.myWeek ? `${stats.myWeek.avgWorkHours}h` : '—'}
+                    </div>
+                    <div className="dsh-kpi-label">平均工时</div>
                   </div>
-                  <div className="dsh-kpi-label">平均工时</div>
                 </div>
-              </div>
               </DataState>
             </div>
-          </Col>
-        )}
-      </Row>
+          )}
 
-      {/* 组织管理看板：低频数据下沉到页面底部，半宽呈现不再拉伸铺满 */}
-      {isAdmin && (
-        <Row gutter={[16, 16]}>
-          <Col xs={24} lg={12}>
-            <DeptPanel departmentId={departmentId} />
-          </Col>
-        </Row>
-      )}
+          {/* 部门人数分布（环形图）：组织管理看板，下沉到右列末尾 */}
+          {isAdmin && <DeptPanel departmentId={departmentId} />}
+        </aside>
+      </div>
+
+      <QuickActionsManager
+        visible={quickManagerOpen}
+        onClose={() => setQuickManagerOpen(false)}
+        api={quick}
+        routes={quickRoutes}
+        renderIcon={(a) => {
+          const Icon = quickIconOf(a);
+          return <Icon />;
+        }}
+      />
     </PageContainer>
+  );
+}
+
+// ====== 审批域：待办 / 我的申请 / 已办 分段切换面板 ======
+
+interface PageData<T> {
+  list: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+type FeedTab = 'todo' | 'submissions' | 'approved';
+
+interface FeedItem {
+  key: string;
+  id: number;
+  instanceId?: number;
+  title: string;
+  status?: string;
+  meta: string;
+}
+
+/** 各分段「查看全部」的去向（对应审批合并页的三个 Tab） */
+const FEED_MORE_PATH: Record<FeedTab, string> = {
+  todo: '/approval/mine?tab=todo',
+  submissions: '/approval/mine?tab=submissions',
+  approved: '/approval/mine?tab=approved',
+};
+
+/**
+ * 审批域合并面板：别人等我办的 / 我提交的 / 我已审批的，同一条个人审批流水线，
+ * 用分段切换承载，分段上带数量；默认展示待办。
+ * - 待办 / 我的申请前几条复用 stats 的 todoTop / mySubmissionsTop（首屏一次请求就够）；
+ * - 我的申请与已办的总数（及列表）各走一次轻量列表请求（pageSize=3），按权限门控避免 403 噪音。
+ */
+function ApprovalFeed({
+  stats,
+  loading,
+  error,
+  onRetry,
+}: {
+  stats: DashboardStats | null | undefined;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  const router = useRouter();
+  const { can } = usePermission();
+  const [tab, setTab] = useState<FeedTab>('todo');
+  const canSubmissions = can('approval:submitted:view');
+  const canApproved = can('approval:todo:view');
+
+  const fetchSubmissions = useCallback(async () => {
+    if (!canSubmissions) return null;
+    const res = await approvalApi.listMySubmissions({ page: 1, pageSize: 3 });
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '获取我的申请失败');
+    return res.data;
+  }, [canSubmissions]);
+  const {
+    data: subsPage,
+    loading: subsLoading,
+    error: subsError,
+    revalidate: revalidateSubs,
+  } = useCachedData<PageData<SubmissionItem> | null>(
+    canSubmissions ? 'dashboard:my-submissions' : 'dashboard:my-submissions:off',
+    fetchSubmissions,
+  );
+
+  const fetchApproved = useCallback(async () => {
+    if (!canApproved) return null;
+    const res = await approvalApi.listMyApproved({ page: 1, pageSize: 3 });
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '获取已办失败');
+    return res.data;
+  }, [canApproved]);
+  const {
+    data: approvedPage,
+    loading: approvedLoading,
+    error: approvedError,
+    revalidate: revalidateApproved,
+  } = useCachedData<PageData<ApprovedItem> | null>(
+    canApproved ? 'dashboard:my-approved' : 'dashboard:my-approved:off',
+    fetchApproved,
+  );
+
+  const todoItems: FeedItem[] = (stats?.todoTop ?? []).map((item) => ({
+    key: `todo-${item.id}`,
+    id: item.id,
+    instanceId: item.instanceId,
+    title: item.title,
+    meta: `待审批 · ${relativeTime(item.createdAt)}`,
+  }));
+
+  // 列表请求有结果就用它（带总数），否则回退 stats 里的最近三条
+  const subFallback: FeedItem[] = (stats?.mySubmissionsTop ?? []).map((item) => ({
+    key: `sub-${item.id}`,
+    id: item.id,
+    title: item.title,
+    status: item.status,
+    meta: relativeTime(item.createdAt),
+  }));
+  const subItems: FeedItem[] =
+    subsPage && subsPage.list.length > 0
+      ? subsPage.list.map((item) => ({
+          key: `sub-${item.id}`,
+          id: item.id,
+          instanceId: item.instanceId,
+          title: item.title,
+          status: item.status,
+          meta: relativeTime(item.submitTime),
+        }))
+      : subFallback;
+
+  const approvedItems: FeedItem[] = (approvedPage?.list ?? []).map((item) => ({
+    key: `approved-${item.id}`,
+    id: item.id,
+    instanceId: item.instanceId,
+    title: item.title,
+    status: item.instanceStatus,
+    meta: `${item.nodeName || '审批'} · ${relativeTime(item.handledAt)}`,
+  }));
+
+  const tabs = [
+    { value: 'todo', label: '待办', count: stats?.pendingApprovals },
+    { value: 'submissions', label: '我的申请', count: subsPage?.total },
+    { value: 'approved', label: '已办', count: approvedPage?.total },
+  ];
+
+  const renderItems = (
+    items: FeedItem[],
+    onClick: (item: FeedItem) => void,
+    dotColor: (item: FeedItem) => string,
+  ) =>
+    items.map((item) => (
+      <button
+        type="button"
+        className="dsh-feed-item"
+        key={item.key}
+        onClick={() => onClick(item)}
+      >
+        <span className="dsh-feed-dot" style={{ background: dotColor(item) }} />
+        <div className="dsh-feed-main">
+          <div className="dsh-feed-title">{item.title}</div>
+          <div className="dsh-feed-meta">{item.meta}</div>
+        </div>
+        {item.status && (
+          <div className="dsh-feed-side">
+            <span
+              style={{
+                fontSize: 12,
+                color: APPROVAL_STATUS_COLOR_VAR[item.status] ?? 'var(--lx-text-3)',
+                fontWeight: 400,
+              }}
+            >
+              {(APPROVAL_INSTANCE_STATUS[item.status] ?? { label: item.status }).label}
+            </span>
+          </div>
+        )}
+      </button>
+    ));
+
+  const statusDot = (item: FeedItem) =>
+    APPROVAL_STATUS_COLOR_VAR[item.status ?? ''] ?? 'var(--lx-text-4)';
+
+  return (
+    <div className="dsh-panel" style={{ marginBottom: 16 }}>
+      <div className="dsh-panel-head">
+        <h3 className="dsh-panel-title" style={panelTone('/approval/mine')}>待办事项</h3>
+        <button
+          type="button"
+          className="dsh-panel-more"
+          onClick={() => router.push(FEED_MORE_PATH[tab])}
+        >
+          查看全部 <IconRight style={{ fontSize: 12 }} />
+        </button>
+      </div>
+      <div className="dsh-feed-tabs">
+        <Segmented
+          options={tabs}
+          value={tab}
+          onChange={(value) => setTab(value as FeedTab)}
+          ariaLabel="审批事项分类"
+        />
+      </div>
+
+      {tab === 'todo' && (
+        <DataState
+          loading={loading}
+          loadingVariant="skeleton"
+          skeletonType="list"
+          skeletonRows={3}
+          error={error}
+          onRetry={onRetry}
+          isEmpty={todoItems.length === 0}
+          emptyText="暂无待办"
+          emptyActionLabel={canApproved ? '去审批中心' : undefined}
+          onEmptyAction={() => router.push('/approval/mine?tab=todo')}
+        >
+          {renderItems(
+            todoItems,
+            // 直达单据详情：原来跳列表页，用户还得在列表里再找一遍这条单
+            (item) =>
+              router.push(
+                item.instanceId != null
+                  ? `/approval/instances/${item.instanceId}`
+                  : FEED_MORE_PATH.todo,
+              ),
+            () => 'var(--lx-primary)',
+          )}
+        </DataState>
+      )}
+
+      {tab === 'submissions' && (
+        <DataState
+          loading={loading || subsLoading}
+          loadingVariant="skeleton"
+          skeletonType="list"
+          skeletonRows={3}
+          error={error ?? subsError}
+          onRetry={() => {
+            onRetry();
+            void revalidateSubs();
+          }}
+          isEmpty={subItems.length === 0}
+          emptyText="暂无申请"
+        >
+          {renderItems(
+            subItems,
+            () => router.push(FEED_MORE_PATH.submissions),
+            statusDot,
+          )}
+        </DataState>
+      )}
+
+      {tab === 'approved' && (
+        <DataState
+          loading={approvedLoading}
+          loadingVariant="skeleton"
+          skeletonType="list"
+          skeletonRows={3}
+          error={approvedError}
+          onRetry={revalidateApproved}
+          isEmpty={approvedItems.length === 0}
+          emptyText="暂无已办"
+        >
+          {renderItems(
+            approvedItems,
+            (item) =>
+              router.push(
+                item.instanceId != null
+                  ? `/approval/instances/${item.instanceId}`
+                  : FEED_MORE_PATH.approved,
+              ),
+            statusDot,
+          )}
+        </DataState>
+      )}
+    </div>
+  );
+}
+
+// ====== 公告：Arco Pro Workplace 的 Announcement 区块（右列） ======
+
+function BroadcastPanel() {
+  const router = useRouter();
+  const fetchList = useCallback(async () => {
+    const res = await broadcastApi.getPublicList({ page: 1, pageSize: 4 });
+    if (res.code !== 0 || !res.data) throw new Error(res.message || '获取公告失败');
+    return res.data.list ?? [];
+  }, []);
+  const { data, loading, error, revalidate } = useCachedData<Broadcast[]>(
+    'dashboard:broadcasts',
+    fetchList,
+  );
+  const list = data ?? [];
+
+  return (
+    <div className="dsh-panel dsh-side-block">
+      <div className="dsh-panel-head">
+        <h3 className="dsh-panel-title" style={panelTone('/broadcasts')}>公告</h3>
+        <button type="button" className="dsh-panel-more" onClick={() => router.push('/broadcasts')}>
+          查看全部 <IconRight style={{ fontSize: 12 }} />
+        </button>
+      </div>
+      <DataState
+        loading={loading}
+        loadingVariant="skeleton"
+        skeletonType="list"
+        skeletonRows={3}
+        error={error}
+        onRetry={revalidate}
+        isEmpty={list.length === 0}
+        emptyText="暂无公告"
+      >
+        {list.map((item) => (
+          <button
+            type="button"
+            className="dsh-feed-item"
+            key={item.id}
+            onClick={() => router.push('/broadcasts')}
+          >
+            <span
+              className="dsh-feed-dot"
+              style={{
+                background:
+                  String(item.priority) === 'urgent' || item.priority === 2
+                    ? 'var(--lx-danger)'
+                    : String(item.priority) === 'important' || item.priority === 1
+                      ? 'var(--lx-warning)'
+                      : 'var(--lx-primary)',
+              }}
+            />
+            <div className="dsh-feed-main">
+              <div className="dsh-feed-title">{item.title}</div>
+              <div className="dsh-feed-meta">
+                {item.read === false ? '未读 · ' : ''}
+                {relativeTime(item.publishedAt ?? item.createdAt)}
+              </div>
+            </div>
+          </button>
+        ))}
+      </DataState>
+    </div>
   );
 }
 
@@ -687,18 +914,18 @@ function TodayStatus() {
     : '';
 
   return (
-    <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+    <Row gutter={[16, 16]} className="dsh-today-row" style={{ marginBottom: 16 }}>
       <Col xs={24} lg={14}>
         <div className="dsh-panel">
           <div className="dsh-panel-head">
-            <h3 className="dsh-panel-title" style={panelTone('/attendance/punch')}>今日打卡</h3>
+            <h3 className="dsh-panel-title" style={panelTone('/attendance/mine')}>今日打卡</h3>
             <button type="button" className="dsh-panel-more" onClick={() => router.push('/attendance/punch')}>
               去打卡 <IconRight style={{ fontSize: 12 }} />
             </button>
           </div>
           <DataState
             loading={punchLoading}
-            skeleton
+            loadingVariant="skeleton"
             skeletonRows={1}
             error={punchError}
             onRetry={revalidatePunch}
@@ -737,14 +964,14 @@ function TodayStatus() {
       <Col xs={24} lg={10}>
         <div className="dsh-panel">
           <div className="dsh-panel-head">
-            <h3 className="dsh-panel-title" style={panelTone('/attendance/vacation/balance')}>假期余额</h3>
-            <button type="button" className="dsh-panel-more" onClick={() => router.push('/attendance/vacation/balance')}>
+            <h3 className="dsh-panel-title" style={panelTone('/attendance/vacation')}>假期余额</h3>
+            <button type="button" className="dsh-panel-more" onClick={() => router.push('/attendance/vacation?tab=balance')}>
               查看全部 <IconRight style={{ fontSize: 12 }} />
             </button>
           </div>
           <DataState
             loading={balanceLoading}
-            skeleton
+            loadingVariant="skeleton"
             skeletonRows={1}
             error={balanceError}
             onRetry={revalidateBalances}
@@ -836,9 +1063,9 @@ function AttendanceTrendPanel({
       : '';
 
   return (
-    <div className="dsh-panel" style={{ marginBottom: 24 }}>
+    <div className="dsh-overview-section">
       <div className="dsh-panel-head">
-        <h3 className="dsh-panel-title" style={panelTone('/attendance/daily')}>近 30 日出勤趋势</h3>
+        <h3 className="dsh-panel-title" style={panelTone('/attendance/reports')}>近 30 日出勤趋势</h3>
         <div className="dsh-panel-meta">
           <span className="dsh-panel-note">{departmentName ?? '全部部门'}</span>
           {range && <span className="dsh-panel-note">{range}</span>}
@@ -849,7 +1076,7 @@ function AttendanceTrendPanel({
       </div>
       <DataState
         loading={trendLoading}
-        skeleton
+        loadingVariant="skeleton"
         skeletonType="list"
         skeletonRows={3}
         error={trendError}
@@ -882,16 +1109,30 @@ function DeptPanel({ departmentId }: { departmentId: number | null }) {
   );
 
   const deptList = depts ?? [];
-  const maxDept = Math.max(1, ...deptList.map((d) => d.count));
+  const total = deptList.reduce((sum, d) => sum + d.count, 0);
+  // 环形分段配色：复用工作台六组色相，超过 6 个部门时循环；颜色只在图例小圆点上出现
+  const DONUT_COLORS = [
+    'var(--lx-quick-1)',
+    'var(--lx-quick-2)',
+    'var(--lx-quick-3)',
+    'var(--lx-quick-4)',
+    'var(--lx-quick-5)',
+    'var(--lx-quick-6)',
+  ];
+  const colorAt = (i: number) => DONUT_COLORS[i % DONUT_COLORS.length];
+  const R = 42;
+  const C = 2 * Math.PI * R;
+  let acc = 0;
 
   return (
-    <div className="dsh-panel">
+    <div className="dsh-panel dsh-side-block">
       <div className="dsh-panel-head">
         <h3 className="dsh-panel-title" style={panelTone('/employees')}>部门人力分布</h3>
+        {total > 0 && <span className="dsh-panel-note">共 {total} 人</span>}
       </div>
       <DataState
         loading={deptsLoading}
-        skeleton
+        loadingVariant="skeleton"
         skeletonType="list"
         skeletonRows={4}
         error={deptsError}
@@ -899,23 +1140,49 @@ function DeptPanel({ departmentId }: { departmentId: number | null }) {
         emptyText="暂无部门数据"
         onRetry={revalidateDepts}
       >
-        <div className="flex flex-col gap-3 py-2">
-          {deptList.map((d) => (
-            <div key={d.id}>
-              <div className="flex justify-between text-xs mb-1">
-                <Text type="secondary">{d.name}</Text>
-                <Text style={{ fontWeight: 500 }}>{d.count} 人</Text>
-              </div>
-              {/* 轨道色必须用有效 token：曾写成 bg-bg-3（Tailwind 未注册该色名，类不存在 → 轨道透明隐形） */}
-              <div className="h-2 bg-bg-tertiary rounded overflow-hidden">
-                <div
-                  className="h-full rounded"
-                  style={{
-                    width: `${(d.count / maxDept) * 100}%`,
-                    background: 'var(--lx-primary)',
-                  }}
+        <div className="dsh-donut-wrap">
+          <svg
+            className="dsh-donut"
+            viewBox="0 0 120 120"
+            role="img"
+            aria-label={`部门人数分布，共 ${total} 人`}
+          >
+            <circle cx="60" cy="60" r={R} fill="none" stroke="var(--lx-border-2)" strokeWidth="14" />
+            {deptList.map((d, i) => {
+              const pct = total > 0 ? d.count / total : 0;
+              const dash = pct * C;
+              const offset = -acc * C;
+              acc += pct;
+              return (
+                <circle
+                  key={d.id}
+                  cx="60"
+                  cy="60"
+                  r={R}
+                  fill="none"
+                  stroke={colorAt(i)}
+                  strokeWidth="14"
+                  strokeDasharray={`${dash} ${C - dash}`}
+                  strokeDashoffset={offset}
+                  transform="rotate(-90 60 60)"
                 />
-              </div>
+              );
+            })}
+          </svg>
+          <div className="dsh-donut-center">
+            <div className="dsh-donut-total">{total}</div>
+            <div className="dsh-donut-cap">在职人数</div>
+          </div>
+        </div>
+        <div className="dsh-donut-legend">
+          {deptList.map((d, i) => (
+            <div className="dsh-donut-legend-row" key={d.id}>
+              <span className="dsh-donut-dot" style={{ background: colorAt(i) }} />
+              <span className="dsh-donut-name">{d.name}</span>
+              <span className="dsh-donut-count">{d.count} 人</span>
+              <span className="dsh-donut-pct">
+                {total > 0 ? Math.round((d.count / total) * 100) : 0}%
+              </span>
             </div>
           ))}
         </div>

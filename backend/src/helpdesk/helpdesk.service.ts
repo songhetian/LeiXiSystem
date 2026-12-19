@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DataScopeService } from '../common/data-scope.service';
 import { ERROR_CODES } from '../common/error-codes';
 import { errorCode } from '../common/error.util';
 
@@ -35,7 +36,10 @@ export interface HelpdeskSlaUpsertDto {
 
 @Injectable()
 export class HelpdeskService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly dataScope?: DataScopeService,
+  ) {}
 
   // ===== 工单（ticket） =====
 
@@ -82,11 +86,37 @@ export class HelpdeskService {
     assigneeId?: number;
     page?: number;
     pageSize?: number;
+    userId?: number;
   }) {
     const where: Record<string, any> = {};
     if (query.status) where.status = query.status;
     if (query.priority) where.priority = query.priority;
     if (query.assigneeId !== undefined && query.assigneeId !== null) where.assigneeId = query.assigneeId;
+
+    // 数据范围隔离：工单按「我提交的 / 指派给我的 / 可见部门成员的」收窄，
+    // 与其它业务模块一致（全量范围不过滤；无可见范围时 fail-closed 返回空集）
+    if (this.dataScope && query.userId !== undefined) {
+      const scope = await this.dataScope.visibleScope(query.userId);
+      if (!scope.all) {
+        let allowedUserIds: number[] = [];
+        if (scope.selfEmployeeId !== undefined) {
+          allowedUserIds = [query.userId];
+        } else if (scope.ids.length > 0) {
+          const users = await this.prisma.user.findMany({
+            where: { departmentId: { in: scope.ids } },
+            select: { id: true },
+          });
+          allowedUserIds = Array.from(new Set([query.userId, ...(users ?? []).map((u: any) => u.id)]));
+        }
+        if (allowedUserIds.length === 0) {
+          return { list: [], total: 0, page: 1, pageSize: query.pageSize && query.pageSize > 0 ? query.pageSize : 10 };
+        }
+        where.AND = [
+          ...(where.AND ?? []),
+          { OR: [{ requesterId: { in: allowedUserIds } }, { assigneeId: { in: allowedUserIds } }] },
+        ];
+      }
+    }
 
     // 分页参数兜底：非法值（0 / 负数）回落默认，避免出现负数 skip
     const page = query.page && query.page > 0 ? query.page : 1;

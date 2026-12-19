@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ForbiddenException, BadRequestException, Logger, Inject } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
@@ -16,6 +16,7 @@ import {
   addMonthsUtc,
 } from '../common/date.util';
 import { allocateEmployeeNo } from './employee-no.util';
+import { ResignSettlementService } from './resign-settlement.service';
 import { resolveDailyStatus } from '../attendance/daily-status';
 import { dayTypeFlags } from '../attendance/engine/workday-calendar';
 import { loadHolidayCalendar } from '../attendance/holiday-calendar';
@@ -57,6 +58,7 @@ export class EmployeeTxService {
     private readonly prisma: PrismaService,
     @Inject('APPROVAL_CLIENT') private readonly approvalService: ApprovalClientInterface,
     private readonly dataScope: DataScopeService,
+    @Optional() private readonly resignSettlementService?: ResignSettlementService,
   ) {}
 
   async getEmployeeByUserId(userId: number) {
@@ -1329,21 +1331,37 @@ export class EmployeeTxService {
       include: { employee: true },
     });
     if (!resignation) return;
-    if (resignation.status === 'approved') return;
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.resignation.update({
-        where: { id: resignation.id },
-        data: { status: 'approved' },
+    if (resignation.status !== 'approved') {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.resignation.update({
+          where: { id: resignation.id },
+          data: { status: 'approved' },
+        });
+        await tx.employee.update({
+          where: { id: resignation.employeeId },
+          data: {
+            status: EmployeeStatus.resigned,
+            resignDate: resignation.resignDate,
+          },
+        });
       });
-      await tx.employee.update({
-        where: { id: resignation.employeeId },
-        data: {
-          status: EmployeeStatus.resigned,
-          resignDate: resignation.resignDate,
-        },
-      });
-    });
+    }
+
+    // 离职结算（ADR-0044）：审批通过即执行；已结算幂等返回。
+    // 即使状态已是 approved（重试场景）也补跑，避免结算失败后永久漏结。
+    if (this.resignSettlementService) {
+      try {
+        await this.resignSettlementService.settle(resignation.employeeId);
+      } catch (err) {
+        this.logger.error(
+          `离职审批通过后结算失败，待人工重试：employeeId=${resignation.employeeId}：${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        throw err;
+      }
+    }
 
     this.logger.log(`离职审批通过，员工 ${resignation.employeeId} 已标记为离职`);
   }

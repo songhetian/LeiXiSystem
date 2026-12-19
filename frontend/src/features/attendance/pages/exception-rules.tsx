@@ -1,17 +1,20 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { notifyError } from '@/lib/request';
+import { useState, useCallback } from 'react';
 import {
   Message,
   Modal,
   Button,
   Space,
-  Tabs,
 } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import ProTable from '@/components/ProTable';
+import Segmented from '@/components/Segmented';
 import StatusTag from '@/components/StatusTag';
 import { PermissionGate } from '@/components/PermissionGate';
+import TableEmpty from '@/components/TableEmpty';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import type { ProTableColumn } from '@/components/ProTable';
 import type { SearchFieldConfig } from '@/components/SearchForm';
 import ModalForm, { FormFieldConfig } from '@/components/ModalForm';
@@ -21,8 +24,7 @@ import {
   ExceptionRule,
 } from '@/services/attendance';
 import { usePermission } from '@/hooks/use-permission';
-import { notifyError } from '@/lib/request';
-import { getApiErrorMessage } from '@/lib/api-error';
+import { useCachedData } from '@/hooks/use-cached-data';
 import { exportToExcel } from '@/lib/excel';
 import { formatDate, todayStr } from '@/lib/format';
 import { ENABLED_STATUS_MAP as RULE_STATUS_MAP } from '@/features/attendance/lib/status-maps';
@@ -57,11 +59,7 @@ export default function ExceptionRulesPage() {
   const canManage = can('attendance:exception:manage');
 
   // ===== 异常记录 tab =====
-  const [exceptionLoading, setExceptionLoading] = useState(false);
-  const [exceptionError, setExceptionError] = useState<string | null>(null);
-  const [exceptions, setExceptions] = useState<ExceptionRecord[]>([]);
-  const [exceptionTotal, setExceptionTotal] = useState(0);
-  const [exceptionFilters, setExceptionFilters] = useState<ExceptionFilters>({
+  const [exceptionFilters, setExceptionFilters] = useUrlFilters<ExceptionFilters>({
     status: '',
     type: '',
     employeeId: '',
@@ -69,10 +67,6 @@ export default function ExceptionRulesPage() {
   });
 
   // ===== 异常规则 tab =====
-  const [ruleLoading, setRuleLoading] = useState(false);
-  const [ruleError, setRuleError] = useState<string | null>(null);
-  const [rules, setRules] = useState<ExceptionRule[]>([]);
-
   // ===== 新增/处理弹窗 =====
   const [exceptionFormVisible, setExceptionFormVisible] = useState(false);
   const [exceptionFormLoading, setExceptionFormLoading] = useState(false);
@@ -84,74 +78,66 @@ export default function ExceptionRulesPage() {
   const [ruleVisible, setRuleVisible] = useState(false);
   const [ruleLoading2, setRuleLoading2] = useState(false);
   const [editingRule, setEditingRule] = useState<ExceptionRule | null>(null);
+  // 页内视图切换（异常记录 / 异常规则）：本页嵌在 attendance/rules 合并页的 Tab 内，
+  // 不再用第二层 Tabs（Tab 套 Tab 违反 ADR-0039），改用工具栏分段切换两张表
+  const [view, setView] = useState<'exceptions' | 'rules'>('exceptions');
 
   // ================= 异常记录 =================
-  const fetchExceptions = useCallback(async (activeFilters = exceptionFilters) => {
-    setExceptionLoading(true);
-    setExceptionError(null);
-    try {
+  // SWR 共享缓存：筛选条件编入 cacheKey，筛选变化自动重新请求
+  const exceptionsKey = `attendance:exceptions:${JSON.stringify(exceptionFilters)}`;
+  const {
+    data: exceptionsRes,
+    loading: exceptionLoading,
+    error: exceptionsError,
+    revalidate: revalidateExceptions,
+  } = useCachedData(
+    exceptionsKey,
+    () => {
       const params: any = {};
-      if (activeFilters.status) params.status = activeFilters.status;
-      if (activeFilters.type) params.type = activeFilters.type;
-      if (activeFilters.employeeId) params.employeeId = Number(activeFilters.employeeId);
-      if (activeFilters.workDate) params.workDate = activeFilters.workDate;
-      const res: any = await exceptionApi.listExceptions(params);
-      const list = (res.data?.list ?? res?.list ?? []) as ExceptionRecord[];
-      setExceptions(list);
-      setExceptionTotal(res.data?.total ?? list.length);
-    } catch (e) {
-      setExceptionError(getApiErrorMessage(e, '获取异常记录失败'));
-      notifyError(e, '获取异常记录失败');
-    } finally {
-      setExceptionLoading(false);
-    }
-  }, [exceptionFilters]);
-
-  useEffect(() => {
-    fetchExceptions();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+      if (exceptionFilters.status) params.status = exceptionFilters.status;
+      if (exceptionFilters.type) params.type = exceptionFilters.type;
+      if (exceptionFilters.employeeId) params.employeeId = Number(exceptionFilters.employeeId);
+      if (exceptionFilters.workDate) params.workDate = exceptionFilters.workDate;
+      return exceptionApi.listExceptions(params);
+    },
+    { staleTime: 30_000 },
+  );
+  const exceptions = (((exceptionsRes as any)?.data?.list ?? (exceptionsRes as any)?.list ?? []) as ExceptionRecord[]);
+  const exceptionTotal = (exceptionsRes as any)?.data?.total ?? exceptions.length;
+  const exceptionError = exceptionsError;
 
   const handleExceptionReset = useCallback(() => {
-    const empty: ExceptionFilters = { status: '', type: '', employeeId: '', workDate: '' };
-    setExceptionFilters(empty);
-    fetchExceptions(empty);
-  }, [fetchExceptions]);
+    setExceptionFilters({ status: '', type: '', employeeId: '', workDate: '' });
+  }, [setExceptionFilters]);
 
   // ProTable 搜索区提交：字段变更即（防抖）触发，保持原即时过滤体验
   const handleExceptionSearch = useCallback(
     (values: Record<string, any>) => {
-      const next: ExceptionFilters = {
+      setExceptionFilters({
         status: values.status || '',
         type: values.type || '',
         employeeId: values.employeeId != null ? String(values.employeeId) : '',
         workDate: values.workDate || '',
-      };
-      setExceptionFilters(next);
-      fetchExceptions(next);
+      });
     },
-    [fetchExceptions],
+    [setExceptionFilters],
   );
 
   // ================= 异常规则 =================
-  const fetchRules = useCallback(async () => {
-    setRuleLoading(true);
-    setRuleError(null);
-    try {
-      const res: any = await exceptionApi.getExceptionRules();
-      const list = (res.data?.list ?? res?.list ?? []) as ExceptionRule[];
-      setRules(list);
-    } catch (e) {
-      setRuleError(getApiErrorMessage(e, '获取异常规则失败'));
-      notifyError(e, '获取异常规则失败');
-    } finally {
-      setRuleLoading(false);
-    }
-  }, []);
+  const {
+    data: rulesRes,
+    loading: ruleLoading,
+    error: ruleError,
+    revalidate: revalidateRules,
+  } = useCachedData(
+    'attendance:exception-rules',
+    () => exceptionApi.getExceptionRules(),
+    { staleTime: 60_000 },
+  );
+  const rules = (((rulesRes as any)?.data?.list ?? (rulesRes as any)?.list ?? []) as ExceptionRule[]);
 
-  useEffect(() => {
-    fetchRules();
-  }, [fetchRules]);
+  const fetchExceptions = () => revalidateExceptions();
+  const fetchRules = () => revalidateRules();
 
   // ================= 异常记录：新增 =================
   const handleExceptionAdd = () => {
@@ -174,7 +160,7 @@ export default function ExceptionRulesPage() {
         setExceptionFormVisible(false);
         fetchExceptions();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -204,7 +190,7 @@ export default function ExceptionRulesPage() {
         setCurrentException(null);
         fetchExceptions();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -225,7 +211,7 @@ export default function ExceptionRulesPage() {
             Message.success('删除成功');
             fetchExceptions();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -271,7 +257,7 @@ export default function ExceptionRulesPage() {
         setRuleVisible(false);
         fetchRules();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -289,7 +275,7 @@ export default function ExceptionRulesPage() {
         Message.success(record.status === 'enabled' ? '已停用规则' : '已启用规则');
         fetchRules();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -307,7 +293,7 @@ export default function ExceptionRulesPage() {
             Message.success('删除成功');
             fetchRules();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -317,8 +303,8 @@ export default function ExceptionRulesPage() {
   };
 
   // ================= 导出 =================
-  const handleExportExceptions = () => {
-    if (!exportToExcel(
+  const handleExportExceptions = async () => {
+    if (!(await exportToExcel(
       `考勤异常记录_${todayStr()}.xlsx`,
       '异常记录',
       [
@@ -333,13 +319,13 @@ export default function ExceptionRulesPage() {
         { title: '处理备注', dataIndex: 'remark' },
       ],
       exceptions,
-    )) {
+    ))) {
       Message.info('当前没有可导出的异常记录');
     }
   };
 
-  const handleExportRules = () => {
-    if (!exportToExcel(
+  const handleExportRules = async () => {
+    if (!(await exportToExcel(
       `异常规则_${todayStr()}.xlsx`,
       '异常规则',
       [
@@ -352,7 +338,7 @@ export default function ExceptionRulesPage() {
         { title: '描述', dataIndex: 'description' },
       ],
       rules,
-    )) {
+    ))) {
       Message.info('当前没有可导出的异常规则');
     }
   };
@@ -498,51 +484,61 @@ export default function ExceptionRulesPage() {
 
   return (
     <PageContainer >
-      <Tabs defaultActiveTab="exceptions" type="rounded" destroyOnHide>
-        {/* -------- 异常记录 -------- */}
-        <Tabs.TabPane key="exceptions" title={`异常记录 (${exceptionTotal})`}>
-          <ProTable
-            columns={exceptionColumns}
-            data={exceptions}
-            rowKey="id"
-            loading={exceptionLoading}
-            error={exceptionError}
-            onRetry={() => fetchExceptions()}
-            searchFields={exceptionSearchFields}
-            onSearch={handleExceptionSearch}
-            onReset={handleExceptionReset}
-            searchInlineActions
-            // 新增异常记录是考勤异常管理写操作：无权限时工具栏不渲染
-            toolbar={canManage
-              ? [{ key: 'add', label: '+ 新增异常记录', onClick: handleExceptionAdd }]
-              : []}
-            showExport
-            onExport={handleExportExceptions}
-            pagination={false}
-            emptyElement={<span className="text-text-3">暂无异常记录</span>}
-          />
-        </Tabs.TabPane>
+      <div className="lx-view-switch">
+        <Segmented
+          options={[
+            { value: 'exceptions', label: '异常记录', count: exceptionTotal },
+            { value: 'rules', label: '异常规则', count: rules.length },
+          ]}
+          value={view}
+          onChange={(value) => setView(value as 'exceptions' | 'rules')}
+          ariaLabel="异常管理视图"
+        />
+      </div>
 
-        {/* -------- 异常规则 -------- */}
-        <Tabs.TabPane key="rules" title="异常规则">
-          <ProTable
-            columns={ruleColumns}
-            data={rules}
-            rowKey="id"
-            loading={ruleLoading}
-            error={ruleError}
-            onRetry={fetchRules}
-            // 新增规则是考勤异常规则配置写操作：无权限时工具栏不渲染
-            toolbar={canManage
-              ? [{ key: 'add', label: '+ 新增规则', onClick: handleRuleAdd }]
-              : []}
-            showExport
-            onExport={handleExportRules}
-            pagination={false}
-            emptyElement={<span className="text-text-3">暂无异常规则</span>}
-          />
-        </Tabs.TabPane>
-      </Tabs>
+      {view === 'exceptions' ? (
+        <ProTable
+          columns={exceptionColumns}
+          data={exceptions}
+          rowKey="id"
+          loading={exceptionLoading}
+          error={exceptionError}
+          onRetry={() => fetchExceptions()}
+          searchFields={exceptionSearchFields}
+          searchInitialValues={exceptionFilters}
+          searchColumn={4}
+          onSearch={handleExceptionSearch}
+          onReset={handleExceptionReset}
+          searchInlineActions
+          // 新增异常记录是考勤异常管理写操作：无权限时工具栏不渲染
+          toolbar={canManage
+            ? [{ key: 'add', label: '新增异常记录', type: 'primary', onClick: handleExceptionAdd }]
+            : []}
+          secondaryActions={[
+            { key: 'export', label: '导出 Excel', onClick: handleExportExceptions },
+          ]}
+          pagination={false}
+          emptyElement={<TableEmpty>暂无异常记录</TableEmpty>}
+        />
+      ) : (
+        <ProTable
+          columns={ruleColumns}
+          data={rules}
+          rowKey="id"
+          loading={ruleLoading}
+          error={ruleError}
+          onRetry={fetchRules}
+          // 新增规则是考勤异常规则配置写操作：无权限时工具栏不渲染
+          toolbar={canManage
+            ? [{ key: 'add', label: '新增规则', type: 'primary', onClick: handleRuleAdd }]
+            : []}
+          secondaryActions={[
+            { key: 'export', label: '导出 Excel', onClick: handleExportRules },
+          ]}
+          pagination={false}
+          emptyElement={<TableEmpty>暂无异常规则</TableEmpty>}
+        />
+      )}
 
       {/* 新增异常记录 */}
       <ModalForm

@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -11,7 +12,6 @@ import {
   IconFile,
   IconThunderbolt,
   IconDashboard,
-  IconRight,
   IconExclamationCircle,
   IconMoon,
   IconCheckCircleFill,
@@ -116,11 +116,11 @@ function PunchClock() {
   const ss = String(now.getSeconds()).padStart(2, '0');
 
   return (
-    <div className="text-right">
-      <div className="text-2xl font-semibold text-brand font-mono leading-none tabular-nums">
+    <div className="punch-hero-clock">
+      <div className="punch-hero-time">
         {hh}:{mm}:{ss}
       </div>
-      <div className="text-xs text-text-4 mt-1">
+      <div className="punch-hero-date">
         {formatDate(now)} {getWeekday(now)}
       </div>
     </div>
@@ -156,6 +156,8 @@ export default function PunchPage() {
   const [geoLoading, setGeoLoading] = useState(false);
   // 本次打卡的位置结论（距离/是否待审），打卡后在页面上留痕，不靠一闪而过的 Toast
   const [lastVerdict, setLastVerdict] = useState<PunchLocationResult | null>(null);
+  // 围栏外打卡被外勤审批拦截时，把后端文案留在页面上并引导去提交外勤申请
+  const [fieldWorkHint, setFieldWorkHint] = useState<string | null>(null);
   // 位置异常需要补说明时，记录是哪一侧的打卡在等说明
   const [noteModal, setNoteModal] = useState<{ kind: 'in' | 'out' } | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
@@ -206,6 +208,7 @@ export default function PunchPage() {
       if (res.code === 0 && res.data) {
         const verdict = res.data.location ?? null;
         setLastVerdict(verdict);
+        setFieldWorkHint(null);
         const suffix = verdict?.needsReview ? '，因打卡位置异常待人事确认' : '';
         if (kind === 'in') {
           Message.success(res.data.status === 'late' ? `打卡成功，但您迟到了${suffix}` : `打卡成功${suffix}`);
@@ -215,7 +218,7 @@ export default function PunchPage() {
         }
         await revalidate();
       } else {
-        Message.error(res.message || '打卡失败');
+        notifyError(res, '打卡失败');
       }
     } catch (e) {
       // 位置异常且没填原因：不当作失败吞掉，改为弹出说明输入后重试
@@ -224,7 +227,12 @@ export default function PunchPage() {
         setNoteModal({ kind });
         return;
       }
-      Message.error(getApiErrorMessage(e, '打卡失败'));
+      const message = getApiErrorMessage(e, '打卡失败');
+      // 围栏外且无已通过的外出/出差审批：保留后端原文并展示外勤申请入口
+      if (message.includes('外勤')) {
+        setFieldWorkHint(message);
+      }
+      Message.error(message);
     } finally {
       setPunching(false);
     }
@@ -260,10 +268,10 @@ export default function PunchPage() {
         setScheduleModalVisible(false);
         await revalidate();
       } else {
-        Message.error(res.message || '设置失败');
+        notifyError(res, '设置失败');
       }
     } catch (e) {
-      Message.error(getApiErrorMessage(e, '设置失败'));
+      notifyError(e, '设置失败');
     } finally {
       setScheduling(false);
     }
@@ -286,7 +294,7 @@ export default function PunchPage() {
     ? { text: '已完成上班打卡', disabled: true, done: true }
     : clockInAllowed === false
       ? { text: '上班签到', disabled: true, done: false }
-      : { text: punching ? '处理中...' : '上班签到', disabled: false, done: false };
+      : { text: punching ? '处理中…' : '上班签到', disabled: false, done: false };
 
   // 下班按钮态：未上班禁用 / 已完成置灰 / 禁用 + 原因
   const clockOutBtn: { text: string; disabled: boolean; done: boolean } =
@@ -296,7 +304,7 @@ export default function PunchPage() {
         ? { text: '已完成下班打卡', disabled: true, done: true }
         : clockOutAllowed === false
           ? { text: '下班签退', disabled: true, done: false }
-          : { text: punching ? '处理中...' : '下班签退', disabled: false, done: false };
+          : { text: punching ? '处理中…' : '下班签退', disabled: false, done: false };
 
   // 按钮下方提示文案：禁用给原因，可用给时段
   const clockInHint = !hasClockedIn
@@ -350,239 +358,284 @@ export default function PunchPage() {
   return (
     <PageContainer title="打卡" subTitle="今日签到签退与个人考勤记录">
       <DataState loading={loading} error={error} onRetry={() => { void revalidate(); }}>
-        <div className="max-w-5xl mx-auto">
-          {/* ─── 顶部信息卡：标题 + 服务器时间（时钟独立子组件，避免整页每秒重渲） ─── */}
-          <div className="punch-card mb-4 flex justify-between items-center">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-lg font-semibold text-text-1">考勤打卡</span>
+        <div className="punch-shell max-w-5xl mx-auto">
+          {/* ─── 品牌渐变 hero：今日班次 + 时钟（时钟独立子组件，避免整页每秒重渲） ─── */}
+          <section className="punch-hero">
+            <div className="punch-hero-main">
+              <span className="punch-hero-eyebrow">今日打卡</span>
+              <h1 className="punch-hero-title">考勤打卡</h1>
+              <div className="punch-hero-meta">
+                {shift && hasSchedule && !isRestDay ? (
+                  <>
+                    <span className="punch-hero-shift">
+                      <span
+                        className="punch-hero-shift-dot"
+                        style={{ background: shift.color || 'var(--lx-text-white)' }}
+                      />
+                      {shift.name}
+                    </span>
+                    <span>
+                      {shift.startTime} – {shift.endTime}
+                      {shift.isNextDay ? '（次日）' : ''}
+                    </span>
+                  </>
+                ) : isRestDay ? (
+                  <span>今日休息，无需打卡</span>
+                ) : (
+                  <span>今日暂无排班，请先设置排班</span>
+                )}
               </div>
-              <p className="text-xs text-text-4 mt-1">打卡时间精确到秒，班次内打卡自动判定迟到 / 早退</p>
             </div>
             <PunchClock />
-          </div>
+          </section>
 
-          {/* ─── 今日考勤状态 ─── */}
-          <div className="punch-card p-6">
-            <div className="flex justify-between items-center mb-6 pb-4 border-b border-border-2">
-              <div className="flex items-center gap-2">
-                <span className="w-1.5 h-4 bg-brand rounded-full" />
-                <h2 className="text-sm font-semibold text-text-1">今日考勤状态</h2>
-              </div>
-              {shift && hasSchedule && !isRestDay ? (
-                <div className="flex items-center gap-2 text-xs">
-                  <span
-                    className="px-2 py-0.5 rounded text-white text-xs"
-                    style={{ background: shift.color || 'var(--lx-primary)' }}
-                  >
-                    {shift.name}
-                  </span>
-                  <span className="text-text-3">
-                    {shift.startTime} - {shift.endTime}{shift.isNextDay ? '（次日）' : ''}
-                  </span>
+          <div className="punch-grid">
+            {/* ─── 今日考勤状态 ─── */}
+            <section className="punch-card">
+              <div className="punch-section-head">
+                <div className="punch-section-title">
+                  <span className="punch-section-bar" />
+                  <h2>今日考勤状态</h2>
                 </div>
-              ) : (!isRestDay && (
-                <Button size="small" type="primary" onClick={openScheduleModal}>
-                  设置排班
-                </Button>
-              ))}
-            </div>
-
-            {/* 四格统计：上班 / 下班 / 计薪工时 / 打卡次数 */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-              <div className="punch-stat">
-                <div className="punch-stat-label">上班打卡</div>
-                <div className={`punch-stat-value ${hasClockedIn ? '' : 'is-empty'}`}>
-                  {formatHM(todayData?.firstPunch)}
-                </div>
-                {hasClockedIn && (
-                  <div className="mt-2 flex justify-center">
-                    {todayData?.lateMinutes ? (
-                      <StatusTag
-                        status="late"
-                        statusMap={{ late: { label: `迟到 ${todayData.lateMinutes} 分钟`, color: 'danger' } }}
-                      />
-                    ) : (
-                      <StatusTag status="normal" statusMap={NORMAL_TAG_MAP} />
-                    )}
-                  </div>
+                {!isRestDay && !(shift && hasSchedule) && (
+                  <Button size="small" type="primary" onClick={openScheduleModal}>
+                    设置排班
+                  </Button>
                 )}
               </div>
-              <div className="punch-stat">
-                <div className="punch-stat-label">下班打卡</div>
-                <div className={`punch-stat-value ${hasClockedOut ? '' : 'is-empty'}`}>
-                  {formatHM(todayData?.lastPunch)}
-                </div>
-                {hasClockedOut && (
-                  <div className="mt-2 flex justify-center">
-                    {todayData?.earlyMinutes ? (
-                      <StatusTag
-                        status="early_leave"
-                        statusMap={{ early_leave: { label: `早退 ${todayData.earlyMinutes} 分钟`, color: 'warning' } }}
-                      />
+
+              {/* 四格统计：上班 / 下班 / 计薪工时 / 打卡次数 */}
+              <div className="punch-stats">
+                <div className="punch-stat">
+                  <div className="punch-stat-label">上班打卡</div>
+                  <div className={`punch-stat-value ${hasClockedIn ? '' : 'is-empty'}`}>
+                    {formatHM(todayData?.firstPunch)}
+                  </div>
+                  <div className="punch-stat-foot">
+                    {hasClockedIn ? (
+                      todayData?.lateMinutes ? (
+                        <StatusTag
+                          status="late"
+                          statusMap={{ late: { label: `迟到 ${todayData.lateMinutes} 分钟`, color: 'danger' } }}
+                        />
+                      ) : (
+                        <StatusTag status="normal" statusMap={NORMAL_TAG_MAP} />
+                      )
                     ) : (
-                      <StatusTag status="normal" statusMap={NORMAL_TAG_MAP} />
+                      '待签到'
                     )}
                   </div>
-                )}
-              </div>
-              <div className="punch-stat">
-                <div className="punch-stat-label">计薪工时</div>
-                <div className="punch-stat-value">
-                  {hasClockedOut ? workHoursOf(todayData?.firstPunch, todayData?.lastPunch) : '--'}
                 </div>
-                <div className="mt-2 text-xs text-text-4 text-center">
-                  {todayData?.status === 'normal' ? <StatusTag status="normal" statusMap={NORMAL_TAG_MAP} /> : '下班后统计'}
+                <div className="punch-stat">
+                  <div className="punch-stat-label">下班打卡</div>
+                  <div className={`punch-stat-value ${hasClockedOut ? '' : 'is-empty'}`}>
+                    {formatHM(todayData?.lastPunch)}
+                  </div>
+                  <div className="punch-stat-foot">
+                    {hasClockedOut ? (
+                      todayData?.earlyMinutes ? (
+                        <StatusTag
+                          status="early_leave"
+                          statusMap={{ early_leave: { label: `早退 ${todayData.earlyMinutes} 分钟`, color: 'warning' } }}
+                        />
+                      ) : (
+                        <StatusTag status="normal" statusMap={NORMAL_TAG_MAP} />
+                      )
+                    ) : (
+                      '待签退'
+                    )}
+                  </div>
+                </div>
+                <div className="punch-stat">
+                  <div className="punch-stat-label">计薪工时</div>
+                  <div className="punch-stat-value">
+                    {hasClockedOut ? workHoursOf(todayData?.firstPunch, todayData?.lastPunch) : '--'}
+                  </div>
+                  <div className="punch-stat-foot">
+                    {todayData?.status === 'normal' && hasClockedOut ? (
+                      <StatusTag status="normal" statusMap={NORMAL_TAG_MAP} />
+                    ) : (
+                      '下班后统计'
+                    )}
+                  </div>
+                </div>
+                <div className="punch-stat">
+                  <div className="punch-stat-label">今日打卡次数</div>
+                  <div className="punch-stat-value">
+                    {todayData?.punchCount ?? 0}
+                  </div>
+                  <div className="punch-stat-foot">含重复补打</div>
                 </div>
               </div>
-              <div className="punch-stat">
-                <div className="punch-stat-label">今日打卡次数</div>
-                <div className="punch-stat-value">
-                  {todayData?.punchCount ?? 0}
+
+              {/* 状态徽标（迟到/早退等） */}
+              {statusMeta && statusMeta.label !== '正常' && (
+                <div
+                  className="punch-alert mb-4"
+                  style={{ color: statusMeta.color, background: statusMeta.bg, borderColor: statusMeta.border }}
+                >
+                  <IconExclamationCircle style={{ flexShrink: 0 }} />
+                  <span className="font-medium">系统提醒：您今日考勤状态为「{statusMeta.label}」</span>
                 </div>
-                <div className="mt-2 text-xs text-text-4 text-center">含重复补打</div>
-              </div>
-            </div>
+              )}
 
-            {/* 状态徽标（迟到/早退等） */}
-            {statusMeta && statusMeta.label !== '正常' && (
-              <div
-                className="punch-alert mb-5"
-                style={{ color: statusMeta.color, background: statusMeta.bg, borderColor: statusMeta.border }}
-              >
-                <IconExclamationCircle style={{ flexShrink: 0 }} />
-                <span className="font-medium">系统提醒：您今日考勤状态为「{statusMeta.label}」</span>
-              </div>
-            )}
+              {/* 无排班 / 休息日 提示条 */}
+              {!hasSchedule && (
+                <div className="punch-alert mb-4 border-warning bg-warning-light">
+                  <IconExclamation className="text-warning" style={{ flexShrink: 0 }} />
+                  <span className="font-medium">暂无排班，请先排班后再打卡</span>
+                </div>
+              )}
+              {isRestDay && (
+                <div className="punch-alert mb-4 border-success bg-success-light">
+                  <IconMoon className="text-success" style={{ flexShrink: 0 }} />
+                  <span className="font-medium">休息日，无需打卡</span>
+                </div>
+              )}
 
-            {/* 无排班 / 休息日 提示条（emoji → Arco 语义图标） */}
-            {!hasSchedule && (
-              <div className="punch-alert mb-5 border-warning bg-warning-light">
-                <IconExclamation className="text-warning" style={{ flexShrink: 0 }} />
-                <span className="font-medium">暂无排班，请先排班后再打卡</span>
-              </div>
-            )}
-            {isRestDay && (
-              <div className="punch-alert mb-5 border-success bg-success-light">
-                <IconMoon className="text-success" style={{ flexShrink: 0 }} />
-                <span className="font-medium">休息日，无需打卡</span>
-              </div>
-            )}
+              {/* 定位状态：拿不到定位也要说清「接下来会按公司网络校验」，而不是静默不带坐标 */}
+              {needsLocation && (
+                <div
+                  className={`punch-alert mb-4 ${geo?.ok ? 'border-success bg-success-light' : 'border-warning bg-warning-light'}`}
+                >
+                  <IconLocation
+                    className={geo?.ok ? 'text-success' : 'text-warning'}
+                    style={{ flexShrink: 0 }}
+                  />
+                  <span className="font-medium flex-1">
+                    {geoLoading || !geo
+                      ? '正在获取定位…'
+                      : geo.ok
+                        ? `定位已就绪（精度约 ±${Math.round(geo.position.accuracy)} 米）`
+                        : geo.message}
+                  </span>
+                  {!geoLoading && geo && !geo.ok && (
+                    <Button
+                      size="mini"
+                      onClick={() => {
+                        setGeo(null);
+                        void refreshGeo();
+                      }}
+                    >
+                      重新定位
+                    </Button>
+                  )}
+                </div>
+              )}
 
-            {/* 定位状态：拿不到定位也要说清「接下来会按公司网络校验」，而不是静默不带坐标 */}
-            {needsLocation && (
-              <div
-                className={`punch-alert mb-5 ${geo?.ok ? 'border-success bg-success-light' : 'border-warning bg-warning-light'}`}
-              >
-                <IconLocation
-                  className={geo?.ok ? 'text-success' : 'text-warning'}
-                  style={{ flexShrink: 0 }}
-                />
+              {/* 外勤打卡提示：围栏外打卡需先有已通过的外出/出差审批 */}
+              <div className="punch-alert mb-4 border-border-2 bg-bg-secondary">
+                <IconLocation style={{ flexShrink: 0 }} />
                 <span className="font-medium flex-1">
-                  {geoLoading || !geo
-                    ? '正在获取定位…'
-                    : geo.ok
-                      ? `定位已就绪（精度约 ±${Math.round(geo.position.accuracy)} 米）`
-                      : geo.message}
+                  在打卡范围外（围栏外）打卡需先有已通过的外出/出差审批，审批通过后有效打卡记为「外勤」。
                 </span>
-                {!geoLoading && geo && !geo.ok && (
-                  <Button
-                    size="mini"
-                    onClick={() => {
-                      setGeo(null);
-                      void refreshGeo();
-                    }}
-                  >
-                    重新定位
-                  </Button>
-                )}
+                <Button size="small" onClick={() => router.push('/attendance/field-work')}>
+                  外勤申请
+                </Button>
               </div>
-            )}
 
-            {/* 本次打卡的位置结论（距离/待审）：留在页面上，不靠一闪而过的 Toast */}
-            {lastVerdict && (
-              <div
-                className={`punch-alert mb-5 ${lastVerdict.needsReview ? 'border-warning bg-warning-light' : 'border-success bg-success-light'}`}
-              >
-                {lastVerdict.needsReview ? (
-                  <IconExclamationCircle className="text-warning" style={{ flexShrink: 0 }} />
-                ) : (
-                  <IconCheckCircleFill className="text-success" style={{ flexShrink: 0 }} />
-                )}
-                <span className="font-medium">{lastVerdict.message}</span>
-              </div>
-            )}
-
-            {/* 打卡按钮区：每个上下文一枚大按钮，完成/禁用置灰并在下方说明原因 */}
-            {!isRestDay && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <Button
-                    type="primary"
-                    size="large"
-                    long
-                    loading={punching && !hasClockedOut && !clockInBtn.disabled}
-                    disabled={clockInBtn.disabled}
-                    className={`punch-btn ${clockInBtn.done ? 'is-done' : ''}`}
-                    onClick={hasClockedIn ? undefined : handleClockIn}
-                  >
-                    {clockInBtn.text}
+              {/* 外勤审批拦截：保留后端返回的提示文案，并提供前往外勤申请的入口 */}
+              {fieldWorkHint && (
+                <div className="punch-alert mb-4 border-warning bg-warning-light">
+                  <IconExclamation className="text-warning" style={{ flexShrink: 0 }} />
+                  <span className="font-medium flex-1">{fieldWorkHint}</span>
+                  <Button size="small" type="primary" onClick={() => router.push('/attendance/field-work')}>
+                    前往外勤申请
                   </Button>
-                  {clockInHint && (
-                    <div className={`punch-hint ${clockInAllowed === false ? 'is-muted' : ''}`}>
-                      {clockInHint}
-                    </div>
-                  )}
                 </div>
-                <div>
-                  <Button
-                    type="primary"
-                    size="large"
-                    long
-                    loading={punching && hasClockedIn && !hasClockedOut}
-                    disabled={clockOutBtn.disabled}
-                    className={`punch-btn punch-btn-out ${clockOutBtn.done ? 'is-done' : ''}`}
-                    onClick={!hasClockedIn || hasClockedOut ? undefined : handleClockOut}
-                  >
-                    {clockOutBtn.text}
-                  </Button>
-                  {clockOutHint && (
-                    <div className={`punch-hint ${clockOutAllowed === false ? 'is-muted' : ''}`}>
-                      {clockOutHint}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
+              )}
 
-            {/* ─── 快捷自助功能（平面行样式，主题统一主蓝） ─── */}
-            <div className="mt-6 pt-5 border-t border-border-2">
-              <div className="flex items-center gap-2 mb-4">
-                <span className="w-1.5 h-4 bg-brand rounded-full" />
-                <h2 className="text-sm font-semibold text-text-1">快捷自助功能</h2>
-              </div>
-              <div className="flex flex-col gap-2">
-                {[
-                  { icon: <IconCalendar />, label: '打卡月报', path: '/attendance/monthly' },
-                  { icon: <IconFile />, label: '在线请假', path: '/attendance/vacation/leave' },
-                  { icon: <IconThunderbolt />, label: '加班申请', path: '/attendance/vacation/overtime' },
-                  { icon: <IconDashboard />, label: '数据统计', path: '/attendance/daily' },
-                ].map((item) => (
-                  <Link
-                    key={item.label}
-                    href={item.path}
-                    prefetch
-                    className="punch-quick-item"
-                  >
-                    <span className="punch-quick-ic">{item.icon}</span>
-                    <span className="flex-1 text-sm text-text-1 font-medium">{item.label}</span>
-                    <span className="punch-quick-arrow text-text-4">
-                      <IconRight style={{ fontSize: 14 }} />
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            </div>
+              {/* 本次打卡的位置结论（距离/待审）：留在页面上，不靠一闪而过的 Toast */}
+              {lastVerdict && (
+                <div
+                  className={`punch-alert mb-4 ${lastVerdict.needsReview ? 'border-warning bg-warning-light' : 'border-success bg-success-light'}`}
+                >
+                  {lastVerdict.needsReview ? (
+                    <IconExclamationCircle className="text-warning" style={{ flexShrink: 0 }} />
+                  ) : (
+                    <IconCheckCircleFill className="text-success" style={{ flexShrink: 0 }} />
+                  )}
+                  <span className="font-medium">{lastVerdict.message}</span>
+                </div>
+              )}
+
+              {/* 打卡操作台：每个上下文一枚大按钮，完成/禁用置灰并在下方说明原因 */}
+              {!isRestDay && (
+                <div className="punch-actions">
+                  <div>
+                    <Button
+                      type="primary"
+                      size="large"
+                      long
+                      loading={punching && !hasClockedOut && !clockInBtn.disabled}
+                      disabled={clockInBtn.disabled}
+                      className={`punch-btn ${clockInBtn.done ? 'is-done' : ''}`}
+                      onClick={hasClockedIn ? undefined : handleClockIn}
+                    >
+                      {clockInBtn.text}
+                    </Button>
+                    {clockInHint && (
+                      <div className={`punch-hint ${clockInAllowed === false ? 'is-muted' : ''}`}>
+                        {clockInHint}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <Button
+                      type="primary"
+                      size="large"
+                      long
+                      loading={punching && hasClockedIn && !hasClockedOut}
+                      disabled={clockOutBtn.disabled}
+                      className={`punch-btn punch-btn-out ${clockOutBtn.done ? 'is-done' : ''}`}
+                      onClick={!hasClockedIn || hasClockedOut ? undefined : handleClockOut}
+                    >
+                      {clockOutBtn.text}
+                    </Button>
+                    {clockOutHint && (
+                      <div className={`punch-hint ${clockOutAllowed === false ? 'is-muted' : ''}`}>
+                        {clockOutHint}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* ─── 快捷自助（2×2 图标块网格，品牌渐变只落在图标块上） ─── */}
+            <aside className="punch-side">
+              <section className="punch-card">
+                <div className="punch-section-head">
+                  <div className="punch-section-title">
+                    <span className="punch-section-bar" />
+                    <h2>快捷自助</h2>
+                  </div>
+                </div>
+                <div className="punch-quick-grid">
+                  {[
+                    { icon: <IconCalendar />, label: '打卡月报', desc: '月度考勤汇总', path: '/attendance/monthly' },
+                    { icon: <IconFile />, label: '在线请假', desc: '发起请假申请', path: '/attendance/vacation/leave' },
+                    { icon: <IconThunderbolt />, label: '加班申请', desc: '填写起止时间', path: '/attendance/vacation/overtime' },
+                    { icon: <IconDashboard />, label: '数据统计', desc: '考勤日报与统计', path: '/attendance/daily' },
+                  ].map((item) => (
+                    <Link
+                      key={item.label}
+                      href={item.path}
+                      prefetch
+                      className="punch-quick-item"
+                    >
+                      <span className="punch-quick-ic">{item.icon}</span>
+                      <span className="punch-quick-label">{item.label}</span>
+                      <span className="punch-quick-desc">{item.desc}</span>
+                    </Link>
+                  ))}
+                </div>
+                <div className="punch-tip">
+                  <IconThunderbolt />
+                  <span>加班时长以已批加班申请为准，请在「加班申请」中填写开始与结束时间。</span>
+                </div>
+              </section>
+            </aside>
           </div>
         </div>
       </DataState>

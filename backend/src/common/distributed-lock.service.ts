@@ -21,6 +21,18 @@ else
 end
 `;
 
+/**
+ * 续期必须「比对 + 延长」原子完成：先 GET 比对再 PEXPIRE 的两步写法，
+ * 在两步之间锁若恰好过期并被其他实例抢到，会把别人的锁续成自己的 TTL。
+ */
+const RENEW_SCRIPT = `
+if redis.call('get', KEYS[1]) == ARGV[1] then
+  return redis.call('pexpire', KEYS[1], ARGV[2])
+else
+  return 0
+end
+`;
+
 const DEFAULT_TTL_MS = 30_000;
 const KEY_PREFIX = 'lock:';
 
@@ -160,10 +172,8 @@ export class DistributedLockService {
         try {
           const client = this.redis.getClient();
           const key = KEY_PREFIX + resource;
-          const current = await client.get(key);
-          if (current === ownerId) {
-            await client.pexpire(key, ttlMs);
-          } else {
+          const renewed = await client.eval(RENEW_SCRIPT, 1, key, ownerId, String(ttlMs));
+          if (Number(renewed) !== 1) {
             this.logger.warn(`锁续期失败，锁已不属于当前持有者 [${resource}]`);
             stopRenewal();
           }

@@ -11,6 +11,7 @@ function createMockPrisma() {
     leaveRecord: { findMany: jest.fn().mockResolvedValue([]) },
     punchLog: { findMany: jest.fn() },
     punchMakeup: { findMany: jest.fn().mockResolvedValue([]) },
+    attendanceFieldWork: { findMany: jest.fn().mockResolvedValue([]) },
     overtimeRecord: { findMany: jest.fn().mockResolvedValue([]) },
     holiday: { findMany: jest.fn().mockResolvedValue([]) },
     attendanceDaily: { upsert: jest.fn().mockResolvedValue({ id: 1 }), findMany: jest.fn(), count: jest.fn() },
@@ -132,7 +133,7 @@ describe('AttendanceDailyService · 重算口径（S25）', () => {
       expect(data.lateMinutes).toBe(0);
     });
 
-    it('休息班次当天到岗 → 加班计休息日桶，且不判迟到早退', async () => {
+    it('休息班次当天到岗 → 记休息且不判迟到早退，日报加班字段为 0（加班走申请）', async () => {
       build();
       prisma.schedule.findMany.mockResolvedValue([
         schedule('2026-08-10', { startTime: '00:00', endTime: '00:00', isNextDay: false, isRest: true }),
@@ -141,9 +142,6 @@ describe('AttendanceDailyService · 重算口径（S25）', () => {
         { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '10:00') },
         { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '15:00') },
       ]);
-      prisma.overtimeRecord.findMany.mockResolvedValue([
-        { employeeId: 1, overtimeDate: new Date('2026-08-10'), hours: new Prisma.Decimal(5) },
-      ]);
 
       await service.recalculate({ startDate: '2026-08-10', endDate: '2026-08-10', userId: 1 });
 
@@ -151,7 +149,8 @@ describe('AttendanceDailyService · 重算口径（S25）', () => {
       expect(data.status).toBe('weekend');
       expect(data.lateMinutes).toBe(0);
       expect(data.earlyMinutes).toBe(0);
-      expect(data.overtimeWeekendMinutes).toBe(300);
+      expect(data.overtimeMinutes).toBe(0);
+      expect(data.overtimeWeekendMinutes).toBe(0);
       expect(data.overtimeWeekdayMinutes).toBe(0);
     });
   });
@@ -274,6 +273,47 @@ describe('AttendanceDailyService · 重算口径（S25）', () => {
 
       expect(prisma.attendanceException.delete).toHaveBeenCalledTimes(1);
       expect(prisma.attendanceException.delete).toHaveBeenCalledWith({ where: { id: 78 } });
+    });
+  });
+
+  describe('打卡次数与闰年日期边界', () => {
+    it('单日 5 次打卡（>4）落日报标记 abnormal，punchCount 记录真实次数', async () => {
+      build({ lateThreshold: 0, earlyThreshold: 0 });
+      prisma.schedule.findMany.mockResolvedValue([
+        schedule('2026-08-10', { startTime: '09:00', endTime: '18:00', isNextDay: false }),
+      ]);
+      prisma.punchLog.findMany.mockResolvedValue([
+        { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '09:00') },
+        { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '12:00') },
+        { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '13:00') },
+        { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '18:00') },
+        { employeeNo: 'EMP0001', punchTime: bj('2026-08-10', '18:05') },
+      ]);
+
+      await service.recalculate({ startDate: '2026-08-10', endDate: '2026-08-10', userId: 1 });
+
+      const data = prisma.attendanceDaily.upsert.mock.calls[0][0].update;
+      expect(data.punchCount).toBe(5);
+      expect(data.status).toBe('abnormal');
+    });
+
+    it('闰年 2 月 29 日可正常重算并落日报', async () => {
+      build({ lateThreshold: 0, earlyThreshold: 0 });
+      prisma.schedule.findMany.mockResolvedValue([
+        schedule('2024-02-29', { startTime: '09:00', endTime: '18:00', isNextDay: false }),
+      ]);
+      prisma.punchLog.findMany.mockResolvedValue([
+        { employeeNo: 'EMP0001', punchTime: bj('2024-02-29', '09:00') },
+        { employeeNo: 'EMP0001', punchTime: bj('2024-02-29', '18:00') },
+      ]);
+
+      await service.recalculate({ startDate: '2024-02-29', endDate: '2024-02-29', userId: 1 });
+
+      expect(prisma.attendanceDaily.upsert).toHaveBeenCalledTimes(1);
+      const args = prisma.attendanceDaily.upsert.mock.calls[0][0];
+      expect(args.create.workDate.toISOString()).toBe('2024-02-29T00:00:00.000Z');
+      expect(args.update.status).toBe('normal');
+      expect(args.update.workMinutes).toBe(540);
     });
   });
 });

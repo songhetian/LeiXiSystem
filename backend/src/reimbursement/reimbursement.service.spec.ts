@@ -802,3 +802,313 @@ describe('ReimbursementService · 审批人通过/驳回', () => {
     });
   });
 });
+describe('ReimbursementService - 部门子树展开（单次查询）', () => {
+  it('一次查询取回全部部门并在内存展开多层子部门，且能防脏数据成环', async () => {
+    const prisma: any = {
+      department: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 1, parentId: null },
+          { id: 2, parentId: 1 },
+          { id: 3, parentId: 2 },
+          { id: 4, parentId: 3 },
+          { id: 5, parentId: 99 },
+          // 脏数据成环：4 → 1
+          { id: 1, parentId: 4 },
+        ]),
+      },
+    };
+    const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+    const ids = await (service as any).collectDepartmentSubtree([1]);
+
+    expect(prisma.department.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.department.findMany).toHaveBeenCalledWith({
+      select: { id: true, parentId: true },
+    });
+    expect(ids.sort((a: number, b: number) => a - b)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('根部门为空时直接返回空数组，不查库', async () => {
+    const prisma: any = { department: { findMany: jest.fn() } };
+    const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+    const ids = await (service as any).collectDepartmentSubtree([]);
+
+    expect(ids).toEqual([]);
+    expect(prisma.department.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReimbursementService · 两入口（create / submit）边界与错误路径', () => {
+  function buildCreatePrisma(overrides: any = {}) {
+    return {
+      user: { findUnique: jest.fn().mockResolvedValue({ id: 1, realName: '张三' }) },
+      reimbursementType: { findUnique: jest.fn().mockResolvedValue({ id: 1, code: 'travel', name: '差旅' }) },
+      reimbursement: {
+        create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 1, ...data })),
+        findFirst: jest.fn().mockResolvedValue(null),
+        ...(overrides.reimbursement ?? {}),
+      },
+      expenseStandard: { findMany: jest.fn().mockResolvedValue(overrides.standards ?? []) },
+      employee: { findFirst: jest.fn().mockResolvedValue({ departmentId: 6 }) },
+    } as any;
+  }
+
+  const baseParams = {
+    userId: 1,
+    typeCode: 'travel',
+    title: '差旅报销',
+    totalAmount: 100,
+    items: [{ itemType: '市内交通', amount: 100 }],
+  };
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  describe('create 入口边界', () => {
+    it('金额 999.99 无需附件可提交；1000.01 无附件被拒', async () => {
+      const prisma = buildCreatePrisma();
+      const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+      await service.create({
+        ...baseParams,
+        totalAmount: 999.99,
+        items: [{ itemType: '会议费', amount: 999.99 }],
+      });
+      expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+
+      const payload = await catchPayload(() =>
+        service.create({
+          ...baseParams,
+          totalAmount: 1000.01,
+          items: [{ itemType: '会议费', amount: 1000.01 }],
+        }),
+      );
+      expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_ATTACHMENT_REQUIRED);
+      expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('明细行自带 attachmentUrl 也计入凭证数量（1000 元可提交）', async () => {
+      const prisma = buildCreatePrisma();
+      const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+      await service.create({
+        ...baseParams,
+        totalAmount: 1000,
+        items: [{ itemType: '会议费', amount: 1000, attachmentUrl: 'https://oss/inv.pdf' }],
+      });
+
+      expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('费用标准限额为 0 视为不限额，500 元明细可提交', async () => {
+      const prisma = buildCreatePrisma({
+        standards: [{ id: 1, name: '市内交通', category: '交通', amount: 0, status: 'enabled' }],
+      });
+      const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+      await service.create({
+        ...baseParams,
+        totalAmount: 500,
+        items: [{ itemType: '市内交通', amount: 500 }],
+      });
+
+      expect(prisma.reimbursement.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('空明细 / 负总额 / 负明细金额均被参数校验拦截', async () => {
+      const prisma = buildCreatePrisma();
+      const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+      const empty = await catchPayload(() => service.create({ ...baseParams, items: [] }));
+      expect(empty.code).toBe(ERROR_CODES.PARAM_INVALID);
+
+      const negTotal = await catchPayload(() => service.create({ ...baseParams, totalAmount: -1, items: [{ amount: -1 }] }));
+      expect(negTotal.code).toBe(ERROR_CODES.PARAM_INVALID);
+
+      const negItem = await catchPayload(() =>
+        service.create({ ...baseParams, totalAmount: 100, items: [{ amount: 100 }, { amount: -1 }] }),
+      );
+      expect(negItem.code).toBe(ERROR_CODES.PARAM_INVALID);
+
+      expect(prisma.reimbursement.create).not.toHaveBeenCalled();
+    });
+
+    it('草稿（draft）允许大额无凭证先存，规则延后到 submit 执行', async () => {
+      const prisma = buildCreatePrisma();
+      const service = new ReimbursementService(prisma, {} as any, {} as any);
+
+      await service.create({
+        ...baseParams,
+        status: 'draft',
+        totalAmount: 1000,
+        items: [{ itemType: '会议费', amount: 1000 }],
+      });
+
+      expect(prisma.reimbursement.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'draft' }),
+        }),
+      );
+      expect(prisma.reimbursement.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('submit 入口边界', () => {
+    function buildSubmitPrisma(opts: {
+      reim?: Record<string, any>;
+      findFirst?: any;
+      standards?: any[];
+      reimbursement?: Record<string, any>;
+    } = {}) {
+      const reim = {
+        id: 5,
+        applicantId: 1,
+        typeId: 1,
+        title: '差旅报销',
+        totalAmount: 100,
+        typeCode: 'travel',
+        status: 'draft',
+        approvalInstanceId: null,
+        items: [{ itemType: '市内交通', name: '市内交通', amount: 100, attachmentUrl: null }],
+        attachments: [],
+        ...(opts.reim ?? {}),
+      };
+      return {
+        reimbursement: {
+          findUnique: jest.fn().mockResolvedValue(reim),
+          findFirst: jest.fn().mockResolvedValue(opts.findFirst ?? null),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          update: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 5, ...data })),
+          ...(opts.reimbursement ?? {}),
+        },
+        expenseStandard: { findMany: jest.fn().mockResolvedValue(opts.standards ?? []) },
+        user: { findUnique: jest.fn().mockResolvedValue({ id: 1, realName: '张三' }) },
+        employee: { findFirst: jest.fn().mockResolvedValue({ departmentId: 6 }) },
+      } as any;
+    }
+
+    it('草稿转提交时重复提交规则同样生效：窗口精确为 now-24h，拒绝且不占位', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-18T12:00:00.000Z'));
+      const prisma = buildSubmitPrisma({
+        findFirst: { id: 9, reimbursementNo: 'BX202612180001', totalAmount: 100 },
+      });
+      const approvalClient: any = { startInstance: jest.fn() };
+
+      const payload = await catchPayload(() =>
+        new ReimbursementService(prisma, {} as any, approvalClient).submit(5, 1),
+      );
+
+      expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_DUPLICATE_SUBMIT);
+      const where = prisma.reimbursement.findFirst.mock.calls[0][0].where;
+      expect(where.createdAt.gte.toISOString()).toBe('2026-12-17T12:00:00.000Z');
+      expect(where.status).toEqual({ in: ['pending', 'approving'] });
+      expect(prisma.reimbursement.updateMany).not.toHaveBeenCalled();
+      expect(approvalClient.startInstance).not.toHaveBeenCalled();
+    });
+
+    it('重复单金额不同（按分比较）不拦，正常占位并创建审批实例', async () => {
+      const prisma = buildSubmitPrisma({
+        findFirst: { id: 9, reimbursementNo: 'BX1', totalAmount: 100.01 },
+      });
+      const approvalClient: any = { startInstance: jest.fn().mockResolvedValue({ id: 88, status: 'pending' }) };
+
+      await new ReimbursementService(prisma, {} as any, approvalClient).submit(5, 1);
+
+      expect(prisma.reimbursement.updateMany).toHaveBeenCalledTimes(1);
+      expect(approvalClient.startInstance).toHaveBeenCalledTimes(1);
+    });
+
+    it('草稿转提交：费用标准超限同样拒绝且不占位', async () => {
+      const prisma = buildSubmitPrisma({
+        standards: [{ id: 1, name: '市内交通', category: '交通', amount: 10, status: 'enabled' }],
+      });
+      const approvalClient: any = { startInstance: jest.fn() };
+
+      const payload = await catchPayload(() =>
+        new ReimbursementService(prisma, {} as any, approvalClient).submit(5, 1),
+      );
+
+      expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_OVER_STANDARD);
+      expect(prisma.reimbursement.updateMany).not.toHaveBeenCalled();
+      expect(approvalClient.startInstance).not.toHaveBeenCalled();
+    });
+
+    it('草稿转提交：标准限额为 0 不限额，正常通过', async () => {
+      const prisma = buildSubmitPrisma({
+        standards: [{ id: 1, name: '市内交通', category: '交通', amount: 0, status: 'enabled' }],
+      });
+      const approvalClient: any = { startInstance: jest.fn().mockResolvedValue({ id: 88, status: 'pending' }) };
+
+      await new ReimbursementService(prisma, {} as any, approvalClient).submit(5, 1);
+      expect(approvalClient.startInstance).toHaveBeenCalledTimes(1);
+    });
+
+    it('草稿转提交：金额达 1000 且无凭证时拒绝；明细带 attachmentUrl 视为有凭证', async () => {
+      const noAttachment = buildSubmitPrisma({
+        reim: {
+          totalAmount: 1000,
+          items: [{ itemType: '会议费', name: '会议费', amount: 1000, attachmentUrl: null }],
+          attachments: [],
+        },
+      });
+      const client1: any = { startInstance: jest.fn() };
+      const payload = await catchPayload(() =>
+        new ReimbursementService(noAttachment, {} as any, client1).submit(5, 1),
+      );
+      expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_ATTACHMENT_REQUIRED);
+      expect(noAttachment.reimbursement.updateMany).not.toHaveBeenCalled();
+      expect(client1.startInstance).not.toHaveBeenCalled();
+
+      const withItemAttachment = buildSubmitPrisma({
+        reim: {
+          totalAmount: 1000,
+          items: [{ itemType: '会议费', name: '会议费', amount: 1000, attachmentUrl: 'https://oss/inv.pdf' }],
+          attachments: [],
+        },
+      });
+      const client2: any = { startInstance: jest.fn().mockResolvedValue({ id: 88, status: 'pending' }) };
+      await new ReimbursementService(withItemAttachment, {} as any, client2).submit(5, 1);
+      expect(client2.startInstance).toHaveBeenCalledTimes(1);
+    });
+
+    it('非 draft/pending 状态（如 approved）不可提交，且不跑单据规则', async () => {
+      const prisma = buildSubmitPrisma({ reim: { status: 'approved' } });
+      const payload = await catchPayload(() =>
+        new ReimbursementService(prisma, {} as any, { startInstance: jest.fn() } as any).submit(5, 1),
+      );
+
+      expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_STATUS_INVALID);
+      expect(prisma.reimbursement.findFirst).not.toHaveBeenCalled();
+      expect(prisma.reimbursement.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('已存在 approvalInstanceId 时拒绝重复提交，不跑单据规则', async () => {
+      const prisma = buildSubmitPrisma({ reim: { status: 'pending', approvalInstanceId: 88 } });
+      const payload = await catchPayload(() =>
+        new ReimbursementService(prisma, {} as any, { startInstance: jest.fn() } as any).submit(5, 1),
+      );
+
+      expect(payload.code).toBe(ERROR_CODES.REIMBURSEMENT_ALREADY_SUBMITTED);
+      expect(prisma.reimbursement.findFirst).not.toHaveBeenCalled();
+      expect(prisma.reimbursement.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('非申请人提交被拒；单据不存在返回 404 业务码', async () => {
+      const prisma = buildSubmitPrisma({ reim: { applicantId: 2 } });
+      const forbidden = await catchPayload(() =>
+        new ReimbursementService(prisma, {} as any, { startInstance: jest.fn() } as any).submit(5, 1),
+      );
+      expect(forbidden.code).toBe(ERROR_CODES.DATA_NO_PERMISSION);
+      expect(prisma.reimbursement.findFirst).not.toHaveBeenCalled();
+
+      const missing = buildSubmitPrisma({ reimbursement: { findUnique: jest.fn().mockResolvedValue(null) } });
+      const notFound = await catchPayload(() =>
+        new ReimbursementService(missing, {} as any, { startInstance: jest.fn() } as any).submit(5, 1),
+      );
+      expect(notFound.code).toBe(ERROR_CODES.REIMBURSEMENT_NOT_FOUND);
+    });
+  });
+});

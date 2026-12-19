@@ -1,11 +1,12 @@
-import { Injectable, NotFoundException, ForbiddenException, BadRequestException, UnauthorizedException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException, UnauthorizedException, ConflictException, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { FilesService } from '../files/files.service';
+import { RedisService } from '../common/redis/redis.service';
 import { ERROR_CODES } from '../common/error-codes';
 import { beijingBusinessDate } from '../common/date.util';
 import { signPreviewUrl, verifyPreviewToken } from './engine/preview-sign';
-import { validateAttachment } from './engine/attachment-security.util';
+import { validateAttachment, MAX_FILE_SIZE } from './engine/attachment-security.util';
 
 @Injectable()
 export class KnowledgeService {
@@ -13,6 +14,7 @@ export class KnowledgeService {
     private prisma: PrismaService,
     private jwt: JwtService,
     private readonly filesService?: FilesService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   private readonly previewSecret = process.env.PREVIEW_SECRET || '';
@@ -107,7 +109,7 @@ export class KnowledgeService {
 
   // 详情接口默认只返回已发布文章：列表已过滤 status='published'，详情若不过滤，
   // 任何登录用户都能靠 id 猜到并读到草稿/下线文章。
-  async getArticleDetail(id: number, opts?: { includeUnpublished?: boolean }) {
+  async getArticleDetail(id: number, opts?: { includeUnpublished?: boolean; userId?: number }) {
     const article = await this.prisma.knowledgeArticle.findUnique({
       where: { id, deletedAt: null },
       include: {
@@ -118,12 +120,33 @@ export class KnowledgeService {
     if (!article || (!opts?.includeUnpublished && article.status !== 'published')) {
       throw new NotFoundException({ code: ERROR_CODES.KNOWLEDGE_ARTICLE_NOT_FOUND, message: '文章不存在' });
     }
-    await this.prisma.knowledgeArticle.update({
-      where: { id },
-      data: { viewCount: { increment: 1 } },
-    });
-    await this.incrementDailyStat(id);
+    // 阅读计数异步写入（不阻塞详情响应）；失败只影响统计，不影响阅读
+    void this.recordArticleView(id, opts?.userId).catch(() => {});
     return { ...article, viewCount: article.viewCount + 1 };
+  }
+
+  /** 记录一次阅读：文章总阅读量 +1，并按「用户/天」去重累计当日独立访客 */
+  private async recordArticleView(articleId: number, userId?: number): Promise<void> {
+    const uniqueViewer = await this.isUniqueViewerToday(articleId, userId);
+    await Promise.all([
+      this.prisma.knowledgeArticle.update({
+        where: { id: articleId },
+        data: { viewCount: { increment: 1 } },
+      }),
+      this.incrementDailyStat(articleId, uniqueViewer),
+    ]);
+  }
+
+  /** 同一用户同一北京业务日内只计一次独立访客（Redis 不可用时退化为按次计数） */
+  private async isUniqueViewerToday(articleId: number, userId?: number): Promise<boolean> {
+    if (!userId || !this.redis) return true;
+    const todayStr = beijingBusinessDate().toISOString().split('T')[0];
+    const count = await this.redis.incrWithTtl(
+      `knowledge:view:${articleId}:${todayStr}:${userId}`,
+      2 * 24 * 3600,
+    );
+    if (count === 0) return true;
+    return count === 1;
   }
 
   async createArticle(params: {
@@ -190,10 +213,29 @@ export class KnowledgeService {
   }
 
   // ===== 附件 =====
-  async listAttachments(articleId: number) {
+  /**
+   * 附件列表：不传分页参数时返回数组（兼容既有前端调用，最多返回 200 条兜底）；
+   * 传 page / pageSize 时返回标准分页对象 { list, total, page, pageSize }。
+   */
+  async listAttachments(articleId: number, opts?: { page?: number; pageSize?: number }) {
+    if (opts && (opts.page !== undefined || opts.pageSize !== undefined)) {
+      const page = opts.page && opts.page > 0 ? opts.page : 1;
+      const pageSize = opts.pageSize && opts.pageSize > 0 ? Math.min(opts.pageSize, 200) : 50;
+      const [list, total] = await Promise.all([
+        this.prisma.knowledgeAttachment.findMany({
+          where: { articleId },
+          orderBy: { id: 'asc' },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        this.prisma.knowledgeAttachment.count({ where: { articleId } }),
+      ]);
+      return { list, total, page, pageSize };
+    }
     return this.prisma.knowledgeAttachment.findMany({
       where: { articleId },
       orderBy: { id: 'asc' },
+      take: 200,
     });
   }
 
@@ -246,7 +288,8 @@ export class KnowledgeService {
    */
   async uploadAttachment(params: {
     articleId: number;
-    buffer: Buffer;
+    buffer?: Buffer;
+    stream?: import('stream').Readable;
     fileName: string;
     fileSize?: number;
     mimeType?: string;
@@ -273,14 +316,21 @@ export class KnowledgeService {
     if (!this.filesService) {
       throw new BadRequestException({ code: ERROR_CODES.INTERNAL_ERROR, message: '文件存储服务未就绪' });
     }
-    const saved = await this.filesService.save(params.buffer, params.fileName, 'knowledge');
+    // 既没有流也没有 buffer 时直接拒绝，避免把 undefined 传给存储层
+    if (!params.stream && !params.buffer) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '缺少文件内容' });
+    }
+    // 优先流式落盘（大文件不整体进内存）；仍兼容直接传 buffer 的调用方
+    const saved = params.stream
+      ? await this.filesService.saveStream(params.stream, params.fileName, 'knowledge', MAX_FILE_SIZE)
+      : await this.filesService.save(params.buffer!, params.fileName, 'knowledge');
 
     return this.prisma.knowledgeAttachment.create({
       data: {
         articleId: params.articleId,
         fileName: validation.sanitizedFileName ?? params.fileName,
         fileUrl: saved.url,
-        fileSize: params.fileSize,
+        fileSize: params.fileSize ?? (saved as { size?: number }).size,
         mimeType: params.mimeType,
       },
     });
@@ -478,13 +528,14 @@ export class KnowledgeService {
     };
   }
 
-  private async incrementDailyStat(articleId: number) {
+  private async incrementDailyStat(articleId: number, isUniqueViewer: boolean = true) {
     // 按北京业务日归档：UTC 日期会让北京时间 00:00~08:00 的阅读落到前一天
     const todayStr = beijingBusinessDate().toISOString().split('T')[0];
+    const uniqueInc = isUniqueViewer ? 1 : 0;
     await this.prisma.$executeRaw`
       INSERT INTO knowledge_article_daily_stats (article_id, date, view_count, unique_viewers)
-      VALUES (${articleId}, ${todayStr}, 1, 1)
-      ON DUPLICATE KEY UPDATE view_count = view_count + 1
+      VALUES (${articleId}, ${todayStr}, 1, ${uniqueInc})
+      ON DUPLICATE KEY UPDATE view_count = view_count + 1, unique_viewers = unique_viewers + ${uniqueInc}
     `;
   }
 }

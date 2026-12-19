@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Modal, Table, Descriptions, Divider, Empty, Input, Button, Skeleton, Message } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import ProTable, { ProTableColumn } from '@/components/ProTable';
@@ -9,6 +9,7 @@ import MoneyText from '@/components/MoneyText';
 import { payslipApi, Payslip, PayslipDetail, PayslipItem, MyYearSummary, SignPayslipPayload } from '@/services/payslip';
 import { authApi } from '@/services/auth';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { useSystemInfo } from '@/hooks/use-system-info';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import { shiftMonth, thisMonth } from '@/lib/month';
@@ -17,93 +18,7 @@ import SignaturePad from '@/features/payroll/components/SignaturePad';
 import { describeSignature, type PayslipSignatureSummary } from '@/features/payroll/lib/signature';
 import { SearchFieldConfig } from '@/components/SearchForm';
 
-/**
- * 金额字符串 → 整数分。
- *
- * 后端金额是 decimal 的 `toFixed(2)` 字符串，`Number(x) * 100` 会先转成 IEEE754
- * 再乘一百，属于「先浮点后定点」；这里按字符串拆整数/小数位拼整数，全程不碰浮点，
- * 顺带兼容千分位与非法值（非法值按 0 处理，不产生 NaN 传播到整列差额）。
- */
-function toCents(value: unknown): number {
-  if (value === null || value === undefined || value === '') return 0;
-  const raw = String(value).trim().replace(/,/g, '');
-  const matched = /^(-?)(\d*)(?:\.(\d*))?$/.exec(raw);
-  // 整数位允许为空（'.5' 这类输入），但整体必须像数字
-  if (!matched || (!matched[2] && !matched[3])) return 0;
-  const integer = matched[2] || '0';
-  const fraction = matched[3] ?? '';
-  // 小数位按四舍五入到分：截断会让 12.999 少 1 分，差额方向甚至可能被吞成「持平」
-  const cents = Number(integer) * 100 + Math.round(Number(`0.${fraction || '0'}`) * 100);
-  // -0 会落进 is-flat 且不带负号，统一归一成 0
-  return matched[1] === '-' && cents !== 0 ? -cents : cents;
-}
-
-/** 按分求差，避免浮点误差；正数=本月比上月多，负数=少 */
-function diffCents(current: unknown, previous: unknown): number {
-  return toCents(current) - toCents(previous);
-}
-
-/** 差额文本：带 +/− 号与涨跌色（涨绿跌红，持平中性） */
-function DeltaText({ cents }: { cents: number }) {
-  const tone = cents > 0 ? 'is-up' : cents < 0 ? 'is-down' : 'is-flat';
-  const sign = cents > 0 ? '+' : cents < 0 ? '-' : '';
-  // 统一走 formatMoney：钱只在一个地方格式化，避免 toLocaleString 的 ICU 差异
-  return <span className={`lx-payslip-delta ${tone}`}>{sign + formatMoney(Math.abs(cents) / 100)}</span>;
-}
-
-type ItemDiffKind = 'added' | 'removed' | 'changed';
-
-interface ItemDiff {
-  code: string;
-  name: string;
-  kind: ItemDiffKind;
-  /** 差额（分）：正=本月多，负=本月少 */
-  delta: number;
-}
-
-const itemDiffLabels: Record<ItemDiffKind, string> = {
-  added: '新增',
-  removed: '取消',
-  changed: '变动',
-};
-
-/**
- * 逐项对比两个月工资条：新增项、取消项、金额变动项。
- * 员工问「这个月为什么不一样」时，光看合计差额看不出是哪一项变了，
- * 必须落到具体工资项（如社保基数调整、少一次加班费）。
- */
-function diffPayslipItems(current: PayslipItem[], previous: PayslipItem[]): ItemDiff[] {
-  const currentMap = new Map(current.map((i) => [i.code, i]));
-  const previousMap = new Map(previous.map((i) => [i.code, i]));
-  const rows: ItemDiff[] = [];
-
-  for (const item of current) {
-    const prev = previousMap.get(item.code);
-    if (!prev) {
-      rows.push({
-        code: item.code,
-        name: item.name,
-        kind: 'added',
-        delta: toCents(item.amount),
-      });
-      continue;
-    }
-    const delta = diffCents(item.amount, prev.amount);
-    if (delta !== 0) rows.push({ code: item.code, name: item.name, kind: 'changed', delta });
-  }
-  for (const item of previous) {
-    if (!currentMap.has(item.code)) {
-      rows.push({
-        code: item.code,
-        name: item.name,
-        kind: 'removed',
-        delta: -toCents(item.amount),
-      });
-    }
-  }
-  return rows;
-}
-
+import { toCents, diffCents, DeltaText, diffPayslipItems, itemDiffLabels } from '@/features/payroll/lib/payslip-diff';
 /**
  * 搜索字段工厂函数。
  *
@@ -141,7 +56,7 @@ interface PayslipListEnvelope {
 export default function MyPayslipsPage() {
   const { info: systemInfo } = useSystemInfo();
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
   // 每次渲染重算「本月/上月」预设：模块级常量（或 useMemo 空依赖）会把月份算死在
   // 首次加载那一刻，页面跨月仍挂着时「本月」会指向上个月。
   const searchFieldList = buildSearchFields();
@@ -162,39 +77,39 @@ export default function MyPayslipsPage() {
   // 前端不记就会「连续点两条都要重新输密码」，与弹窗里「5 分钟内可连续查看」自相矛盾。
   // 只作体验优化，真实门禁仍由后端 403 兜底。
   const [verifiedUntil, setVerifiedUntil] = useState(0);
-  // null = 未知（加载中/查询失败），此时按通用文案降级，不阻断验证
-  const [privacyEnabled, setPrivacyEnabled] = useState<boolean | null>(null);
-
   // 签字（钉钉两档：点击确认 / 手写签名）
   const [signing, setSigning] = useState(false);
   const [padVisible, setPadVisible] = useState(false);
   // 签字后必须重新拉一次：缓存 key 不变就不会重跑 fetcher，页面会停在「待签字」
   const [signNonce, setSignNonce] = useState(0);
 
-  // 弹窗打开时查询二级密码设置状态，用于切换提示文案与 placeholder
-  useEffect(() => {
-    if (!pwdVisible) return;
-    let cancelled = false;
-    authApi
-      .getPrivacyPasswordStatus()
-      .then((res) => {
-        if (!cancelled && res.code === 0 && res.data) {
-          setPrivacyEnabled(!!res.data.enabled);
-        }
-      })
-      .catch(() => {
-        // 查询失败保持 null，通用文案降级
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [pwdVisible]);
+  // 弹窗打开时才查询二级密码设置状态（enabled 条件请求）；查询失败时 data 为空，
+  // privacyEnabled 保持 null 走通用文案降级，不阻断验证
+  const { data: privacyStatus } = useCachedData<{ enabled: boolean }>(
+    'auth:privacy-password-status',
+    async () => {
+      const res = await authApi.getPrivacyPasswordStatus();
+      if (res.code === 0 && res.data) return { enabled: !!res.data.enabled };
+      throw new Error(res.message || '查询二级密码状态失败');
+    },
+    { enabled: pwdVisible, staleTime: 30_000, revalidateOnFocus: false },
+  );
+  const privacyEnabled: boolean | null = privacyStatus ? privacyStatus.enabled : null;
 
   // SWR 缓存：参数编入 cacheKey，搜索/翻页即重新订阅；同参数复用缓存
   const cacheKey = `payroll:my-payslips:${pagination.current}:${pagination.pageSize}:${JSON.stringify(searchParams)}`;
   const { data: res, loading, error, revalidate } = useCachedData<PayslipListEnvelope>(
     cacheKey,
-    () => payslipApi.getMyPayslips({ page: pagination.current, pageSize: pagination.pageSize, ...searchParams }),
+    async () => {
+      const envelope = await payslipApi.getMyPayslips({
+        page: pagination.current,
+        pageSize: pagination.pageSize,
+        ...searchParams,
+      });
+      // 业务码非 0 视为失败，避免被渲染成「暂无工资条」
+      if (envelope.code !== 0) throw new Error(envelope.message || '工资条列表读取失败');
+      return envelope;
+    },
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];
@@ -230,7 +145,12 @@ export default function MyPayslipsPage() {
   const summaryYear = String(searchParams.month || thisMonth()).slice(0, 4);
   const { data: yearRes, loading: yearLoading, error: yearError } = useCachedData<{ code: number; data?: MyYearSummary }>(
     `payroll:my-summary:${summaryYear}`,
-    () => payslipApi.getMyYearSummary(summaryYear),
+    async () => {
+      const envelope = await payslipApi.getMyYearSummary(summaryYear);
+      // 业务码非 0 视为失败，让「统计失败，可刷新重试」而不是停在「暂无数据」
+      if (envelope.code !== 0) throw new Error(envelope.message || '年度汇总读取失败');
+      return envelope;
+    },
     { staleTime: 60_000 },
   );
   const yearSummary = yearRes?.code === 0 ? yearRes.data : undefined;
@@ -327,15 +247,11 @@ export default function MyPayslipsPage() {
     setDetailVisible(true);
   };
 
-  // 免验窗口失效（后端 300s 标记过期 / Redis 被清 / 另一设备登出）时详情会返回 3013。
-  // 不复位本地镜像的话，之后每次点「查看」都还走免验分支，用户永远打不开这条工资条。
-  useEffect(() => {
-    if (detailError) setVerifiedUntil(0);
-  }, [detailError]);
-
   const handleViewDetail = (record: Payslip) => {
-    // 免验窗口内直接打开，避免每点一条都输一次密码（与后端 TTL 一致）
-    if (Date.now() < verifiedUntil) {
+    // 免验窗口内直接打开，避免每点一条都输一次密码（与后端 TTL 一致）。
+    // 后端标记过期（3013）时 detailError 非空，派生判定为已失效，直接走重新验证入口，
+    // 不再用 effect 额外复位 state。
+    if (!detailError && Date.now() < verifiedUntil) {
       openDetail(record);
       return;
     }
@@ -690,6 +606,7 @@ export default function MyPayslipsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFieldList}
+        searchInitialValues={searchParams}
         onSearch={handleSearch}
         onReset={handleReset}
         pagination={pageResult}

@@ -34,7 +34,18 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/DataState', () => ({
   __esModule: true,
-  default: ({ children }: any) => <div data-testid="data-state">{children}</div>,
+  default: ({ children, error, onRetry, loading }: any) => (
+    <div data-testid="data-state" data-error={error ?? ''} data-loading={String(!!loading)}>
+      {error ? (
+        <div>
+          <span>{error}</span>
+          {onRetry && <button type="button" onClick={onRetry}>重试</button>}
+        </div>
+      ) : (
+        children
+      )}
+    </div>
+  ),
 }));
 
 jest.mock('@arco-design/web-react/icon', () => ({
@@ -280,5 +291,82 @@ describe('知识库管理 - 文章管理（创建后出现上传区）', () => {
     // 确认后才真正删除
     fireEvent.click(within(modal).getByTestId('popconfirm-ok'));
     await waitFor(() => expect(mockedApi.deleteAttachment).toHaveBeenCalledWith(5, 99));
+  });
+});
+
+describe('知识库管理 - 错误态与重试', () => {
+  beforeEach(() => {
+    clearDataCache();
+    jest.clearAllMocks();
+  });
+
+  it('分类列表业务码非 0 时展示错误态，点击重试可恢复', async () => {
+    mockTabsMode = 'categories';
+    mockedApi.getCategories
+      .mockResolvedValueOnce({ code: 500, message: '分类服务异常', data: undefined })
+      .mockResolvedValue({
+        code: 0,
+        message: 'ok',
+        data: [{ id: 1, name: '公司制度', sort: 0, createdAt: '', updatedAt: '' }],
+      });
+
+    render(<KnowledgeAdminPage />);
+    expect(await screen.findByText('分类服务异常')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('公司制度')).toBeInTheDocument();
+  });
+
+  it('分类列表接口 reject 时展示错误信息', async () => {
+    mockTabsMode = 'categories';
+    mockedApi.getCategories.mockRejectedValueOnce(new Error('网络错误'));
+    render(<KnowledgeAdminPage />);
+    expect(await screen.findByText('网络错误')).toBeInTheDocument();
+  });
+
+  it('文章列表业务码非 0 时展示错误态，点击重试可恢复', async () => {
+    mockTabsMode = 'articles';
+    mockedApi.getCategories.mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: [{ id: 1, name: '公司制度', sort: 0, createdAt: '', updatedAt: '' }],
+    });
+    mockedApi.getArticles
+      .mockResolvedValueOnce({ code: 500, message: '文章服务异常', data: undefined })
+      .mockResolvedValue({
+        code: 0,
+        message: 'ok',
+        data: {
+          list: [
+            {
+              id: 1,
+              title: '员工手册',
+              categoryId: 1,
+              categoryName: '公司制度',
+              summary: '',
+              content: '',
+              status: 'published',
+              viewCount: 1,
+              createdAt: '2026-08-01T10:00:00+08:00',
+              updatedAt: '2026-08-01T10:00:00+08:00',
+            },
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        },
+      });
+
+    render(<KnowledgeAdminPage />);
+    expect(await screen.findByText('文章服务异常')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('员工手册')).toBeInTheDocument();
+  });
+
+  it('文章列表接口 reject 时展示错误信息', async () => {
+    mockTabsMode = 'articles';
+    mockedApi.getCategories.mockResolvedValue({ code: 0, message: 'ok', data: [] });
+    mockedApi.getArticles.mockRejectedValueOnce(new Error('网络错误'));
+    render(<KnowledgeAdminPage />);
+    expect(await screen.findByText('网络错误')).toBeInTheDocument();
   });
 });

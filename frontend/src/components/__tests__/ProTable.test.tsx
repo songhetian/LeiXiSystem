@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import ProTable from '@/components/ProTable';
 import type { SearchFieldConfig } from '@/components/SearchForm';
+import { Message } from '@arco-design/web-react';
 
 jest.mock('@/components/SearchForm', () => ({
   __esModule: true,
@@ -95,7 +96,21 @@ jest.mock('@arco-design/web-react', () => {
     <span data-testid="skeleton" data-width={text?.width} />
   );
 
-  return { Table, Button, Card, Space, Empty, Popover, Checkbox, Select, Skeleton };
+  const Result = ({ status, title, subTitle, extra }: any) => (
+    <div data-testid="result" data-status={status}>
+      <div>{title}</div>
+      <div>{subTitle}</div>
+      {extra}
+    </div>
+  );
+  const Message = {
+    info: jest.fn(),
+    success: jest.fn(),
+    error: jest.fn(),
+    warning: jest.fn(),
+  };
+
+  return { Table, Button, Card, Space, Empty, Popover, Checkbox, Select, Skeleton, Result, Message };
 });
 
 const mockColumns = [
@@ -373,5 +388,160 @@ describe('ProTable 行的键盘可达性（WCAG SC 2.1.1 / 2.4.3）', () => {
   it('为键盘用户提供屏读可及的「回车打开」提示', () => {
     render(<ProTable columns={cols} data={rows} rowKey="id" onRowClick={() => {}} />);
     expect(screen.getByText(/按回车键或空格键打开详情/)).toHaveClass('lx-sr-only');
+  });
+});
+
+describe('ProTable 错误态 / 导出 / 极限分页', () => {
+  const cols = [
+    { title: '姓名', dataIndex: 'name' },
+    { title: '金额', dataIndex: 'amount' },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('错误态展示加载失败与重试按钮，点击触发 onRetry；优先于首屏骨架', () => {
+    const onRetry = jest.fn();
+    render(
+      <ProTable
+        columns={cols}
+        data={[]}
+        rowKey="id"
+        loading={true}
+        error="列表读取失败"
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByText('加载失败')).toBeInTheDocument();
+    expect(screen.getByText('列表读取失败')).toBeInTheDocument();
+    expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('table')).not.toBeInTheDocument();
+    screen.getByRole('button', { name: '重试' }).click();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('无 onRetry 时错误态不渲染重试按钮', () => {
+    render(<ProTable columns={cols} data={[]} rowKey="id" error="出错" />);
+    expect(screen.getByText('加载失败')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+  });
+
+  it('total=0 且当前页 >1 时自动回到第 1 页', () => {
+    const onPageChange = jest.fn();
+    render(
+      <ProTable
+        columns={cols}
+        data={[]}
+        rowKey="id"
+        pagination={{ current: 3, pageSize: 10, total: 0 }}
+        onPageChange={onPageChange}
+      />,
+    );
+    expect(onPageChange).toHaveBeenCalledWith(1, 10);
+  });
+
+  it('大数据量（500 行）正常渲染不崩溃', () => {
+    const bigData = Array.from({ length: 500 }, (_, i) => ({
+      id: i,
+      name: `员工${i}`,
+      amount: i * 10,
+    }));
+    render(<ProTable columns={cols} data={bigData} rowKey="id" />);
+    expect(screen.getAllByTestId('table-row')).toHaveLength(500);
+  });
+
+  it('传 onExport 时点击导出只回调当前页数据', async () => {
+    const user = userEvent.setup();
+    const onExport = jest.fn();
+    render(
+      <ProTable
+        columns={cols}
+        data={[{ id: 1, name: '张三', amount: 100 }]}
+        rowKey="id"
+        showExport
+        onExport={onExport}
+      />,
+    );
+    await user.click(screen.getByTestId('btn-导出 CSV'));
+    expect(onExport).toHaveBeenCalledWith([{ id: 1, name: '张三', amount: 100 }]);
+  });
+
+  it('传 onExportAll 时等待全量数据并生成 CSV（含 BOM 与公式注入转义）', async () => {
+    const user = userEvent.setup();
+    const createSpy = jest.fn((_blob: Blob) => 'blob:csv');
+    const revokeSpy = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createSpy });
+    Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: revokeSpy });
+    const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const onExportAll = jest.fn().mockResolvedValue([
+      { id: 1, name: '=cmd|"/c calc"!A1', amount: 100 },
+      { id: 2, name: '李四, "特殊"', amount: 200 },
+    ]);
+    try {
+      render(
+        <ProTable
+          columns={cols}
+          data={[]}
+          rowKey="id"
+          showExport
+          exportFilename="员工.csv"
+          onExportAll={onExportAll}
+        />,
+      );
+      await user.click(screen.getByTestId('btn-导出 CSV'));
+      expect(onExportAll).toHaveBeenCalledTimes(1);
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:csv');
+      const blob = createSpy.mock.calls[0][0] as Blob;
+      const text = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.readAsText(blob);
+      });
+      // FileReader.readAsText 会按规范剥掉 UTF-8 BOM，这里断言表头与内容
+      expect(text.startsWith('姓名,金额')).toBe(true);
+      // 含双引号的值会按 CSV 规则整体加引号并把内部引号翻倍
+      expect(text).toContain(`'=cmd|""/c calc""!A1`);
+      expect(text).toContain('"李四, ""特殊"""');
+    } finally {
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('onExportAll 失败时提示错误且不下载文件、按钮恢复可用', async () => {
+    const user = userEvent.setup();
+    const createSpy = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createSpy });
+    const onExportAll = jest.fn().mockRejectedValue(new Error('全量导出失败'));
+    render(
+      <ProTable columns={cols} data={[]} rowKey="id" showExport onExportAll={onExportAll} />,
+    );
+    await user.click(screen.getByTestId('btn-导出 CSV'));
+    expect(Message.error).toHaveBeenCalledWith('全量导出失败');
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('btn-导出 CSV')).toBeInTheDocument();
+  });
+
+  it('导出空数据时仍输出表头，不抛错', async () => {
+    const user = userEvent.setup();
+    const createSpy = jest.fn((_blob: Blob) => 'blob:empty');
+    Object.defineProperty(URL, 'createObjectURL', { writable: true, value: createSpy });
+    Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: jest.fn() });
+    const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(<ProTable columns={cols} data={[]} rowKey="id" showExport />);
+      await user.click(screen.getByTestId('btn-导出 CSV'));
+      const blob = createSpy.mock.calls[0][0] as Blob;
+      const text = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.readAsText(blob);
+      });
+      expect(text).toBe('姓名,金额');
+    } finally {
+      clickSpy.mockRestore();
+    }
   });
 });

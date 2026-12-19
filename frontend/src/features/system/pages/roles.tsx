@@ -22,7 +22,16 @@ export default function SystemRolesPage() {
     code: number;
     message?: string;
     data?: SysRole[];
-  }>('system:roles', () => systemApi.listRoles(), { staleTime: 30_000 });
+  }>(
+    'system:roles',
+    async () => {
+      const res = await systemApi.listRoles();
+      // 业务码非 0 视为失败，避免被渲染成「暂无角色」
+      if (res.code !== 0) throw new Error(res.message || '角色列表读取失败');
+      return res;
+    },
+    { staleTime: 30_000 },
+  );
   const data = rolesRes?.code === 0 && rolesRes.data ? rolesRes.data : [];
 
   const { data: permsRes } = useCachedData<{ code: number; data?: SysPermission[] }>(
@@ -82,7 +91,7 @@ export default function SystemRolesPage() {
         setRoleVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '保存失败');
+        notifyError(res, '保存失败');
       }
     } catch (e) {
       notifyError(e, '保存失败');
@@ -98,7 +107,7 @@ export default function SystemRolesPage() {
         Message.success('角色已删除');
         revalidate();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       notifyError(e, '删除失败');
@@ -123,7 +132,7 @@ export default function SystemRolesPage() {
         setPermVisible(false);
         revalidate();
       } else {
-        Message.error(res.message || '分配失败');
+        notifyError(res, '分配失败');
       }
     } catch (e) {
       notifyError(e, '分配失败');

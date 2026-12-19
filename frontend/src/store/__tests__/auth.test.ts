@@ -116,3 +116,92 @@ describe('useAuthStore · 权限与会话（T26）', () => {
     expect(clearDictCache).toHaveBeenCalled();
   });
 });
+
+describe('useAuthStore · mock 用户持久化与损坏存储', () => {
+  const mockUser = { id: 9, username: 'mock', name: '模拟用户', permissions: ['employee:view'] };
+
+  beforeEach(() => {
+    localStorage.clear();
+    useAuthStore.setState({ user: null, isAuthenticated: false, isMockUser: false });
+    jest.clearAllMocks();
+  });
+
+  it('setMockUser 写入 localStorage 并标记 isMockUser', () => {
+    useAuthStore.getState().setMockUser(mockUser);
+    expect(useAuthStore.getState().isMockUser).toBe(true);
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    const stored = JSON.parse(localStorage.getItem('lx_mock_user') as string);
+    expect(stored).toEqual({ user: mockUser, isMockUser: true });
+  });
+
+  it('hydrate 从 localStorage 恢复合法 mock 用户', () => {
+    localStorage.setItem('lx_mock_user', JSON.stringify({ user: mockUser, isMockUser: true }));
+    useAuthStore.getState().hydrate();
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().isMockUser).toBe(true);
+    expect(useAuthStore.getState().user).toEqual(mockUser);
+  });
+
+  it('损坏的 JSON / 结构非法（user 是字符串、缺 permissions）均忽略，不进入半登录态', () => {
+    const badPayloads = [
+      '{ not json',
+      JSON.stringify({ user: 'oops', isMockUser: true }),
+      JSON.stringify({ user: { id: 1, username: 'a', name: 'A' }, isMockUser: true }),
+      JSON.stringify({ user: { id: '1', username: 'a', name: 'A', permissions: [] }, isMockUser: true }),
+      JSON.stringify({ user: { id: 1, username: 'a', name: 'A', permissions: [1] }, isMockUser: true }),
+      JSON.stringify({ user: mockUser, isMockUser: false }),
+    ];
+    for (const payload of badPayloads) {
+      localStorage.setItem('lx_mock_user', payload);
+      useAuthStore.setState({ user: null, isAuthenticated: false, isMockUser: false });
+      useAuthStore.getState().hydrate();
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().user).toBeNull();
+    }
+  });
+
+  it('checkAuth 命中合法 mock 用户时直接登录，不调用 /auth/me', async () => {
+    localStorage.setItem('lx_mock_user', JSON.stringify({ user: mockUser, isMockUser: true }));
+    const ok = await useAuthStore.getState().checkAuth();
+    expect(ok).toBe(true);
+    expect(authApi.me).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().isMockUser).toBe(true);
+  });
+
+  it('setUser / logout 清除 mock 存储，避免真实登录后残留模拟身份', () => {
+    useAuthStore.getState().setMockUser(mockUser);
+    useAuthStore.getState().setUser({ id: 1, username: 'real', name: '真实', permissions: [] });
+    expect(localStorage.getItem('lx_mock_user')).toBeNull();
+    expect(useAuthStore.getState().isMockUser).toBe(false);
+
+    useAuthStore.getState().setMockUser(mockUser);
+    useAuthStore.getState().logout();
+    expect(localStorage.getItem('lx_mock_user')).toBeNull();
+    expect(useAuthStore.getState().isMockUser).toBe(false);
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it('refreshUser：未登录 / mock 用户不调用接口；真实用户返回失败时清空登录态；网络错误保持原状', async () => {
+    await useAuthStore.getState().refreshUser();
+    expect(authApi.me).not.toHaveBeenCalled();
+
+    useAuthStore.getState().setMockUser(mockUser);
+    await useAuthStore.getState().refreshUser();
+    expect(authApi.me).not.toHaveBeenCalled();
+
+    useAuthStore.getState().setUser({ id: 2, username: 'real', name: '真实', permissions: [] });
+    (authApi.me as jest.Mock).mockResolvedValueOnce({ code: 0, data: { user: { ...mockUser, id: 2, permissions: ['new:perm'] } } });
+    await useAuthStore.getState().refreshUser();
+    expect(useAuthStore.getState().user?.permissions).toEqual(['new:perm']);
+
+    (authApi.me as jest.Mock).mockResolvedValueOnce({ code: 5001, message: '用户不存在' });
+    await useAuthStore.getState().refreshUser();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+
+    useAuthStore.getState().setUser({ id: 2, username: 'real', name: '真实', permissions: [] });
+    (authApi.me as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+    await useAuthStore.getState().refreshUser();
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().user?.username).toBe('real');
+  });
+});

@@ -19,6 +19,7 @@ import { ERROR_CODES } from '../common/error-codes';
 import { generateAutoCode } from '../common/code-gen.util';
 import { errorCode } from '../common/error.util';
 import { businessModuleOf } from './workflow-codes';
+import { EventOutboxService } from '../common/event-outbox.service';
 
 const WORKFLOW_CACHE_TTL = 30 * 60;
 
@@ -67,7 +68,31 @@ export class ApprovalService {
     @Optional()
     @Inject('NOTIFICATION_POLICY')
     private notificationPolicy?: NotificationPolicyReader,
+    // 事务性事件发件箱：缺省（旧测试/单测替身）时降级为直接 emit
+    @Optional() private outbox?: EventOutboxService,
   ) {}
+
+  /** 事件发件箱是否可用（生产有 Prisma 模型；单测替身无） */
+  private hasOutbox(tx?: any): boolean {
+    return !!this.outbox && (!tx || !!tx?.eventOutbox?.create);
+  }
+
+  /** 在事务内写入待投递事件；不可用时返回 null（调用方走原有直接 emit 路径） */
+  private async enqueueOutbox(
+    tx: any,
+    eventName: string,
+    payload: Record<string, unknown>,
+  ): Promise<number | null> {
+    if (!this.outbox || !tx?.eventOutbox?.create) return null;
+    return this.outbox.enqueue(tx, eventName, payload);
+  }
+
+  /** 事务提交后投递发件箱事件；返回是否走发件箱路径 */
+  private async dispatchOutbox(outboxId: number | null): Promise<boolean> {
+    if (outboxId === null) return false;
+    await this.outbox!.dispatchById(outboxId);
+    return true;
+  }
 
   // ===== 审批流配置 =====
   async listWorkflows(module?: string, status?: string) {
@@ -513,47 +538,74 @@ export class ApprovalService {
       throw new ForbiddenException({ code: 5003, message: '只有申请人可以撤回' });
     }
 
+    const workflow = this.prisma.approvalWorkflow?.findUnique
+      ? await this.prisma.approvalWorkflow
+          .findUnique({ where: { id: instance.workflowId }, select: { module: true } })
+          .catch(() => null)
+      : null;
+    const withdrawnPayload = {
+      instanceId: instance.id,
+      workflowId: instance.workflowId,
+      // 业务回调按发起时的业务编码分派（兜底流程 ≠ 请求业务，见 startInstance）
+      workflowCode: instance.workflowCode,
+      module: workflow?.module,
+      status: 'cancelled',
+      reason: params.reason,
+    };
+
     // 状态流转必须带 status='pending' 条件做 CAS：上面的读取只是快照，
     // 并发的审批事务在同一时刻也读到 pending 并无条件写回，会把撤回覆盖成 approved。
-    const claimed = await this.prisma.approvalInstance.updateMany({
-      where: { id: params.instanceId, status: 'pending' },
-      data: {
-        status: 'cancelled',
-        currentNodeKey: null,
-        currentNodeName: null,
-      },
-    });
-    if (claimed.count === 0) {
-      throw new BadRequestException({
-        code: ERROR_CODES.APPROVAL_INSTANCE_STATUS_INVALID,
-        message: `当前状态不可撤回`,
+    // 撤回事件与 CAS 同事务写发件箱，提交后可靠投递（无发件箱时降级原路径）。
+    let updated: any;
+    let outboxId: number | null = null;
+    if (this.hasOutbox() && typeof this.prisma.$transaction === 'function') {
+      const txResult = await this.prisma.$transaction(async (tx) => {
+        const claimed = await tx.approvalInstance.updateMany({
+          where: { id: params.instanceId, status: 'pending' },
+          data: { status: 'cancelled', currentNodeKey: null, currentNodeName: null },
+        });
+        if (claimed.count === 0) {
+          throw new BadRequestException({
+            code: ERROR_CODES.APPROVAL_INSTANCE_STATUS_INVALID,
+            message: `当前状态不可撤回`,
+          });
+        }
+        const latest = await tx.approvalInstance.findUnique({ where: { id: params.instanceId } });
+        const id = await this.enqueueOutbox(tx, 'approval.withdrawn', withdrawnPayload);
+        return { latest, id };
+      });
+      updated = txResult.latest;
+      outboxId = txResult.id;
+    } else {
+      const claimed = await this.prisma.approvalInstance.updateMany({
+        where: { id: params.instanceId, status: 'pending' },
+        data: {
+          status: 'cancelled',
+          currentNodeKey: null,
+          currentNodeName: null,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new BadRequestException({
+          code: ERROR_CODES.APPROVAL_INSTANCE_STATUS_INVALID,
+          message: `当前状态不可撤回`,
+        });
+      }
+      updated = await this.prisma.approvalInstance.findUnique({
+        where: { id: params.instanceId },
       });
     }
-
-    const updated = await this.prisma.approvalInstance.findUnique({
-      where: { id: params.instanceId },
-    });
 
     // 「待审批」通知随撤回立即失效，否则审批人点开会落到已取消的单据
     await this.clearPendingNotifications(params.instanceId);
 
     // 发布撤回事件
-    try {
-      const workflow = await this.prisma.approvalWorkflow.findUnique({
-        where: { id: instance.workflowId },
-        select: { module: true },
-      });
-      this.eventEmitter.emit('approval.withdrawn', {
-        instanceId: instance.id,
-        workflowId: instance.workflowId,
-        // 业务回调按发起时的业务编码分派（兜底流程 ≠ 请求业务，见 startInstance）
-        workflowCode: instance.workflowCode,
-        module: workflow?.module,
-        status: 'cancelled',
-        reason: params.reason,
-      });
-    } catch (err) {
-      this.logger.error(`Failed to emit approval.withdrawn: ${err instanceof Error ? err.message : String(err)}`);
+    if (!(await this.dispatchOutbox(outboxId))) {
+      try {
+        this.eventEmitter.emit('approval.withdrawn', withdrawnPayload);
+      } catch (err) {
+        this.logger.error(`Failed to emit approval.withdrawn: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     return updated;
@@ -619,6 +671,7 @@ export class ApprovalService {
     }
 
     const firstNode = chain[0];
+    let resubmitOutboxId: number | null = null;
 
     const result = await this.prisma.$transaction(async (tx) => {
       // 并发安全：状态与次数上限必须在**同一条更新**里条件判定（CAS），
@@ -663,6 +716,13 @@ export class ApprovalService {
           status: 'pending' as const,
         })),
       });
+      resubmitOutboxId = await this.enqueueOutbox(tx, 'approval.resubmitted', {
+        instanceId: instance.id,
+        workflowId: instance.workflowId,
+        workflowCode: instance.workflowCode,
+        module: instance.workflow.module,
+        status: 'pending',
+      });
       return tx.approvalInstance.findUnique({ where: { id: instance.id } });
     });
 
@@ -685,16 +745,18 @@ export class ApprovalService {
     }
 
     // 发布重提交事件
-    try {
-      this.eventEmitter.emit('approval.resubmitted', {
-        instanceId: instance.id,
-        workflowId: instance.workflowId,
-        workflowCode: instance.workflowCode,
-        module: instance.workflow.module,
-        status: 'pending',
-      });
-    } catch (err) {
-      this.logger.error(`Failed to emit approval.resubmitted: ${err instanceof Error ? err.message : String(err)}`);
+    if (!(await this.dispatchOutbox(resubmitOutboxId))) {
+      try {
+        this.eventEmitter.emit('approval.resubmitted', {
+          instanceId: instance.id,
+          workflowId: instance.workflowId,
+          workflowCode: instance.workflowCode,
+          module: instance.workflow.module,
+          status: 'pending',
+        });
+      } catch (err) {
+        this.logger.error(`Failed to emit approval.resubmitted: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
 
     return result;
@@ -889,14 +951,37 @@ export class ApprovalService {
       throw new NotFoundException({ code: ERROR_CODES.APPROVAL_USER_NOT_FOUND, message: '用户不存在' });
     }
 
+    const eventName = action === 'rejected' ? 'approval.rejected' : 'approval.approved';
+    let outboxId: number | null = null;
     const result = await this.prisma.$transaction(async (tx) => {
       const instance = await tx.approvalInstance.findUnique({
         where: { id: params.instanceId },
-        include: { records: { orderBy: { order: 'asc' } } },
+        include: {
+          records: { orderBy: { order: 'asc' } },
+          workflow: { select: { module: true } },
+        },
       });
       if (!instance) {
         throw new NotFoundException({ code: ERROR_CODES.APPROVAL_INSTANCE_NOT_FOUND, message: '审批实例不存在' });
       }
+      const workflowModule = (instance as any).workflow?.module;
+      // 终态事件与业务事务同提交：写入发件箱，提交后由派发器可靠投递
+      const finalize = async (updated: any) => {
+        if (updated && (action === 'rejected' || updated.status === 'approved')) {
+          outboxId = await this.enqueueOutbox(tx, eventName, {
+            instanceId: updated.id,
+            workflowId: updated.workflowId,
+            // 同 startInstance：分派键是「发起时的业务编码」，不是实际使用的流程编码
+            workflowCode: updated.workflowCode,
+            module: workflowModule,
+            status: action === 'rejected' ? 'rejected' : 'approved',
+            approverId: params.userId,
+            approverName: params.userName,
+            comment: params.comment,
+          });
+        }
+        return updated;
+      };
       if (instance.status !== 'pending') {
         throw new BadRequestException({ code: ERROR_CODES.APPROVAL_INSTANCE_STATUS_INVALID, message: `审批已${instance.status}` });
       }
@@ -949,7 +1034,7 @@ export class ApprovalService {
           currentNodeKey: null,
           currentNodeName: null,
         });
-        return updated;
+        return finalize(updated);
       }
 
       const nextRecord = instance.records.find(
@@ -961,14 +1046,14 @@ export class ApprovalService {
           currentNodeKey: nextRecord.nodeKey,
           currentNodeName: nextRecord.nodeName,
         });
-        return updated;
+        return finalize(updated);
       } else {
         const updated = await this.transitionInstance(tx, params.instanceId, {
           status: 'approved',
           currentNodeKey: null,
           currentNodeName: null,
         });
-        return updated;
+        return finalize(updated);
       }
     });
 
@@ -1025,27 +1110,28 @@ export class ApprovalService {
       }
     }
 
-    // 发布审批事件
+    // 发布审批事件：优先经发件箱可靠投递；无发件箱（单测替身）时降级为直接 emit
     if (action === 'rejected' || result.status === 'approved') {
-      const eventName = action === 'rejected' ? 'approval.rejected' : 'approval.approved';
-      try {
-        const workflow = await this.prisma.approvalWorkflow.findUnique({
-          where: { id: result.workflowId },
-          select: { module: true },
-        });
-        this.eventEmitter.emit(eventName, {
-          instanceId: result.id,
-          workflowId: result.workflowId,
-          // 同 startInstance：分派键是「发起时的业务编码」，不是实际使用的流程编码
-          workflowCode: result.workflowCode,
-          module: workflow?.module,
-          status: action === 'rejected' ? 'rejected' : 'approved',
-          approverId: params.userId,
-          approverName: params.userName,
-          comment: params.comment,
-        });
-      } catch (err) {
-        this.logger.error(`Failed to emit ${eventName}: ${err instanceof Error ? err.message : String(err)}`);
+      if (!(await this.dispatchOutbox(outboxId))) {
+        try {
+          const workflow = await this.prisma.approvalWorkflow.findUnique({
+            where: { id: result.workflowId },
+            select: { module: true },
+          });
+          this.eventEmitter.emit(eventName, {
+            instanceId: result.id,
+            workflowId: result.workflowId,
+            // 同 startInstance：分派键是「发起时的业务编码」，不是实际使用的流程编码
+            workflowCode: result.workflowCode,
+            module: workflow?.module,
+            status: action === 'rejected' ? 'rejected' : 'approved',
+            approverId: params.userId,
+            approverName: params.userName,
+            comment: params.comment,
+          });
+        } catch (err) {
+          this.logger.error(`Failed to emit ${eventName}: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
 

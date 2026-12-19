@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Modal, Descriptions, Table, Divider, Space, Button, Empty } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -8,6 +9,7 @@ import StatusTag from '@/components/StatusTag';
 import { reimbursementApi, Reimbursement } from '@/services/reimbursement';
 import { SearchFieldConfig } from '@/components/SearchForm';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { usePermission } from '@/hooks/use-permission';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import MoneyText from '@/components/MoneyText';
@@ -54,7 +56,7 @@ export default function MyReimbursementPage() {
   // 提交/撤销/删除是个人单据自助动作，不套管理权限点
   const canCreate = can('reimbursement:create');
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
 
   const [createModalVisible, setCreateModalVisible] = useState(false);
 
@@ -79,11 +81,16 @@ export default function MyReimbursementPage() {
   const cacheKey = `expense:my-reimbursements:${pagination.current}:${pagination.pageSize}:${JSON.stringify(searchParams)}`;
   const { data: res, loading, error, revalidate } = useCachedData<ReimbursementListEnvelope>(
     cacheKey,
-    () => reimbursementApi.getMyReimbursements({
-      page: pagination.current,
-      pageSize: pagination.pageSize,
-      ...searchParams,
-    }),
+    async () => {
+      const envelope = await reimbursementApi.getMyReimbursements({
+        page: pagination.current,
+        pageSize: pagination.pageSize,
+        ...searchParams,
+      });
+      // 业务码非 0 视为失败，避免被渲染成「暂无报销」
+      if (envelope.code !== 0) throw new Error(envelope.message || '报销列表读取失败');
+      return envelope;
+    },
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];
@@ -124,7 +131,7 @@ export default function MyReimbursementPage() {
         Message.success('提交成功');
         revalidate();
       } else {
-        Message.error(result.message || '提交失败');
+        notifyError(result, '提交失败');
       }
     } catch {
       Message.error('提交失败');
@@ -311,6 +318,7 @@ export default function MyReimbursementPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        searchInitialValues={searchParams}
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}

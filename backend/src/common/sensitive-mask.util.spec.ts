@@ -273,4 +273,63 @@ describe('SensitiveMaskUtil', () => {
       expect(result.status).toBe('active');
     });
   });
+
+  describe('脱敏长度边界与嵌套结构', () => {
+    it('身份证长度 10 全遮罩、11 才保留首 6 尾 4', () => {
+      expect((maskSensitiveFields({ idCard: '1234567890' }) as any).idCard).toBe('******');
+      expect((maskSensitiveFields({ idCard: '12345678901' }) as any).idCard).toBe('123456*8901');
+    });
+
+    it('手机号长度 7 全遮罩、8 保留首 3 尾 4', () => {
+      expect((maskSensitiveFields({ phone: '1234567' }) as any).phone).toBe('******');
+      expect((maskSensitiveFields({ phone: '12345678' }) as any).phone).toBe('123*5678');
+    });
+
+    it('邮箱本地部分长度 2 全遮罩、3 保留前 2 位；无 @ 也全遮罩', () => {
+      expect((maskSensitiveFields({ email: 'ab@x.com' }) as any).email).toBe('******');
+      expect((maskSensitiveFields({ email: 'abc@x.com' }) as any).email).toBe('ab*@x.com');
+      expect((maskSensitiveFields({ email: 'not-an-email' }) as any).email).toBe('******');
+    });
+
+    it('银行卡长度 4 全遮罩、5 保留尾 4；地址长度 6 原样、7 起遮罩且最多 10 星', () => {
+      expect((maskSensitiveFields({ bankCard: '1234' }) as any).bankCard).toBe('******');
+      expect((maskSensitiveFields({ bankCard: '12345' }) as any).bankCard).toBe('*2345');
+      expect((maskSensitiveFields({ address: '123456' }) as any).address).toBe('123456');
+      expect((maskSensitiveFields({ address: '1234567' }) as any).address).toBe('123456*');
+      expect((maskSensitiveFields({ address: 'a'.repeat(30) }) as any).address).toBe(
+        'aaaaaa' + '*'.repeat(10),
+      );
+    });
+
+    it('字段名大小写/组合命中脱敏规则', () => {
+      expect((maskSensitiveFields({ IdCard: '110101199001011234' }) as any).IdCard).toBe(
+        '110101********1234',
+      );
+      expect((maskSensitiveFields({ BankCardNo: '6222021234567890' }) as any).BankCardNo).toBe(
+        '************7890',
+      );
+    });
+
+    it('数组与嵌套对象中的敏感字段递归脱敏，null/undefined 保留', () => {
+      const input = {
+        list: [{ phone: '13800138000', name: '甲' }, null],
+        profile: { email: 'abcd@x.com', password: 'secret' },
+        remark: null,
+        extra: undefined,
+      };
+      const result = maskSensitiveFields(input) as any;
+      expect(result.list[0].phone).toBe('138****8000');
+      expect(result.list[0].name).toBe('甲');
+      expect(result.list[1]).toBeNull();
+      expect(result.profile.email).toBe('ab**@x.com');
+      expect(result.profile.password).toBe('******');
+      expect(result.remark).toBeNull();
+      expect(result.extra).toBeUndefined();
+    });
+
+    it('数值型敏感字段按字符串脱敏', () => {
+      expect((maskSensitiveFields({ salary: 0 }) as any).salary).toBe('***');
+      expect((maskSensitiveFields({ phone: 13800138000 }) as any).phone).toBe('138****8000');
+    });
+  });
 });

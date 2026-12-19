@@ -37,6 +37,8 @@ function createMockRateLimit() {
 function createMockRedis() {
   return {
     isEnabled: true,
+    // 与生产实现一致：业务侧按 isAvailable()（已配置且连接就绪）判断是否走 Redis
+    isAvailable: jest.fn(() => true),
     get: jest.fn(),
     set: jest.fn().mockResolvedValue(undefined),
     del: jest.fn().mockResolvedValue(undefined),
@@ -171,7 +173,7 @@ describe('AuthService - 单设备登录 (Q16)', () => {
   it('works without Redis (Redis disabled, no session storage)', async () => {
     prisma.user.findUnique.mockResolvedValue(mockUser);
     jwt.signAsync.mockResolvedValue('token-no-redis');
-    redis.isEnabled = false;
+    redis.isAvailable.mockReturnValue(false);
 
     const result = await service.login('admin', '123456');
 
@@ -563,7 +565,7 @@ describe('AuthService - 记住我（续期 token）', () => {
   });
 
   it('Redis 不可用：本地镜像同样只能占票一次（降级不 fail-open）', async () => {
-    redis.isEnabled = false;
+    redis.isAvailable.mockReturnValue(false);
     const local = new LocalFallbackStore();
     local.set('auth:refresh:old-refresh', '1', 3600);
     const localService = new AuthService(
@@ -608,6 +610,7 @@ describe('AuthService - 登录设备管理', () => {
     const map = new Map<string, string>();
     return {
       isEnabled: true,
+      isAvailable: jest.fn(() => true),
       get: jest.fn((k: string) => Promise.resolve(map.has(k) ? map.get(k)! : null)),
       set: jest.fn((k: string, v: string) => {
         map.set(k, v);
@@ -924,7 +927,8 @@ describe('AuthService - Redis 故障时登出仍写本地黑名单', () => {
     await service.logout(OLD_TOKEN);
 
     expect(local.get('auth:blacklist:j1')).toBe('1');
-    expect(redis.set).toHaveBeenCalledWith('auth:blacklist:j1', '1', expect.any(Number));
+    // Redis 连接未就绪（isAvailable=false）时不白发命令，只写本地镜像兜底
+    expect(redis.set).not.toHaveBeenCalled();
 
     // 同一台实例上的守卫：Redis 返回 null，只能靠本地镜像命中黑名单
     const guard = new JwtAuthGuard(jwt, redis, local);

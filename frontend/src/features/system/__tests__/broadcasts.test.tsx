@@ -80,9 +80,9 @@ describe('公告管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
   });
 
   it('admin（含 system:broadcast:manage）渲染新建/发布/删除/查看按钮', async () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:broadcast:manage'] },
-    } as any);
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
     render(<BroadcastsPage />);
     expect(await screen.findByText('系统升级公告')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '新建公告' })).toBeInTheDocument();
@@ -92,9 +92,9 @@ describe('公告管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
   });
 
   it('无 system:broadcast:manage 时新建/发布/删除不渲染，查看仍可见', async () => {
-    mockUseAuthStore.mockReturnValue({
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
       user: { id: 2, username: 'staff', name: '王小明', permissions: [] },
-    } as any);
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
     render(<BroadcastsPage />);
     expect(await screen.findByText('系统升级公告')).toBeInTheDocument();
     // 写操作按钮被 PermissionGate 隐藏

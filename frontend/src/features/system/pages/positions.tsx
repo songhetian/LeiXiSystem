@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import {
   Message,
@@ -18,8 +19,8 @@ import { systemApi, SysPosition } from '@/services/system';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
 
-// 岗位列表：被「组织架构」页的岗位 Tab 与独立「岗位管理」页复用，
-// 避免重复组件（新标准：一份实现，多处引用）
+// 岗位列表：由「组织与岗位」页的「岗位管理」Tab 使用（organization.tsx）。
+// 旧「组织架构」页自带的岗位 Tab 已去除，避免 Tab 套 Tab + 岗位管理出现两次。
 export function PositionList() {
   const [modalVisible, setModalVisible] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -65,7 +66,7 @@ export function PositionList() {
           setModalVisible(false);
           void revalidate();
         } else {
-          Message.error(res.message || '更新失败');
+          notifyError(res, '更新失败');
         }
       } else {
         const res = await systemApi.createPosition(values);
@@ -74,7 +75,7 @@ export function PositionList() {
           setModalVisible(false);
           void revalidate();
         } else {
-          Message.error(res.message || '创建失败');
+          notifyError(res, '创建失败');
         }
       }
     } catch (e) {
@@ -91,7 +92,7 @@ export function PositionList() {
         Message.success('删除成功');
         void revalidate();
       } else {
-        Message.error(res.message || '删除失败');
+        notifyError(res, '删除失败');
       }
     } catch (e) {
       Message.error('删除失败');

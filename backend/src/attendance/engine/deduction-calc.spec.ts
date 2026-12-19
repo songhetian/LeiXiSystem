@@ -1,4 +1,4 @@
-import { calcDeductions, unpaidLeaveDaysOf, type DeductionRuleLike } from './deduction-calc';
+import { calcDeductions, toCents, unpaidLeaveDaysOf, type DeductionRuleLike } from './deduction-calc';
 
 function rule(overrides: Partial<DeductionRuleLike>): DeductionRuleLike {
   return {
@@ -105,5 +105,80 @@ describe('unpaidLeaveDaysOf', () => {
     expect(unpaidLeaveDaysOf(240)).toBe(0.5);
     expect(unpaidLeaveDaysOf(0)).toBe(0);
     expect(unpaidLeaveDaysOf(-10)).toBe(0);
+  });
+
+  it('不足 1 分钟折算为 0 天；Infinity / NaN 归 0', () => {
+    expect(unpaidLeaveDaysOf(1)).toBe(0);
+    expect(unpaidLeaveDaysOf(720)).toBe(1.5);
+    expect(unpaidLeaveDaysOf(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(unpaidLeaveDaysOf(Number.NaN)).toBe(0);
+  });
+});
+
+describe('calcDeductions — 边界 / 极限 / 防护', () => {
+  it('固定金额按分四舍五入：1.005 元应为 1.01 元而非 1.00', () => {
+    const r = calcDeductions({ ...baseFact, lateCount: 1 }, [
+      rule({ amount: 1.005 }),
+    ]);
+    expect(r.total).toBe(1.01);
+    expect(toCents(1.005)).toBe(101);
+  });
+
+  it('缺勤天数 Infinity / NaN 不产生扣款；月薪 Infinity 不产生 Infinity', () => {
+    const infAbsent = calcDeductions(
+      { ...baseFact, absentDays: Number.POSITIVE_INFINITY },
+      [rule({ type: 'absent', amount: 20 })],
+    );
+    expect(infAbsent).toEqual({ total: 0, hits: [] });
+
+    const nanFact = calcDeductions(
+      {
+        lateCount: Number.NaN,
+        earlyCount: Number.NEGATIVE_INFINITY,
+        absentDays: Number.NaN,
+        unpaidLeaveDays: Number.NaN,
+        monthlySalary: Number.POSITIVE_INFINITY,
+      },
+      [
+        rule({ type: 'late', method: 'percentage', percentage: 10, amount: null }),
+        rule({ id: 2, type: 'early', method: 'multiplier', multiplier: 0.5, amount: null }),
+        rule({ id: 3, type: 'absent', amount: 20 }),
+      ],
+    );
+    expect(nanFact).toEqual({ total: 0, hits: [] });
+  });
+
+  it('负次数 / 负金额 / 负比例 / 负倍数规则不扣款', () => {
+    const r = calcDeductions({ ...baseFact, lateCount: -3, earlyCount: -1 }, [
+      rule({ type: 'late', amount: -20 }),
+      rule({ id: 2, type: 'early', method: 'percentage', percentage: -10, amount: null }),
+      rule({ id: 3, type: 'early', method: 'multiplier', multiplier: -0.5, amount: null }),
+    ]);
+    expect(r).toEqual({ total: 0, hits: [] });
+  });
+
+  it('负月薪时百分比/倍数规则不扣款（避免负数×负比例变成奖励）', () => {
+    const r = calcDeductions({ ...baseFact, monthlySalary: -21750 }, [
+      rule({ method: 'percentage', percentage: 10, amount: null }),
+    ]);
+    expect(r).toEqual({ total: 0, hits: [] });
+  });
+
+  it('未知扣款方式 / 禁用规则 / 未配置阈值均跳过', () => {
+    const r = calcDeductions(baseFact, [
+      rule({ method: 'unknown' as any }),
+      rule({ id: 2, enabled: false }),
+      rule({ id: 3, type: 'absent' }),
+    ]);
+    expect(r).toEqual({ total: 0, hits: [] });
+  });
+
+  it('小数次数（半天缺勤）按比例计算并四舍五入到分', () => {
+    const r = calcDeductions(
+      { ...baseFact, lateCount: 0, earlyCount: 0, absentDays: 0.5 },
+      [rule({ type: 'absent', amount: 20 })],
+    );
+    expect(r.total).toBe(10);
+    expect(r.hits[0].occurrences).toBe(0.5);
   });
 });

@@ -1,11 +1,13 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useEffect } from 'react';
 import { Modal, Table, Space, Button, Descriptions, Message, Typography } from '@arco-design/web-react';
 import ModalForm, { FormFieldConfig } from '@/components/ModalForm';
 import DataState from '@/components/DataState';
 import SalaryComposition from '@/features/payroll/components/SalaryComposition';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { usePermission } from '@/hooks/use-permission';
 import { payrollApi, PayrollRun, PayrollEmployeeDetail, SalaryItem } from '@/services/payroll';
 import MoneyText from '@/components/MoneyText';
 import { exportToExcel } from '@/lib/excel';
@@ -13,8 +15,6 @@ import { exportToExcel } from '@/lib/excel';
 interface RunDetailsModalProps {
   run: PayrollRun;
   visible?: boolean;
-  /** 是否具备 payroll:manage：无权限时不展示调整/确认入口（后端两个接口都要求 manage） */
-  canManage: boolean;
   onCancel: () => void;
   /** 调整成功后通知父级刷新列表 */
   onChanged?: () => void;
@@ -68,7 +68,10 @@ const adjustmentFields = (salaryItems: SalaryItem[]): FormFieldConfig[] => [
   },
 ];
 
-export default function RunDetailsModal({ run, visible = false, canManage, onCancel, onChanged }: RunDetailsModalProps) {
+export default function RunDetailsModal({ run, visible = false, onCancel, onChanged }: RunDetailsModalProps) {
+  // 写操作权限在组件内判断，不再由父页面透传布尔 prop（后端两个接口都要求 payroll:manage）
+  const { can } = usePermission();
+  const canManage = can('payroll:manage');
   const [adjustVisible, setAdjustVisible] = useState(false);
   const [adjustLoading, setAdjustLoading] = useState(false);
   const [adjustFormFields, setAdjustFormFields] = useState<FormFieldConfig[]>(adjustmentFields([]));
@@ -165,7 +168,7 @@ export default function RunDetailsModal({ run, visible = false, canManage, onCan
         onChanged?.();
         revalidate();
       } else {
-        Message.error(res.message || '调整失败');
+        notifyError(res, '调整失败');
       }
     } catch {
       Message.error('调整失败');
@@ -203,7 +206,7 @@ export default function RunDetailsModal({ run, visible = false, canManage, onCan
    * 导出批次明细：按「员工 × 明细项」摊平导出，财务可在 Excel 里按项做对账。
    * 只读操作，不受 payroll:manage 限制。
    */
-  const handleExportDetails = () => {
+  const handleExportDetails = async () => {
     const employees = details?.employees ?? [];
     const exportRows = employees.flatMap((e) => [
       ...e.items.map((item) => ({
@@ -221,7 +224,7 @@ export default function RunDetailsModal({ run, visible = false, canManage, onCan
         amount: adj.amount,
       })),
     ]);
-    const exported = exportToExcel(
+    const exported = await exportToExcel(
       `算薪明细-${run.month}.xlsx`,
       `${run.month}明细`,
       [

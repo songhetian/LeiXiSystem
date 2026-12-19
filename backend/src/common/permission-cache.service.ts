@@ -24,6 +24,15 @@ interface MemoryCacheEntry {
   expireAt: number;
 }
 
+/**
+ * 缓存查找结果：必须区分「未命中」与「命中但缓存的是 null（负缓存）」。
+ * 两者都返回 null 会让 getUserInfo 把负缓存当成未命中继续回源 DB，防穿透失效。
+ */
+interface CacheLookup {
+  hit: boolean;
+  data: CachedUserInfo | null;
+}
+
 interface InflightRequest {
   promise: Promise<CachedUserInfo | null>;
   resolve: (value: CachedUserInfo | null) => void;
@@ -64,9 +73,16 @@ export class PermissionCacheService implements OnModuleDestroy {
   }
 
   async getUserInfo(userId: number): Promise<CachedUserInfo> {
-    const cached = await this.loadFromCache(userId);
-    if (cached !== null) {
-      return cached;
+    const lookup = await this.loadFromCache(userId);
+    if (lookup.hit) {
+      if (lookup.data === null) {
+        // 负缓存命中（用户不存在/被停用/被删除）：直接拒绝，不再回源 DB
+        throw new UnauthorizedException({
+          code: ERROR_CODES.AUTH_TOKEN_INVALID,
+          message: 'token 无效或过期',
+        });
+      }
+      return lookup.data;
     }
 
     const inflightKey = userId;
@@ -119,7 +135,7 @@ export class PermissionCacheService implements OnModuleDestroy {
 
   async invalidateUser(userId: number): Promise<void> {
     const key = USER_PERM_CACHE_KEY_PREFIX + userId;
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       try {
         await this.redis.del(key);
       } catch (err) {
@@ -133,32 +149,38 @@ export class PermissionCacheService implements OnModuleDestroy {
     return USER_PERM_CACHE_KEY_PREFIX + userId;
   }
 
-  private async loadFromCache(userId: number): Promise<CachedUserInfo | null> {
-    if (this.redis.isEnabled) {
+  private async loadFromCache(userId: number): Promise<CacheLookup> {
+    // 按 isAvailable()（已配置且连接就绪）判断，而不是 isEnabled：
+    // Redis 配置了但临时故障时，走下面的内存副本兜底，否则每个请求都会打 DB。
+    if (this.redis.isAvailable()) {
       const cached = await this.redis.get(this.cacheKey(userId));
       if (cached !== null) {
         this.metrics?.recordCacheHit('permission');
         try {
           const parsed = JSON.parse(cached);
-          if (parsed === null || parsed.__isNull) return null;
-          return parsed as CachedUserInfo;
+          // 命中负缓存：hit=true + data=null，由调用方直接拒绝
+          if (parsed === null || parsed.__isNull) return { hit: true, data: null };
+          return { hit: true, data: parsed as CachedUserInfo };
         } catch {
-          return null;
+          // 缓存内容损坏按未命中处理（回源 DB 修复缓存）
+          return { hit: false, data: null };
         }
       }
       this.metrics?.recordCacheMiss('permission');
-      return null;
+      // Redis 未命中时不读内存：失效（invalidateUser）删的是 Redis key，
+      // 若这里回读内存副本会让跨实例的权限撤销延迟到内存 TTL 过期。
+      return { hit: false, data: null };
     }
 
     const entry = this.memoryCache.get(userId);
     if (entry && entry.expireAt > Date.now()) {
       this.metrics?.recordCacheHit('permission');
-      return entry.data;
+      return { hit: true, data: entry.data };
     }
     if (entry) {
       this.memoryCache.delete(userId);
     }
-    return null;
+    return { hit: false, data: null };
   }
 
   private loadStaleFromMemory(userId: number): CachedUserInfo | null {
@@ -173,19 +195,21 @@ export class PermissionCacheService implements OnModuleDestroy {
     const ttl = data === null ? NULL_CACHE_TTL_SECONDS : jitter(CACHE_TTL_SECONDS, CACHE_TTL_JITTER_SECONDS);
     const payload = data === null ? JSON.stringify({ __isNull: true }) : JSON.stringify(data);
 
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       try {
         await this.redis.set(this.cacheKey(userId), payload, ttl);
       } catch (err) {
         this.logger.warn(`写入 Redis 缓存失败 [user=${userId}]: ${errorMessage(err)}`);
       }
-    } else {
-      this.evictOldestIfNeeded();
-      this.memoryCache.set(userId, {
-        data,
-        expireAt: Date.now() + ttl * 1000,
-      });
     }
+    // 始终写一份有界的进程内副本：
+    //   - Redis 临时故障期间由 loadFromCache 兜底读，不再每个请求打 DB；
+    //   - DB 故障时 loadStaleFromMemory 在 Redis 模式下也有数据可用。
+    this.evictOldestIfNeeded();
+    this.memoryCache.set(userId, {
+      data,
+      expireAt: Date.now() + ttl * 1000,
+    });
   }
 
   private async fetchFromDb(userId: number): Promise<CachedUserInfo> {

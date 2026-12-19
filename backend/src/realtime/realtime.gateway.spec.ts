@@ -32,11 +32,11 @@ function createMockServer() {
 describe('RealtimeGateway', () => {
   let gateway: RealtimeGateway;
   let jwtService: jest.Mocked<Pick<JwtService, 'verifyAsync'>>;
-  let redis: { isEnabled: boolean; get: jest.Mock };
+  let redis: { isEnabled: boolean; isAvailable: jest.Mock; get: jest.Mock };
 
   beforeEach(() => {
     jwtService = { verifyAsync: jest.fn() };
-    redis = { isEnabled: false, get: jest.fn() };
+    redis = { isEnabled: false, isAvailable: jest.fn(() => false), get: jest.fn() };
     gateway = new RealtimeGateway(jwtService as any, redis as any);
     // Inject a mock Socket.IO server so the @WebSocketServer property is set.
     gateway.server = createMockServer();
@@ -144,7 +144,7 @@ describe('RealtimeGateway', () => {
       // Simulate the scenario where the WebSocket adapter hasn't attached
       // a server yet (e.g. during unit / e2e tests that call app.init()
       // without listen()).
-      const g = new RealtimeGateway(jwtService as any, { isEnabled: false, get: jest.fn() } as any);
+      const g = new RealtimeGateway(jwtService as any, { isEnabled: false, isAvailable: jest.fn(() => false), get: jest.fn() } as any);
       g.server = undefined as any;
 
       expect(() =>
@@ -197,7 +197,7 @@ describe('RealtimeGateway', () => {
     });
 
     it('does not throw when server is not initialised', () => {
-      const g = new RealtimeGateway(jwtService as any, { isEnabled: false, get: jest.fn() } as any);
+      const g = new RealtimeGateway(jwtService as any, { isEnabled: false, isAvailable: jest.fn(() => false), get: jest.fn() } as any);
       g.server = undefined as any;
 
       expect(() =>
@@ -225,10 +225,10 @@ describe('RealtimeGateway', () => {
   // handleConnection — JWT 黑名单检查
   // ------------------------------------------------------------------
   describe('JWT 黑名单', () => {
-    let redis: { isEnabled: boolean; get: jest.Mock };
+    let redis: { isEnabled: boolean; isAvailable: jest.Mock; get: jest.Mock };
 
     beforeEach(() => {
-      redis = { isEnabled: true, get: jest.fn() };
+      redis = { isEnabled: true, isAvailable: jest.fn(() => true), get: jest.fn() };
       gateway = new RealtimeGateway(jwtService as any, redis as any);
       gateway.server = createMockServer();
     });
@@ -258,7 +258,7 @@ describe('RealtimeGateway', () => {
     });
 
     it('Redis 不可用时跳过黑名单检查（降级）', async () => {
-      redis.isEnabled = false;
+      redis.isAvailable.mockReturnValue(false);
       const client = createMockSocket({ auth: { token: 'valid.jwt' } });
       jwtService.verifyAsync.mockResolvedValue({ sub: 1, username: 'alice', jti: 'jti-789' });
 
@@ -284,10 +284,10 @@ describe('RealtimeGateway', () => {
   // handleConnection — 单设备登录会话校验（与 JwtAuthGuard 同一口径）
   // ------------------------------------------------------------------
   describe('单设备登录会话校验', () => {
-    let redis: { isEnabled: boolean; get: jest.Mock };
+    let redis: { isEnabled: boolean; isAvailable: jest.Mock; get: jest.Mock };
 
     beforeEach(() => {
-      redis = { isEnabled: true, get: jest.fn() };
+      redis = { isEnabled: true, isAvailable: jest.fn(() => true), get: jest.fn() };
       gateway = new RealtimeGateway(jwtService as any, redis as any);
       gateway.server = createMockServer();
     });
@@ -335,10 +335,10 @@ describe('RealtimeGateway', () => {
   // @OnEvent('auth.logout') handler — 退出时主动断开所有连接
   // ------------------------------------------------------------------
   describe('handleLogout', () => {
-    let redis: { isEnabled: boolean; get: jest.Mock };
+    let redis: { isEnabled: boolean; isAvailable: jest.Mock; get: jest.Mock };
 
     beforeEach(() => {
-      redis = { isEnabled: true, get: jest.fn() };
+      redis = { isEnabled: true, isAvailable: jest.fn(() => true), get: jest.fn() };
       gateway = new RealtimeGateway(jwtService as any, redis as any);
       gateway.server = createMockServer();
     });

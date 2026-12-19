@@ -2,34 +2,30 @@
 
 import { Avatar, Dropdown, Menu, Popover } from '@arco-design/web-react';
 import { IconMore, IconMenu, IconRight, IconSearch, IconMenuFold, IconMenuUnfold, IconSunFill, IconMoonFill, IconDesktop, IconPalette } from '@arco-design/web-react/icon';
-import { useAuthStore } from '@/store/auth';
-import { useThemeStore } from '@/store/theme';
 import type { ThemeMode } from '@/store/theme';
-import { usePaletteStore } from '@/store/palette';
-import { useAccentStore } from '@/store/accent';
+import { useAccent, useAuth, usePalette, useTheme } from '@/hooks/use-app-state';
 import { ACCENT_PRESETS } from '@/lib/theme-accent';
 import { breadcrumbFor, parentReturnFor } from '@/config/navigation';
 import { useRouter, usePathname } from 'next/navigation';
 import { NotificationDropdown } from './NotificationDropdown';
+import { useResponsive } from '@/hooks/use-responsive';
 import { memo } from 'react';
 
 export interface AppHeaderProps {
   title?: string;
-  isMobile?: boolean;
   onMenuToggle?: () => void;
   /** 桌面端侧边栏折叠状态 */
   collapsed?: boolean;
 }
 
-function AppHeader({ title = '首页', isMobile = false, onMenuToggle, collapsed = false }: AppHeaderProps) {
-  const { user, logout } = useAuthStore();
+function AppHeader({ title = '首页', onMenuToggle, collapsed = false }: AppHeaderProps) {
+  const { isMobile } = useResponsive();
+  const { user, logout } = useAuth();
   const router = useRouter();
   const pathname = usePathname() || '/';
-  const themeMode = useThemeStore((s) => s.mode);
-  const setThemeMode = useThemeStore((s) => s.setMode);
-  const togglePalette = usePaletteStore((s) => s.toggle);
-  const accent = useAccentStore((s) => s.accent);
-  const setAccent = useAccentStore((s) => s.setAccent);
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
+  const { toggle: togglePalette } = usePalette();
+  const { accent, setAccent } = useAccent();
 
   // 面包屑由 config/navigation 派生（含动态详情页父级链），未知路由取 URL 末段
   const breadcrumbs = breadcrumbFor(pathname);

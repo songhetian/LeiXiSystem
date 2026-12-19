@@ -7,11 +7,11 @@ const Title = Typography.Title;
 export interface PageContainerProps {
   title?: string;
   subTitle?: string;
-  breadcrumbs?: string[];
+  /** 面包屑节点：字符串或可交互节点（如带链接的层级项） */
+  breadcrumbs?: React.ReactNode[];
   action?: React.ReactNode;
   children?: React.ReactNode;
   extra?: React.ReactNode;
-  card?: boolean;
 }
 
 export default function PageContainer({
@@ -21,7 +21,6 @@ export default function PageContainer({
   action,
   children,
   extra,
-  card = false,
 }: PageContainerProps) {
   return (
     <div className="page-container">
@@ -53,9 +52,7 @@ export default function PageContainer({
 
       {extra && <div className="page-extra">{extra}</div>}
 
-      <div className={`page-content ${card ? 'page-content-card' : ''}`}>
-        {children}
-      </div>
+      <div className="page-content">{children}</div>
     </div>
   );
 }

@@ -9,27 +9,61 @@
    ======================================== */
 
 :root {
-  /* ---- 主色调（深青蓝 #2E6F8E，沉稳但不刺眼） ----
+  /* ---- 主色调（蓝紫 #4054e8，取自参考稿的渐变起点） ----
      色阶由 base 向白/黑两端插值派生，只此一份；组件一律引用 token，
-     不得再写主色 hex（除 Arco 无法读 CSS 变量的少数回退值）。 */
-  --lx-primary: #2e6f8e;
-  --lx-primary-hover: #3a7f9e;
-  --lx-primary-active: #265d77;
-  --lx-primary-bg: rgba(46, 111, 142, 0.08);
-  --lx-primary-bg-hover: rgba(46, 111, 142, 0.12);
-  --lx-primary-light: #eff5f8;
-  --lx-primary-weak: rgba(46, 111, 142, 0.18);
+     不得再写主色 hex（除 Arco 无法读 CSS 变量的少数回退值）。
+     取深档而非参考稿的亮蓝紫：主按钮白字需 ≥4.5:1，亮档只有 4.1:1。 */
+  --lx-primary: #4054e8;
+  --lx-primary-hover: #3345d4;
+  --lx-primary-active: #2a39b8;
+  --lx-primary-bg: rgba(64, 84, 232, 0.08);
+  --lx-primary-bg-hover: rgba(64, 84, 232, 0.14);
+  --lx-primary-light: #f1f3ff;
+  --lx-primary-weak: rgba(64, 84, 232, 0.18);
 
-  --lx-primary-50: #eff5f8;
-  --lx-primary-100: #dbe9ef;
-  --lx-primary-200: #b8d2de;
-  --lx-primary-300: #92b7c8;
-  --lx-primary-400: #6297ae;
-  --lx-primary-500: #447f99;
-  --lx-primary-600: #2e6f8e;
-  --lx-primary-700: #265d77;
-  --lx-primary-800: #1f4b60;
-  --lx-primary-900: #183a4a;
+  --lx-primary-50: #f1f3ff;
+  --lx-primary-100: #e2e6ff;
+  --lx-primary-200: #c7ceff;
+  --lx-primary-300: #a3afff;
+  --lx-primary-400: #7d8bfb;
+  --lx-primary-500: #5a6cf2;
+  --lx-primary-600: #4054e8;
+  --lx-primary-700: #3345d4;
+  --lx-primary-800: #2a39b8;
+  --lx-primary-900: #1f2a8c;
+
+  /* ---- 品牌蓝紫渐变（2026-12-15 视觉升级，ADR-0040）----
+     两色都取深档：渐变面上一律是白字，浅档会把对比度压到 4.5:1 以下。
+     只给「强调面」用：主按钮、hero、快捷入口、侧栏 Logo、选中态。
+     普通卡面仍是白底 —— 渐变只做小面积强调，铺满会变成模板感。 */
+  --lx-accent-from: #4054e8;
+  --lx-accent-to: #7357e8;
+  --lx-primary-gradient: linear-gradient(135deg, var(--lx-accent-from) 0%, var(--lx-accent-to) 100%);
+  --lx-primary-gradient-hover: linear-gradient(135deg, #3345d4 0%, #6246d9 100%);
+  --lx-primary-gradient-soft: linear-gradient(135deg, rgba(64, 84, 232, 0.1) 0%, rgba(115, 87, 232, 0.12) 100%);
+
+  /* ---- 快捷入口色板（工作台彩色图标块，2026-12-15）----
+     参考稿里一排入口各有色相，靠颜色区分「干什么」，比统一品牌色更好扫读。
+     六组色相轮转分配，不按业务语义硬绑（快捷入口本身可被用户自定义）；
+     每组的深档必须 ≥3:1（白色图标是图形元素，SC 1.4.11）。 */
+  --lx-quick-1: #3b6bf5;
+  --lx-quick-1-to: #6ea8ff;
+  --lx-quick-1-soft: linear-gradient(135deg, rgba(59, 107, 245, 0.14) 0%, rgba(110, 168, 255, 0.06) 100%);
+  --lx-quick-2: #0e9f9f;
+  --lx-quick-2-to: #2fd4c0;
+  --lx-quick-2-soft: linear-gradient(135deg, rgba(14, 159, 159, 0.14) 0%, rgba(47, 212, 192, 0.06) 100%);
+  --lx-quick-3: #7357e8;
+  --lx-quick-3-to: #a78bfa;
+  --lx-quick-3-soft: linear-gradient(135deg, rgba(115, 87, 232, 0.14) 0%, rgba(167, 139, 250, 0.06) 100%);
+  --lx-quick-4: #d93f8f;
+  --lx-quick-4-to: #f472b6;
+  --lx-quick-4-soft: linear-gradient(135deg, rgba(217, 63, 143, 0.14) 0%, rgba(244, 114, 182, 0.06) 100%);
+  --lx-quick-5: #c9741a;
+  --lx-quick-5-to: #fbbf24;
+  --lx-quick-5-soft: linear-gradient(135deg, rgba(201, 116, 26, 0.14) 0%, rgba(251, 191, 36, 0.06) 100%);
+  --lx-quick-6: #16a34a;
+  --lx-quick-6-to: #4ade80;
+  --lx-quick-6-soft: linear-gradient(135deg, rgba(22, 163, 74, 0.14) 0%, rgba(74, 222, 128, 0.06) 100%);
 
   /* ---- 语义色 ---- */
   --lx-success: #22c55e;
@@ -44,7 +78,7 @@
   /* 信息态在 Arco 体系里即品牌色，这里显式做成别名（而非各写一份 hex），
      避免两处取值日后各自漂移 —— 若要真正区分"信息"与"品牌"，改这一行即可 */
   --lx-info: var(--lx-primary);
-  --lx-info-bg: rgba(46, 111, 142, 0.08);
+  --lx-info-bg: rgba(64, 84, 232, 0.08);
 
   /* ---- 语义色「文字态」（StatusTag / 文字型状态提示专用） ----
      亮色语义色作为「图形色」用在图标/圆点上没问题，但作为 12px 文字叠在 8% 同色底上
@@ -54,7 +88,7 @@
   --lx-warning-text: #b45309;
   --lx-danger-text: #b91c1c;
   --lx-purple-text: #6d28d9;
-  --lx-info-text: #265d77;
+  --lx-info-text: var(--lx-primary-700);
   --lx-neutral-text: #475569;
   --lx-neutral-tag-bg: #f1f5f9;
 
@@ -95,27 +129,34 @@
   --lx-text-4: #94a3b8;
   --lx-text-white: #ffffff;
 
-  /* ---- 侧边栏专属色（浅色主题） ---- */
+  /* ---- 侧边栏专属色（浅色主题：白卡悬浮在渐变底上） ---- */
   --lx-sider-bg: #ffffff;
-  --lx-sider-bg-hover: rgba(46, 111, 142, 0.06);
-  --lx-sider-bg-active: rgba(46, 111, 142, 0.1);
-  --lx-sider-text: #475569;
-  --lx-sider-text-hover: #1e293b;
-  --lx-sider-text-active: #2e6f8e;
-  --lx-sider-border: #e2e8f0;
-  --lx-sider-logo-bg: var(--lx-primary);
-  --lx-sider-group-text: #94a3b8;
-  --lx-sider-gradient: linear-gradient(180deg, #f8faff 0%, #ffffff 100%);
+  --lx-sider-bg-hover: rgba(64, 84, 232, 0.06);
+  --lx-sider-bg-active: #eef1ff;
+  --lx-sider-text: #4a5270;
+  --lx-sider-text-hover: #1c2340;
+  --lx-sider-text-active: #3345d4;
+  --lx-sider-border: #eceffa;
+  --lx-sider-logo-bg: var(--lx-primary-gradient);
+  --lx-sider-group-text: #8a90ab;
+  --lx-sider-gradient: #ffffff;
 
   /* ---- 背景色 ---- */
-  --lx-bg-page: #f1f3f8;
+  --lx-bg-page: #f4f6fc;
   --lx-bg-card: #ffffff;
-  --lx-bg-hover: #f1f5f9;
-  --lx-bg-active: rgba(46, 111, 142, 0.06);
-  --lx-bg-secondary: #f8fafc;
-  --lx-bg-tertiary: #f1f5f9;
-  --lx-bg-soft: #fafbfc;
-  --lx-bg-gradient: linear-gradient(135deg, #f8faff 0%, #f1f3f8 100%);
+  --lx-bg-hover: #f4f6fd;
+  --lx-bg-active: rgba(64, 84, 232, 0.06);
+  --lx-bg-secondary: #f8f9fe;
+  --lx-bg-tertiary: #f2f4fb;
+  --lx-bg-soft: #fafbff;
+  --lx-bg-gradient: linear-gradient(135deg, #f7f8ff 0%, #f1f3fb 100%);
+  /* 页面底：淡蓝紫光晕 + 纵向渐变（参考稿的"通透感"来源）。
+     光晕是固定尺寸的 radial-gradient，不随内容长度拉伸 —— 滚动时
+     不会出现"越往下越白"的断层。 */
+  --lx-bg-page-gradient:
+    radial-gradient(1200px 520px at 8% -10%, rgba(115, 87, 232, 0.12), transparent 62%),
+    radial-gradient(900px 480px at 96% -4%, rgba(64, 84, 232, 0.12), transparent 58%),
+    linear-gradient(180deg, #f7f8ff 0%, #f2f4fb 100%);
 
   /* ---- 表面分层（DESIGN.md：深度靠底色分层，不靠阴影）----
      L1 卡面 / L2 嵌底，别名指向既有背景 token：
@@ -124,9 +165,9 @@
   --lx-surface-muted: var(--lx-bg-tertiary);
 
   /* ---- 边框色 ---- */
-  --lx-border-1: #e2e8f0;
-  --lx-border-2: #f1f5f9;
-  --lx-border-3: #cbd5e1;
+  --lx-border-1: #e6e9f5;
+  --lx-border-2: #eef0f9;
+  --lx-border-3: #d3d8ea;
 
   /* ---- 签字笔迹（工资条签收凭证）----
      笔迹图要打印、要归档，因此**跨主题固定为白纸 + 深墨**，不随明暗反转：
@@ -161,17 +202,17 @@
   --lx-login-bg: #f6f7f9;
   --lx-login-card-bg: #ffffff;
 
-  /* ---- 阴影（DESIGN.md：阴影只属于浮层）----
-     全站唯一阴影 token：下拉 / 弹窗 / 命令面板 / 抽屉 / Toast 这类
-     真正压在内容上的浮层。卡面深度一律走底色分层（--lx-surface）。
-     sm/md/lg/xl/card/card-hover/login-card-shadow 七档已废弃删除。 */
-  /* ---- 阴影 ----
-     卡面零阴影（分层出深度）；唯一的浮层阴影 dropdown + modal 两档。
-     modal 取 Notion「五层低透明度堆叠」：每层都很淡，叠出环境光遮蔽式的自然浮起，
-     不是贴纸式的硬投影（DESIGN.md 弹窗节）。 */
-  --lx-shadow-dropdown: 0 8px 24px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.05);
-  --lx-shadow-modal: 0 1px 3px rgba(0, 0, 0, 0.03), 0 3px 7px rgba(0, 0, 0, 0.03),
-    0 7px 15px rgba(0, 0, 0, 0.03), 0 14px 28px rgba(0, 0, 0, 0.05), 0 23px 52px rgba(0, 0, 0, 0.06);
+  /* ---- 阴影（2026-12-15 视觉升级，ADR-0040）----
+     参考稿的层次来自「卡面轻微浮起」：白卡放在淡蓝紫底上，再叠一层
+     极淡的紫灰投影。投影只做环境光，不做贴纸式硬边（y 偏移大、模糊大、
+     透明度低）。浮层仍用 dropdown/modal 两档，比卡面更深。 */
+  --lx-shadow-card: 0 1px 2px rgba(23, 32, 84, 0.04), 0 8px 24px rgba(23, 32, 84, 0.06);
+  --lx-shadow-card-hover: 0 2px 6px rgba(23, 32, 84, 0.06), 0 14px 34px rgba(23, 32, 84, 0.1);
+  /* 品牌强调面的投影（主按钮 / 渐变图标块）：同色相的柔光，不是灰影 */
+  --lx-shadow-brand: 0 6px 16px rgba(64, 84, 232, 0.24);
+  --lx-shadow-dropdown: 0 12px 32px rgba(23, 32, 84, 0.12), 0 3px 8px rgba(23, 32, 84, 0.06);
+  --lx-shadow-modal: 0 2px 6px rgba(23, 32, 84, 0.04), 0 12px 28px rgba(23, 32, 84, 0.08),
+    0 28px 64px rgba(23, 32, 84, 0.12);
 
   /* ---- 间距 ---- */
   --lx-space-1: 4px;
@@ -205,16 +246,15 @@
   --lx-leading-normal: 1.5;
   --lx-leading-relaxed: 1.6;
 
-  /* ---- 圆角（Carbon：面 0px，微型件 2px，药丸 full —— DESIGN.md 修订清单 #1）----
-     xs/sm/md/lg/xl 五档**已废弃**：值收敛为 0。token 本身暂时保留，是为了
-     tailwind rounded-* 映射与存量引用不炸；新代码不得引用这五档（面用 0，
-     微型内嵌件用 2xs，标签徽章用 full），五步迁移收尾时整组删除。 */
-  --lx-radius-2xs: 2px;
-  --lx-radius-xs: 4px;
-  --lx-radius-sm: 6px;
-  --lx-radius-md: 8px;
-  --lx-radius-lg: 10px;
-  --lx-radius-xl: 12px;
+  /* ---- 圆角（2026-12-15 视觉升级：整体放大一档，ADR-0040）----
+     参考稿的"柔和感"主要来自圆角与阴影的配比：卡片 16、按钮/输入 10、
+     小徽标 4、药丸 full。五档不再是"废弃占位"，各自有明确用途。 */
+  --lx-radius-2xs: 4px;
+  --lx-radius-xs: 8px;
+  --lx-radius-sm: 10px;
+  --lx-radius-md: 12px;
+  --lx-radius-lg: 16px;
+  --lx-radius-xl: 20px;
   --lx-radius-full: 9999px;
 
 
@@ -294,18 +334,18 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 主色保持品牌青蓝，深色下把整条色阶压暗（50 最深 → 900 最亮），
+  /* 主色保持蓝紫，深色下把整条色阶压暗（50 最深 → 900 最亮），
      保证「浅档做底、亮档做字」的用法在深底上依然成立 */
-  --lx-primary-50: #14262f;
-  --lx-primary-100: #1b3441;
-  --lx-primary-200: #234453;
-  --lx-primary-300: #2d5768;
-  --lx-primary-400: #3a6d80;
-  --lx-primary-500: #4b8399;
-  --lx-primary-600: #6ba0b5;
-  --lx-primary-700: #8fb8c8;
-  --lx-primary-800: #b5d0db;
-  --lx-primary-900: #dbe8ee;
+  --lx-primary-50: #171a35;
+  --lx-primary-100: #1d2245;
+  --lx-primary-200: #252b5c;
+  --lx-primary-300: #2f3778;
+  --lx-primary-400: #3d4899;
+  --lx-primary-500: #5261c4;
+  --lx-primary-600: #7f8cf5;
+  --lx-primary-700: #a3aeff;
+  --lx-primary-800: #c7ceff;
+  --lx-primary-900: #e2e6ff;
 
   /* 文字色（深底用浅字） */
   --lx-text-1: #f1f5f9;
@@ -315,14 +355,24 @@
   --lx-text-white: #ffffff;
 
   /* 背景色 */
-  --lx-bg-page: #0b0f1a;
-  --lx-bg-card: #151a28;
-  --lx-bg-hover: #1e2436;
-  --lx-bg-active: rgba(46, 111, 142, 0.18);
-  --lx-bg-secondary: #1a2030;
-  --lx-bg-tertiary: #222a3d;
-  --lx-bg-soft: #111727;
+  --lx-bg-page: #0a0d18;
+  --lx-bg-card: #141828;
+  --lx-bg-hover: #1c2136;
+  --lx-bg-active: rgba(127, 140, 245, 0.18);
+  --lx-bg-secondary: #171b2c;
+  --lx-bg-tertiary: #1f2438;
+  --lx-bg-soft: #111524;
   --lx-bg-gradient: linear-gradient(135deg, #101527 0%, #0b0f1a 100%);
+  --lx-bg-page-gradient:
+    radial-gradient(1200px 520px at 8% -10%, rgba(115, 87, 232, 0.22), transparent 62%),
+    radial-gradient(900px 480px at 96% -4%, rgba(64, 84, 232, 0.2), transparent 58%),
+    linear-gradient(180deg, #10142a 0%, #0a0d18 100%);
+  /* 暗色下渐变压暗，白字仍然成立 */
+  --lx-accent-from: #4a5ef0;
+  --lx-accent-to: #7a63ee;
+  --lx-primary-gradient: linear-gradient(135deg, var(--lx-accent-from) 0%, var(--lx-accent-to) 100%);
+  --lx-primary-gradient-hover: linear-gradient(135deg, #3a4cd8 0%, #6851d9 100%);
+  --lx-primary-gradient-soft: linear-gradient(135deg, rgba(127, 140, 245, 0.18) 0%, rgba(115, 87, 232, 0.2) 100%);
 
   /* 边框色 */
   --lx-border-1: #262f45;
@@ -359,13 +409,13 @@
   --lx-success-light: #10261a;
   --lx-danger-light: #2a1517;
   --lx-warning-light: #2a2110;
-  --lx-primary-bg: rgba(46, 111, 142, 0.16);
-  --lx-primary-bg-hover: rgba(46, 111, 142, 0.24);
-  --lx-primary-weak: rgba(46, 111, 142, 0.3);
+  --lx-primary-bg: rgba(127, 140, 245, 0.16);
+  --lx-primary-bg-hover: rgba(127, 140, 245, 0.24);
+  --lx-primary-weak: rgba(127, 140, 245, 0.3);
   --lx-success-bg: rgba(34, 197, 94, 0.16);
   --lx-danger-bg: rgba(239, 68, 68, 0.16);
   --lx-warning-bg: rgba(245, 158, 11, 0.16);
-  --lx-info-bg: rgba(46, 111, 142, 0.16);
+  --lx-info-bg: rgba(127, 140, 245, 0.16);
 
   /* 语义色「文字态」：深色底需反向提亮，才能在压暗的 16% 同色底上达标 */
   --lx-success-text: #4ade80;
@@ -391,19 +441,21 @@
   --lx-clock-out-hover: #6366f1;
   --lx-clock-out-active: #4338ca;
 
-  /* 侧边栏：暗色下切换为深色调（用户偏好浅色侧边栏；此为可调项，如需保持浅色可删除本段） */
-  --lx-sider-bg: #101527;
+  /* 侧边栏：暗色下切换为深色调 */
+  --lx-sider-bg: #0f1322;
   --lx-sider-bg-hover: rgba(255, 255, 255, 0.04);
-  --lx-sider-bg-active: rgba(46, 111, 142, 0.22);
+  --lx-sider-bg-active: rgba(127, 140, 245, 0.22);
   --lx-sider-text: #a8b3c7;
   --lx-sider-text-hover: #e2e8f0;
-  --lx-sider-text-active: #7d9ae0;
+  --lx-sider-text-active: #a3aeff;
   --lx-sider-border: #1e2640;
   --lx-sider-group-text: #64748b;
-  --lx-sider-gradient: linear-gradient(180deg, #101527 0%, #0d1220 100%);
+  --lx-sider-gradient: #0f1322;
 
-  /* 阴影：深色动黑色，只保留浮层档（同浅色主题口径） */
-  /* 阴影：深色动作黑色，降低泛白；modal 按 Linear 思路靠深投影 + 描边亮度分层 */
+  /* 阴影：深色下投影压黑、透明度降低，靠描边亮度分层 */
+  --lx-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.34);
+  --lx-shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.36), 0 16px 40px rgba(0, 0, 0, 0.44);
+  --lx-shadow-brand: 0 6px 18px rgba(0, 0, 0, 0.45);
   --lx-shadow-dropdown: 0 8px 24px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.45);
   --lx-shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.5), 0 20px 48px rgba(0, 0, 0, 0.45);
 
@@ -426,6 +478,9 @@
    ======================================== */
 
 [data-accent="indigo"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #4f46e5;
   --lx-primary-hover: #6961e9;
   --lx-primary-active: #352be1;
@@ -447,6 +502,9 @@
 }
 
 [data-theme="dark"][data-accent="indigo"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #818cf8;
   --lx-primary-hover: #a8affa;
   --lx-primary-active: #5664f6;
@@ -468,6 +526,9 @@
 }
 
 [data-accent="green"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #15803d;
   --lx-primary-hover: #199a4a;
   --lx-primary-active: #116630;
@@ -489,6 +550,9 @@
 }
 
 [data-theme="dark"][data-accent="green"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #4ade80;
   --lx-primary-hover: #6de498;
   --lx-primary-active: #27d466;
@@ -510,6 +574,9 @@
 }
 
 [data-accent="amber"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #b45309;
   --lx-primary-hover: #d1600a;
   --lx-primary-active: #974608;
@@ -531,6 +598,9 @@
 }
 
 [data-theme="dark"][data-accent="amber"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #fbbf24;
   --lx-primary-hover: #fccb4c;
   --lx-primary-active: #edac04;
@@ -552,6 +622,9 @@
 }
 
 [data-accent="rose"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #be123c;
   --lx-primary-hover: #da1545;
   --lx-primary-active: #a20f33;
@@ -573,6 +646,9 @@
 }
 
 [data-theme="dark"][data-accent="rose"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #fb7185;
   --lx-primary-hover: #fc99a7;
   --lx-primary-active: #fa445f;
@@ -594,6 +670,9 @@
 }
 
 [data-accent="violet"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #7c3aed;
   --lx-primary-hover: #8f56f0;
   --lx-primary-active: #691eea;
@@ -615,6 +694,9 @@
 }
 
 [data-theme="dark"][data-accent="violet"] {
+  /* 主题色板切换时渐变跟随（同色系深浅，不跨色相） */
+  --lx-accent-from: var(--lx-primary);
+  --lx-accent-to: var(--lx-primary-400);
   --lx-primary: #a78bfa;
   --lx-primary-hover: #c5b2fc;
   --lx-primary-active: #865ff8;
@@ -1685,7 +1767,104 @@ html, body {
   width: 220px;
 }
 
-/* 我的排班：月历网格 */
+/* 我的排班：工具栏 / 概览统计 / 月历 */
+.my-schedule-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 16px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+}
+.my-schedule-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.my-schedule-month {
+  display: inline-block;
+  min-width: 110px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.my-schedule-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.my-schedule-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-2);
+  white-space: nowrap;
+}
+.my-schedule-legend-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: var(--lx-radius-full);
+}
+/* 概览四格：排班天数 / 工时 / 休息日 / 今日班次 */
+.my-schedule-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .my-schedule-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.my-schedule-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  transition:
+    border-color var(--lx-transition-fast),
+    box-shadow var(--lx-transition-fast);
+}
+.my-schedule-stat:hover {
+  border-color: var(--lx-primary-200);
+  box-shadow: var(--lx-shadow-card);
+}
+/* 今日班次：整页唯一带品牌底色的格，视线第一时间落到"今天上什么班" */
+.my-schedule-stat--today {
+  background: var(--lx-primary-gradient-soft);
+  border-color: var(--lx-primary-100);
+}
+.my-schedule-stat-label {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+.my-schedule-stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--lx-text-1);
+}
+.my-schedule-stat-value i {
+  font-style: normal;
+  font-size: var(--lx-font-xs);
+  font-weight: 400;
+  color: var(--lx-text-3);
+}
+.my-schedule-stat-value--text {
+  font-size: 16px;
+}
+/* 月历 */
 .my-schedule-card {
   padding: 16px;
 }
@@ -1697,22 +1876,113 @@ html, body {
 /* 无排班提示：放在日历下方，不替换日历本身（见 my-schedule.tsx 注释） */
 .my-schedule-empty {
   margin-top: 12px;
+  padding: 12px 0 4px;
   text-align: center;
+  border-top: 1px dashed var(--lx-border-2);
 }
 .my-schedule-weekday {
   text-align: center;
   font-size: var(--lx-font-xs);
+  font-weight: 500;
   color: var(--lx-text-3);
   padding: 4px 0;
 }
+.my-schedule-weekday--weekend {
+  color: var(--lx-danger-text);
+}
+.my-schedule-pad {
+  min-height: 0;
+}
+/* 日期格：白底 + 左侧色条承载班次颜色，不再整格纯色填充（深色班次上白字发灰、难读） */
 .my-schedule-day {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-height: 72px;
-  padding: 8px;
+  gap: 6px;
+  min-height: 82px;
+  padding: 6px 8px 8px;
+  background: var(--lx-bg-card);
   border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-md);
+  transition:
+    border-color var(--lx-transition-fast),
+    box-shadow var(--lx-transition-fast);
+}
+.my-schedule-day:hover {
+  border-color: var(--lx-primary-200);
+  box-shadow: var(--lx-shadow-card);
+}
+.my-schedule-day--weekend {
+  background: var(--lx-bg-secondary);
+}
+/* 今天：品牌色描边 + 淡染外环，与顶部「今日班次」卡呼应 */
+.my-schedule-day--today {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-primary);
+  box-shadow: 0 0 0 2px var(--lx-primary-bg);
+}
+.my-schedule-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 20px;
+}
+.my-schedule-day-num {
+  min-width: 20px;
+  line-height: 20px;
+  text-align: center;
+  font-size: var(--lx-font-xs);
+  font-weight: 500;
+  color: var(--lx-text-2);
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--lx-radius-2xs);
+}
+.my-schedule-day--today .my-schedule-day-num {
+  background: var(--lx-primary);
+  color: var(--lx-text-white);
+  font-weight: 600;
+}
+.my-schedule-today-tag {
+  padding: 2px 5px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--lx-primary);
+  background: var(--lx-primary-bg);
+  border-radius: var(--lx-radius-2xs);
+}
+.my-schedule-shift {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 5px 6px;
+  background: var(--lx-bg-tertiary);
+  border-radius: var(--lx-radius-xs);
+}
+.my-schedule-shift-bar {
+  width: 3px;
+  flex-shrink: 0;
+  border-radius: var(--lx-radius-full);
+}
+.my-schedule-shift-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.my-schedule-shift-name {
+  font-size: var(--lx-font-xs);
+  font-weight: 500;
+  color: var(--lx-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.my-schedule-shift-time {
+  font-size: 11px;
+  color: var(--lx-text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ========================================
@@ -3320,15 +3590,140 @@ html, body {
 
 /* ========================================
    打卡页（attendance/punch）
-   信息卡/统计格/大按钮/提示条/快捷自助行
+   蓝紫渐变时钟台：hero 品牌渐变承载班次与时钟，
+   白卡承载状态与打卡操作，右侧 2×2 快捷自助网格
    ======================================== */
+.punch-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ---- Hero：品牌渐变只落在这一块，文字全部白色 ---- */
+.punch-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px 28px;
+  border-radius: var(--lx-radius-xl);
+  background: var(--lx-primary-gradient);
+  color: var(--lx-text-white);
+  box-shadow: var(--lx-shadow-brand);
+}
+.punch-hero-main {
+  min-width: 0;
+}
+.punch-hero-eyebrow {
+  font-size: var(--lx-font-xs);
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.82);
+}
+.punch-hero-title {
+  margin: 6px 0 0;
+  font-size: var(--lx-font-2xl);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.punch-hero-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: var(--lx-font-sm);
+  color: rgba(255, 255, 255, 0.9);
+  font-variant-numeric: tabular-nums;
+}
+.punch-hero-shift {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--lx-radius-full);
+  background: rgba(255, 255, 255, 0.18);
+  font-size: var(--lx-font-xs);
+  font-weight: 500;
+}
+.punch-hero-shift-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.punch-hero-clock {
+  text-align: right;
+  flex-shrink: 0;
+}
+.punch-hero-time {
+  font-size: var(--lx-font-4xl);
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.punch-hero-date {
+  margin-top: 8px;
+  font-size: var(--lx-font-xs);
+  color: rgba(255, 255, 255, 0.86);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 主体网格：桌面左状态 / 右快捷，移动端上下堆叠 ---- */
+.punch-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (min-width: 1024px) {
+  .punch-grid {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+}
 .punch-card {
   background: var(--lx-bg-card);
-  border: 1px solid var(--lx-border-2);
+  border: 1px solid var(--lx-border-1);
   border-radius: var(--lx-radius-xl);
   padding: 20px;
+  box-shadow: var(--lx-shadow-card);
 }
-/* 上/下班/工时/次数统计格 */
+.punch-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.punch-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.punch-section-bar {
+  width: 4px;
+  height: 16px;
+  border-radius: var(--lx-radius-full);
+  background: var(--lx-primary-gradient);
+}
+.punch-section-title h2 {
+  margin: 0;
+  font-size: var(--lx-font-md);
+  font-weight: 600;
+  color: var(--lx-text-1);
+}
+
+/* ---- 四格统计 ---- */
+.punch-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+@media (min-width: 640px) {
+  .punch-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 .punch-stat {
   background: var(--lx-bg-secondary);
   border: 1px solid var(--lx-border-2);
@@ -3338,28 +3733,59 @@ html, body {
 }
 .punch-stat-label {
   font-size: var(--lx-font-xs);
-  color: var(--lx-text-4);
+  color: var(--lx-text-3);
   margin-bottom: 8px;
 }
 .punch-stat-value {
-  font-size: 18px;
+  font-size: var(--lx-font-xl);
   font-weight: 600;
   color: var(--lx-text-1);
   font-variant-numeric: tabular-nums;
+  line-height: 1.2;
 }
 /* 未打卡占位（--:--）弱化为灰，避免误读为真实时间 */
 .punch-stat-value.is-empty {
   color: var(--lx-text-4);
 }
-/* 打卡大按钮：统一高度/字重/圆角，上班主蓝 / 下班靛蓝 / 已完成置灰 */
+.punch-stat-foot {
+  margin-top: 8px;
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-4);
+}
+
+/* ---- 打卡操作台 ---- */
+.punch-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+@media (min-width: 640px) {
+  .punch-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* 打卡大按钮：上班品牌渐变 / 下班靛蓝 / 已完成置灰 */
 .punch-btn {
-  height: 46px;
+  height: 48px;
   font-size: var(--lx-font-lg);
   font-weight: 600;
   letter-spacing: 0.02em;
   border-radius: var(--lx-radius-lg);
   transition: background var(--lx-transition-base), color var(--lx-transition-base),
     box-shadow var(--lx-transition-base);
+}
+.arco-btn-primary.punch-btn:not(:disabled):not(.is-done) {
+  background: var(--lx-primary-gradient);
+  border-color: transparent;
+}
+.arco-btn-primary.punch-btn:not(:disabled):not(.is-done):hover {
+  background: var(--lx-primary-gradient-hover);
+  border-color: transparent;
+  box-shadow: var(--lx-shadow-brand);
 }
 .punch-btn.is-done {
   background: var(--lx-bg-hover);
@@ -3373,16 +3799,14 @@ html, body {
 /* 下班签退：靛蓝（--lx-clock-out 语义色，与上班签到品牌蓝区分），hover/active 亦走 token */
 .arco-btn-primary.punch-btn-out:not(:disabled):not(.is-done) {
   background: var(--lx-clock-out);
+  border-color: transparent;
 }
 .arco-btn-primary.punch-btn-out:not(:disabled):not(.is-done):hover {
   background: var(--lx-clock-out-hover);
+  border-color: transparent;
 }
 .arco-btn-primary.punch-btn-out:not(:disabled):not(.is-done):active {
   background: var(--lx-clock-out-active);
-}
-/* 在途打卡的按钮（loading 转圈悬浮）给一点主色反馈 */
-.arco-btn-primary.punch-btn:not(:disabled):hover {
-  box-shadow: 0 2px 8px var(--lx-primary-weak);
 }
 /* 按钮下方时段/原因提示 */
 .punch-hint {
@@ -3400,40 +3824,84 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
-  border-radius: var(--lx-radius-lg);
-  padding: 12px 16px;
+  border-radius: var(--lx-radius-md);
+  padding: 10px 14px;
   font-size: var(--lx-font-xs);
   border: 1px solid var(--lx-border-2);
 }
-/* 快捷自助行：平面列表行（原 bg-quick-* 彩色块已随 token 删除） */
+
+/* ---- 快捷自助：2×2 图标块，品牌渐变只落在图标块上 ---- */
+.punch-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
 .punch-quick-item {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px;
   border: 1px solid var(--lx-border-2);
   border-radius: var(--lx-radius-md);
-  transition: background-color var(--lx-transition-fast), border-color var(--lx-transition-fast);
+  background: var(--lx-bg-card);
+  transition: background-color var(--lx-transition-fast), border-color var(--lx-transition-fast),
+    box-shadow var(--lx-transition-fast);
 }
 .punch-quick-item:hover {
   background: var(--lx-primary-bg);
   border-color: var(--lx-primary-200);
-}
-/* hover 时箭头右移 2px 的质感反馈 */
-.punch-quick-arrow {
-  display: inline-flex;
-  transition: transform var(--lx-transition-fast);
-}
-.punch-quick-item:hover .punch-quick-arrow {
-  transform: translateX(2px);
+  box-shadow: var(--lx-shadow-card-hover);
 }
 .punch-quick-ic {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--lx-radius-sm);
+  background: var(--lx-primary-gradient);
+  color: var(--lx-text-white);
   font-size: 16px;
+  flex-shrink: 0;
+}
+.punch-quick-label {
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
+  color: var(--lx-text-1);
+  line-height: 1.3;
+}
+.punch-quick-desc {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-4);
+  line-height: 1.4;
+}
+.punch-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--lx-border-2);
+  font-size: var(--lx-font-xs);
+  line-height: 1.5;
+  color: var(--lx-text-3);
+}
+.punch-tip svg {
   color: var(--lx-primary);
   flex-shrink: 0;
+  margin-top: 2px;
+}
+@media (max-width: 640px) {
+  .punch-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 20px;
+  }
+  .punch-hero-clock {
+    text-align: left;
+  }
 }
 
 /* ========================================
@@ -3548,6 +4016,99 @@ html, body {
   padding: 7px 14px;
   background: var(--lx-bg-page);
   border-radius: var(--lx-radius-md);
+}
+.cal-legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+/* 图例项：色点 + 名称，替代整块高饱和 Tag（满屏彩块会盖过日历本体） */
+.cal-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-2);
+  white-space: nowrap;
+}
+.cal-legend-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: var(--lx-radius-full);
+  border: 1px solid var(--lx-border-2);
+}
+.cal-legend-dot--leave {
+  background: var(--lx-warning-light);
+  border-color: var(--lx-warning);
+}
+
+/* 当前筛选范围概览（员工 / 已排班 / 请假 / 覆盖率） */
+.cal-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .cal-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.cal-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  transition:
+    border-color var(--lx-transition-fast),
+    box-shadow var(--lx-transition-fast);
+}
+.cal-stat:hover {
+  border-color: var(--lx-primary-200);
+  box-shadow: var(--lx-shadow-card);
+}
+.cal-stat--accent {
+  background: var(--lx-primary-gradient-soft);
+  border-color: var(--lx-primary-100);
+}
+.cal-stat-label {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+.cal-stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--lx-text-1);
+}
+.cal-stat-value i {
+  font-style: normal;
+  font-size: var(--lx-font-xs);
+  font-weight: 400;
+  color: var(--lx-text-3);
+}
+
+/* 当天列：表头淡紫、格子淡染，横向滚动时也能一眼找回"今天" */
+.arco-table-th.cal-today-col {
+  background: var(--lx-primary-light);
+}
+.arco-table-td.cal-today-col {
+  background: var(--lx-primary-bg);
+}
+/* 空单元格占位：平时低调，hover 时转主色提示可点击 */
+.cal-empty {
+  color: var(--lx-text-4);
+  transition: color var(--lx-transition-fast);
+}
+.cal-cell:hover .cal-empty {
+  color: var(--lx-primary);
 }
 
 /* ---- 排班弹窗 ---- */
@@ -5014,4 +5575,70 @@ body.arco-theme-dark .lx-salary-badge--income {
   .tl-person-last {
     display: none;
   }
+}
+
+/* ========================================
+   分段筛选（Segmented）
+   ------------------------------------------------------------
+   列表内的「类别切换」：位于被合并进外层 Tab 的页面里时，
+   用分段控件而不是第二层 Tabs —— 避免 Tab 套 Tab，语义上也更像筛选项。
+   ======================================== */
+.lx-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--lx-radius-sm);
+  background: var(--lx-bg-tertiary);
+}
+
+.lx-segmented-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--lx-radius-xs);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-2);
+  cursor: pointer;
+  transition:
+    background-color var(--lx-transition-fast),
+    color var(--lx-transition-fast),
+    box-shadow var(--lx-transition-fast);
+}
+
+.lx-segmented-item:hover {
+  color: var(--lx-text-1);
+}
+
+.lx-segmented-item.active {
+  background: var(--lx-bg-card);
+  color: var(--lx-primary-700);
+  font-weight: 500;
+  box-shadow: var(--lx-shadow-card);
+}
+
+.lx-segmented-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--lx-radius-full);
+  background: var(--lx-bg-soft);
+  color: var(--lx-text-3);
+  font-size: var(--lx-font-xs);
+  line-height: 1;
+  font-weight: 500;
+}
+
+.lx-segmented-item.active .lx-segmented-count {
+  background: var(--lx-primary);
+  color: var(--lx-text-white);
 }

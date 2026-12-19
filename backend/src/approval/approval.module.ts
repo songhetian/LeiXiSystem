@@ -10,6 +10,7 @@ import { ApprovalReconcilerService } from './approval-reconciler.service';
 import { ApprovalReminderService } from './approval-reminder.service';
 import { NotificationModule } from '../notification/notification.module';
 import { SettingsModule } from '../settings/settings.module';
+import { EventOutboxService } from '../common/event-outbox.service';
 
 @Module({
   imports: [NotificationModule, SettingsModule],
@@ -21,6 +22,7 @@ import { SettingsModule } from '../settings/settings.module';
     ApprovalClientImpl,
     ApprovalReconcilerService,
     ApprovalReminderService,
+    EventOutboxService,
     { provide: 'APPROVAL_CLIENT', useExisting: ApprovalClientImpl },
   ],
   exports: [

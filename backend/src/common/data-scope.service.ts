@@ -35,7 +35,8 @@ export class DataScopeService {
   ) {}
 
   async visibleScope(userId: number): Promise<DataScope> {
-    if (this.redis.isEnabled) {
+    // 按 isAvailable()（已配置且连接就绪）判断：连接断开时不再白发 get/set
+    if (this.redis.isAvailable()) {
       const cached = await this.redis.get(cacheKey(userId));
       if (cached) {
         try {
@@ -48,7 +49,7 @@ export class DataScopeService {
 
     const scope = await this.computeScope(userId);
 
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       try {
         await this.redis.set(cacheKey(userId), JSON.stringify(scope), CACHE_TTL);
       } catch {
@@ -145,7 +146,7 @@ export class DataScopeService {
   }
 
   async invalidateCache(userId: number) {
-    if (!this.redis.isEnabled) return;
+    if (!this.redis.isAvailable()) return;
     try {
       await this.redis.del(cacheKey(userId));
     } catch {

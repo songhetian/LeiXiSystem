@@ -84,8 +84,14 @@ export class PerformanceController {
 
   @Get('cycles')
   @RequirePermission('performance:view')
-  async listCycles() {
-    const result = await this.performanceService.listCycles();
+  async listCycles(
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    const result = await this.performanceService.listCycles(
+      page ? Number(page) : undefined,
+      pageSize ? Number(pageSize) : undefined,
+    );
     return { code: 0, message: 'ok', data: result };
   }
 
@@ -201,11 +207,15 @@ export class PerformanceController {
     @Req() req: RequestContext,
     @Query('cycleId') cycleId?: string,
     @Query('employeeId') employeeId?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
   ) {
     const result = await this.performanceService.listReviews(
       req.user.id,
       cycleId !== undefined ? Number(cycleId) : undefined,
       employeeId !== undefined ? Number(employeeId) : undefined,
+      page ? Number(page) : undefined,
+      pageSize ? Number(pageSize) : undefined,
     );
     return { code: 0, message: 'ok', data: result };
   }

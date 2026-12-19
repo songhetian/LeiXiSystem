@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, act, cleanup } from '@testing-library/react';
+import { render, screen, act, cleanup, renderHook } from '@testing-library/react';
 import { useQuickActions, QuickActionDef } from '@/hooks/use-quick-actions';
 
 const STORAGE_KEY = 'lx-quick-actions-test';
@@ -151,5 +151,47 @@ describe('useQuickActions（快捷操作增删改查 + localStorage 持久化）
     await act(async () => {});
     // 结构非法 => 整体回落，不采用半截数据
     expect(screen.getByTestId('hidden').textContent).toBe('');
+  });
+
+  it('localStorage.getItem 抛错（隐私模式/禁用存储）时回落默认，不崩溃', async () => {
+    const spy = jest.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('SecurityError');
+    });
+    try {
+      render(<Probe />);
+      await act(async () => {});
+      expect(screen.getByTestId('visible').textContent).toBe('employees,punch,knowledge');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('名称超过 12 字 / 空白 / 修改不存在的入口均返回错误文案', async () => {
+    const { result } = renderHook(() => useQuickActions(POOL, STORAGE_KEY));
+    let addErr: string | null = null;
+    let longErr: string | null = null;
+    let missingErr: string | null = null;
+    act(() => {
+      addErr = result.current.addCustom('   ', '/x');
+      longErr = result.current.addCustom('这是一个超过十二个字的快捷入口名称', '/x');
+      missingErr = result.current.updateCustom('not-exist', { label: '新名' });
+    });
+    expect(addErr).toBe('请输入名称');
+    expect(longErr).toBe('名称不超过 12 个字');
+    expect(missingErr).toBe('入口不存在');
+  });
+
+  it('更新入口为空白名称被拒绝，保留原名称', async () => {
+    const { result } = renderHook(() => useQuickActions(POOL, STORAGE_KEY));
+    act(() => {
+      result.current.addCustom('我的日程', '/attendance/my-schedule');
+    });
+    const id = result.current.custom[0].key;
+    let err: string | null = null;
+    act(() => {
+      err = result.current.updateCustom(id, { label: '   ' });
+    });
+    expect(err).toBe('请输入名称');
+    expect(result.current.custom[0].label).toBe('我的日程');
   });
 });

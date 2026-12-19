@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import ExceptionRulesPage from '@/features/attendance/pages/exception-rules';
 import { exceptionApi } from '@/services/attendance';
+import { clearDataCache } from '@/hooks/use-cached-data';
 
 // 权限门：默认全放行，个别用例切到无权限
 const mockCan = jest.fn((_code?: string) => true);
@@ -83,6 +84,7 @@ const mockRules = [
 describe('ExceptionRulesPage（考勤异常 / 异常规则）', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearDataCache();
     mockCan.mockReturnValue(true);
     (exceptionApi.listExceptions as jest.Mock).mockResolvedValue({
       code: 0,
@@ -94,14 +96,22 @@ describe('ExceptionRulesPage（考勤异常 / 异常规则）', () => {
     });
   });
 
-  it('渲染异常记录与规则列表及新增按钮', async () => {
+  it('用分段切换异常记录 / 异常规则（合并页内不再 Tab 套 Tab）', async () => {
     render(<ExceptionRulesPage />);
     await waitFor(() => expect(screen.getAllByTestId('table-row').length).toBeGreaterThanOrEqual(1));
 
-    // Tabs 桩会同时渲染两个 tab，「迟到」在记录/规则中均出现
+    // 默认展示异常记录：一条数据 + 一个「新增异常记录」按钮
     expect(screen.getAllByText('迟到').length).toBeGreaterThan(0);
-    // 异常记录与规则两个 tab 各有一个新增按钮
-    expect(screen.getAllByTestId('toolbar-add')).toHaveLength(2);
+    expect(screen.getAllByTestId('toolbar-add')).toHaveLength(1);
+    expect(screen.getByTestId('toolbar-add')).toHaveTextContent('新增异常记录');
+
+    // 切到异常规则：同一位置换表，规则新增按钮出现
+    fireEvent.click(screen.getByRole('tab', { name: /异常规则/ }));
+    await waitFor(() =>
+      expect(screen.getAllByTestId('toolbar-add')).toHaveLength(1),
+    );
+    expect(screen.getByTestId('toolbar-add')).toHaveTextContent('新增规则');
+    expect(screen.getByText('迟到规则')).toBeInTheDocument();
   });
 
   it('无 attendance:exception:manage 时新增/处理/启停/编辑/删除按钮不渲染', async () => {

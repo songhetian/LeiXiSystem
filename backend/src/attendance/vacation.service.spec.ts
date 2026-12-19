@@ -81,6 +81,17 @@ function createMockPrisma() {
     },
     systemSetting: {
       findUnique: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    overtimeCompensationRule: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    department: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    resignSettlement: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
     },
     vacationType: {
       findUnique: jest.fn(),
@@ -925,6 +936,30 @@ describe('VacationService', () => {
       expect(prisma.overtimeRecord.create).toHaveBeenCalled();
     });
 
+    it('补偿方式：未传按员工有效规则兜底（默认 keep → 保留待选），显式传入按显式值入库', async () => {
+      prisma.systemSetting.findMany.mockResolvedValue([]);
+      await service.createOvertime(baseData, 1);
+      expect(prisma.overtimeRecord.create.mock.calls[0][0].data.compensation).toBe('pending');
+
+      await service.createOvertime({ ...baseData, compensation: 'comp_time' }, 1);
+      expect(prisma.overtimeRecord.create.mock.calls[1][0].data.compensation).toBe('comp_time');
+
+      await service.createOvertime({ ...baseData, compensation: 'overtime_pay' }, 1);
+      expect(prisma.overtimeRecord.create.mock.calls[2][0].data.compensation).toBe('overtime_pay');
+    });
+
+    it('补偿方式：未知值按有效规则兜底；全局模式为 auto_overtime_pay 时自动转加班费', async () => {
+      prisma.systemSetting.findMany.mockResolvedValue([]);
+      await service.createOvertime({ ...baseData, compensation: 'unknown' as any }, 1);
+      expect(prisma.overtimeRecord.create.mock.calls[0][0].data.compensation).toBe('pending');
+
+      prisma.systemSetting.findMany.mockResolvedValue([
+        { key: 'attendance.overtime_compensation_mode', value: 'auto_overtime_pay' },
+      ]);
+      await service.createOvertime(baseData, 1);
+      expect(prisma.overtimeRecord.create.mock.calls[1][0].data.compensation).toBe('overtime_pay');
+    });
+
     it('跨天加班时长由起止时间推算（18:00~次日02:00=8小时），忽略客户端 hours', async () => {
       await service.createOvertime(
         {
@@ -967,6 +1002,98 @@ describe('VacationService', () => {
         service.createOvertime({ ...baseData, startTime: '2026/09/28 18:00' }, 1),
       ).rejects.toMatchObject({
         response: { code: ERROR_CODES.PARAM_INVALID, message: '开始时间格式无效' },
+      });
+    });
+  });
+
+  describe('chooseOvertimeCompensation - 保留待选确定补偿方式（ADR-0043）', () => {
+    let service: VacationService;
+    let prisma: ReturnType<typeof createMockPrisma>;
+    let dataScope: { visibleScope: jest.Mock };
+
+    const pendingRecord = {
+      id: 11,
+      employeeId: 1,
+      overtimeDate: new Date('2026-11-20T00:00:00.000Z'),
+      hours: new Prisma.Decimal(8),
+      compensation: 'pending',
+      status: 'approved',
+      isCompensated: false,
+    };
+
+    beforeEach(() => {
+      prisma = createMockPrisma();
+      prisma.attendanceMonthly = { findFirst: jest.fn().mockResolvedValue(null) };
+      prisma.overtimeRecord.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      dataScope = { visibleScope: jest.fn().mockResolvedValue({ all: true, ids: [] }) };
+      service = new VacationService(
+        prisma as any,
+        dataScope as any,
+        createMockApprovalClient() as any,
+        createMockNotificationService() as any,
+        createMockLockService() as any,
+      );
+    });
+
+    it('选择转加班费 → 更新补偿方式为 overtime_pay', async () => {
+      prisma.overtimeRecord.findUnique.mockResolvedValue(pendingRecord);
+
+      const res = await service.chooseOvertimeCompensation({
+        overtimeId: 11,
+        compensation: 'overtime_pay',
+        userId: 1,
+      });
+
+      expect(res).toEqual({ compensation: 'overtime_pay' });
+      expect(prisma.overtimeRecord.updateMany).toHaveBeenCalledWith({
+        where: { id: 11, compensation: 'pending', status: 'approved' },
+        data: { compensation: 'overtime_pay' },
+      });
+    });
+
+    it('选择转调休 → 走兑换逻辑并同步把补偿方式定为 comp_time', async () => {
+      prisma.overtimeRecord.findUnique.mockResolvedValue(pendingRecord);
+      prisma.vacationType.findUnique.mockResolvedValue({ id: 5, code: 'compensatory', monthlyDays: null });
+      prisma.systemSetting.findUnique.mockResolvedValue(null);
+      prisma._mockTx.overtimeRecord.findUnique.mockResolvedValue(pendingRecord);
+      prisma._mockTx.overtimeRecord.updateMany.mockResolvedValue({ count: 1 });
+      prisma._mockTx.vacationType.findUnique.mockResolvedValue({ id: 5, monthlyDays: null });
+      prisma._mockTx.vacationBalance.findUnique.mockResolvedValue(null);
+      prisma._mockTx.vacationBalance.create.mockResolvedValue({ id: 1, totalDays: 0, usedDays: 0 });
+
+      const res = await service.chooseOvertimeCompensation({
+        overtimeId: 11,
+        compensation: 'comp_time',
+        userId: 1,
+      });
+
+      expect(res).toEqual({ compensation: 'comp_time' });
+      expect(prisma._mockTx.overtimeRecord.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ compensation: 'comp_time', isCompensated: true }),
+        }),
+      );
+      expect(prisma._mockTx.vacationBalanceChange.create).toHaveBeenCalled();
+    });
+
+    it('该月月报已确认 → 拒绝再改补偿方式', async () => {
+      prisma.overtimeRecord.findUnique.mockResolvedValue(pendingRecord);
+      prisma.attendanceMonthly.findFirst.mockResolvedValue({ status: 'confirmed' });
+
+      await expect(
+        service.chooseOvertimeCompensation({ overtimeId: 11, compensation: 'overtime_pay', userId: 1 }),
+      ).rejects.toMatchObject({
+        response: { message: '该月月报已确认，无法再选择补偿方式' },
+      });
+    });
+
+    it('非保留待选的记录不可重复选择', async () => {
+      prisma.overtimeRecord.findUnique.mockResolvedValue({ ...pendingRecord, compensation: 'comp_time' });
+
+      await expect(
+        service.chooseOvertimeCompensation({ overtimeId: 11, compensation: 'overtime_pay', userId: 1 }),
+      ).rejects.toMatchObject({
+        response: { message: '该加班已确定补偿方式，不可重复选择' },
       });
     });
   });
@@ -1085,6 +1212,25 @@ describe('VacationService', () => {
       expect(result.days).toBe('2');
     });
 
+    it('「转加班费」的加班不可再兑换调休（补偿方式互斥）', async () => {
+      prisma._mockTx.overtimeRecord.findUnique.mockResolvedValue({
+        id: 1, employeeId: 1, status: 'approved', isCompensated: false,
+        compensation: 'overtime_pay',
+        hours: new Prisma.Decimal(8), overtimeDate: new Date('2026-06-15'),
+      });
+
+      await expect(
+        service.convertOvertimeToCompensatory({ ...baseParams, hours: 8 }),
+      ).rejects.toMatchObject({
+        response: {
+          code: ERROR_CODES.OVERTIME_STATUS_INVALID,
+          message: '该加班已选择转加班费，不可再兑换调休',
+        },
+      });
+      expect(prisma._mockTx.overtimeRecord.updateMany).not.toHaveBeenCalled();
+      expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
+    });
+
     it('并发重复兑换：未抢到「isCompensated: false」令牌的一方不入账', async () => {
       prisma._mockTx.overtimeRecord.findUnique.mockResolvedValue({
         id: 1, employeeId: 1, status: 'approved', isCompensated: false,
@@ -1123,8 +1269,9 @@ describe('VacationService', () => {
       expect(prisma.leaveRecord.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            endDate: { gte: new Date('2026-08-01 00:00:00') },
-            startDate: { lte: new Date('2026-08-31 23:59:59') },
+            // 业务日列为 UTC 午夜，区间边界必须按 UTC 解析，不随宿主机时区偏移
+            endDate: { gte: new Date('2026-08-01T00:00:00.000Z') },
+            startDate: { lte: new Date('2026-08-31T00:00:00.000Z') },
           }),
         }),
       );
@@ -1291,6 +1438,34 @@ describe('VacationService', () => {
       expect(Number(change.balanceBefore)).toBe(8);
       expect(Number(change.balanceAfter)).toBe(3);
       expect(change.referenceType).toBe('leave_record');
+      // 按员工维度加分布式锁串行化扣减（与监听器/调休发放共用锁键）
+      expect(lockService.withLock).toHaveBeenCalledWith(
+        'vacation:balance:2',
+        expect.any(Number),
+        expect.any(Function),
+      );
+    });
+
+    it('锁内复核余额不足时拒绝扣减（防并发审批超额透支）', async () => {
+      // 预检时余额充足（10 天），但锁内事务读到已被并发占用后只剩 1 天
+      prisma.vacationBalance.findUnique.mockResolvedValue({
+        id: 9,
+        totalDays: new Prisma.Decimal(10),
+        usedDays: new Prisma.Decimal(0),
+      });
+      approvalClient.approve.mockResolvedValue({ status: 'approved' });
+      prisma._mockTx.leaveRecord.updateMany.mockResolvedValue({ count: 1 });
+      prisma._mockTx.vacationBalance.findUnique.mockResolvedValue({
+        id: 9,
+        totalDays: new Prisma.Decimal(10),
+        usedDays: new Prisma.Decimal(9),
+      });
+
+      await expect(service.approveLeave(1, 1)).rejects.toMatchObject({
+        response: { code: ERROR_CODES.VACATION_BALANCE_INSUFFICIENT },
+      });
+      expect(prisma._mockTx.vacationBalance.update).not.toHaveBeenCalled();
+      expect(prisma._mockTx.vacationBalanceChange.create).not.toHaveBeenCalled();
     });
   });
 

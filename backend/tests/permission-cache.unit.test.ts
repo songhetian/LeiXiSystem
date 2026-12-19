@@ -5,6 +5,7 @@ function makeRedisMock(store: Record<string, string> = {}) {
   const storeObj = { ...store };
   return {
     isEnabled: true,
+    isAvailable: jest.fn(() => true),
     store: storeObj,
     get: jest.fn((k: string) => Promise.resolve(k in storeObj ? storeObj[k] : null)),
     set: jest.fn((k: string, v: string, ttl?: number) => {
@@ -69,6 +70,7 @@ describe('PermissionCacheService', () => {
     it('Redis 未启用时，使用本地内存缓存', async () => {
       const redis = makeRedisMock();
       redis.isEnabled = false;
+      redis.isAvailable.mockReturnValue(false);
       const prisma = makePrismaMock({
         1: buildUserWithPerms(1, 'alice', ['perm:1']),
       });

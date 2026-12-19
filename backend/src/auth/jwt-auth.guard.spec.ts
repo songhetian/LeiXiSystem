@@ -28,6 +28,8 @@ describe('JwtAuthGuard - 会话（单设备登录）校验', () => {
     };
     redis = {
       isEnabled: true,
+      isAvailable: jest.fn().mockReturnValue(true),
+      mget: jest.fn().mockResolvedValue([null, null]),
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     };
@@ -35,8 +37,9 @@ describe('JwtAuthGuard - 会话（单设备登录）校验', () => {
   });
 
   it('会话 token 与请求 token 不一致时拒绝（旧设备已被顶下线）', async () => {
-    redis.get.mockImplementation(async (key: string) =>
-      key.startsWith('auth:blacklist:') ? null : 'token-from-new-device',
+    // mget 顺序与守卫请求一致：[黑名单, 会话]
+    redis.mget.mockImplementation(async (keys: string[]) =>
+      keys.map((key) => (key.startsWith('auth:blacklist:') ? null : 'token-from-new-device')),
     );
 
     await expect(guard.canActivate(createContext('stale-token'))).rejects.toThrow(
@@ -45,24 +48,28 @@ describe('JwtAuthGuard - 会话（单设备登录）校验', () => {
   });
 
   it('会话 token 与请求 token 一致时放行并挂载 req.user', async () => {
-    redis.get.mockImplementation(async (key: string) =>
-      key.startsWith('auth:blacklist:') ? null : 'current-token',
+    redis.mget.mockImplementation(async (keys: string[]) =>
+      keys.map((key) => (key.startsWith('auth:blacklist:') ? null : 'current-token')),
     );
     const ctx = createContext('current-token');
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(ctx.__req.user).toEqual({ id: 1, username: 'admin' });
+    // 黑名单 + 会话合并成一次 MGET（单次 RTT）
+    expect(redis.mget).toHaveBeenCalledWith(['auth:blacklist:j1', 'user:session:1']);
+    expect(redis.mget).toHaveBeenCalledTimes(1);
+    expect(redis.get).not.toHaveBeenCalled();
   });
 
   it('Redis 中无会话记录（重启/清空）时放行，避免全站误踢', async () => {
-    redis.get.mockResolvedValue(null);
+    redis.mget.mockResolvedValue([null, null]);
 
     await expect(guard.canActivate(createContext('any-token'))).resolves.toBe(true);
   });
 
   it('jti 命中黑名单时拒绝（退出登录回归）', async () => {
-    redis.get.mockImplementation(async (key: string) =>
-      key.startsWith('auth:blacklist:') ? '1' : 'current-token',
+    redis.mget.mockImplementation(async (keys: string[]) =>
+      keys.map((key) => (key.startsWith('auth:blacklist:') ? '1' : 'current-token')),
     );
 
     await expect(guard.canActivate(createContext('current-token'))).rejects.toThrow(
@@ -70,10 +77,11 @@ describe('JwtAuthGuard - 会话（单设备登录）校验', () => {
     );
   });
 
-  it('Redis 未启用时仅校验签名，不做会话校验', async () => {
-    redis.isEnabled = false;
+  it('Redis 未启用或连接断开时仅校验签名，不做会话校验', async () => {
+    redis.isAvailable.mockReturnValue(false);
 
     await expect(guard.canActivate(createContext('any-token'))).resolves.toBe(true);
+    expect(redis.mget).not.toHaveBeenCalled();
     expect(redis.get).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,7 @@ const createSchema = z.object({
   name: z.string().min(1, '姓名必填'),
   departmentId: z.number().int().positive(),
   positionId: z.number().int().positive().optional(),
+  attendanceGroupId: z.number().int().positive().nullable().optional(),
   phone: phoneSchema,
   hireDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式错误'),
   salary: z.number().nonnegative('金额不能为负').optional(),
@@ -51,6 +52,7 @@ const updateSchema = z.object({
   name: z.string().min(1).optional(),
   departmentId: z.number().int().positive().optional(),
   positionId: z.number().int().positive().nullable().optional(),
+  attendanceGroupId: z.number().int().positive().nullable().optional(),
   phone: phoneSchema,
   salary: z.number().nonnegative().optional(),
   effectiveMonth: z.string().regex(/^\d{4}-\d{2}$/, '生效月份格式错误（YYYY-MM）').optional(),
@@ -117,7 +119,7 @@ export class EmployeesController {
 
   @Get()
   @RequirePermission('employee:view')
-  async list(@Req() req: RequestContext, @Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('keyword') keyword?: string, @Query('departmentId') departmentId?: string, @Query('positionId') positionId?: string, @Query('status') status?: string, @Query('rating') rating?: string, @Query('dateFrom') dateFrom?: string, @Query('dateTo') dateTo?: string) {
+  async list(@Req() req: RequestContext, @Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('keyword') keyword?: string, @Query('departmentId') departmentId?: string, @Query('positionId') positionId?: string, @Query('attendanceGroupId') attendanceGroupId?: string, @Query('status') status?: string, @Query('rating') rating?: string, @Query('dateFrom') dateFrom?: string, @Query('dateTo') dateTo?: string) {
     const { page: pageNum, pageSize: pageSizeNum } = parsePagination({ page, pageSize });
     const result = await this.employeesService.list(req.user.id, {
       page: pageNum,
@@ -125,6 +127,7 @@ export class EmployeesController {
       keyword,
       departmentId,
       positionId,
+      attendanceGroupId,
       status,
       rating,
       dateFrom,

@@ -82,6 +82,11 @@ describe('request 错误 Toast 去重', () => {
     expect(messageError).toHaveBeenCalledWith('自定义错误');
   });
 
+  it('notifyError 兼容 axios 原始错误，优先取后端 response.data.message', () => {
+    notifyError({ message: 'Request failed with status code 500', response: { data: { message: '导出失败：无权限' } } }, '操作失败');
+    expect(messageError).toHaveBeenCalledWith('导出失败：无权限');
+  });
+
   it('showErrorToast 直接去重展示', () => {
     showErrorToast('重复提示');
     showErrorToast('重复提示');
@@ -373,5 +378,115 @@ describe('CSRF token', () => {
       Promise.reject({ response: { status: 401, data: { code: 5001 } }, message: '401', config });
 
     await expect(primeCsrfToken()).resolves.toBeNull();
+  });
+});
+
+describe('网络错误 / 超时 / 403 语义 / 并发续期（缺口补测）', () => {
+  beforeEach(() => {
+    clearCsrfToken();
+    clearSessionKicked();
+  });
+
+  it('网络错误（无 response）抛 ApiError(code=-1) 并提示错误文案', async () => {
+    (request.defaults.adapter as any) = (config: any) =>
+      Promise.reject({ message: 'Network Error', config });
+
+    await expect(request.get('/employees')).rejects.toMatchObject({ code: -1, message: 'Network Error' });
+    expect(messageError).toHaveBeenCalledWith('Network Error');
+    expect(redirectToLoginMock).not.toHaveBeenCalled();
+  });
+
+  it('请求超时（无 response，timeout 文案）同样走网络错误分支', async () => {
+    (request.defaults.adapter as any) = (config: any) =>
+      Promise.reject({ code: 'ECONNABORTED', message: 'timeout of 15000ms exceeded', config });
+
+    await expect(request.get('/employees')).rejects.toBeInstanceOf(ApiError);
+    expect(messageError).toHaveBeenCalledWith('timeout of 15000ms exceeded');
+  });
+
+  it('403 权限点不足(5003) 无 message 时用兜底「没有权限执行此操作」', async () => {
+    (request.defaults.adapter as any) = rejectWithStatus(403, { code: 5003 });
+    await expect(request.get('/system/users')).rejects.toMatchObject({ code: 403 });
+    expect(messageError).toHaveBeenCalledWith('没有权限执行此操作');
+    expect(redirectToLoginMock).not.toHaveBeenCalled();
+  });
+
+  it('403 账号停用(5014) 保留后端真实文案，不被「没有权限」覆盖', async () => {
+    (request.defaults.adapter as any) = rejectWithStatus(403, { code: 5014, message: '账号已停用' });
+    await expect(request.get('/employees')).rejects.toMatchObject({ message: '账号已停用' });
+    expect(messageError).toHaveBeenCalledWith('账号已停用');
+  });
+
+  it('403 二级密码类内联错误(3013) 不弹 Toast、不跳转，交给调用方内联展示', async () => {
+    (request.defaults.adapter as any) = rejectWithStatus(403, { code: 3013, message: '请先验证二级密码' });
+    await expect(request.get('/payroll/my-payslips/1')).rejects.toMatchObject({ message: '请先验证二级密码' });
+    expect(messageError).not.toHaveBeenCalled();
+    expect(redirectToLoginMock).not.toHaveBeenCalled();
+  });
+
+  it('silent 请求失败不弹 Toast（调用方自行处理）', async () => {
+    (request.defaults.adapter as any) = rejectWithStatus(500, { code: 5000, message: '服务异常' });
+    await expect(request.get('/health', { silent: true })).rejects.toBeInstanceOf(ApiError);
+    expect(messageError).not.toHaveBeenCalled();
+  });
+
+  it('并发多个 401 只发起一次续期，续期成功后各自重放原请求', async () => {
+    let refreshCalls = 0;
+    const calls: Record<string, number> = { a: 0, b: 0 };
+    (request.defaults.adapter as any) = (config: any) => {
+      if (config.url === '/auth/refresh') {
+        refreshCalls += 1;
+        return Promise.resolve({
+          data: { code: 0, data: { user: { id: 1 }, csrfToken: 'tok' } },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        });
+      }
+      const key = config.url === '/a' ? 'a' : 'b';
+      calls[key] += 1;
+      if (calls[key] === 1) {
+        return Promise.reject({
+          response: { status: 401, data: { code: 5002, message: 'token 过期' } },
+          message: '401',
+          config,
+        });
+      }
+      return Promise.resolve({
+        data: { code: 0, data: { key } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      });
+    };
+
+    const results = await Promise.all([request.get('/a'), request.get('/b')]);
+    expect(results).toEqual([{ code: 0, data: { key: 'a' } }, { code: 0, data: { key: 'b' } }]);
+    expect(refreshCalls).toBe(1);
+    expect(calls).toEqual({ a: 2, b: 2 });
+    expect(redirectToLoginMock).not.toHaveBeenCalled();
+  });
+
+  it('业务码非 0 时 silent 请求不弹 Toast，但仍 reject ApiError', async () => {
+    // 真实 axios 会把合并后的 config（含 silent）放进 res.config，这里需透传
+    (request.defaults.adapter as any) = (config: any) =>
+      Promise.resolve({
+        data: { code: 2001, message: '静默业务失败' },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      });
+    await expect(request.get('/x', { silent: true })).rejects.toMatchObject({ code: 2001 });
+    expect(messageError).not.toHaveBeenCalled();
+  });
+
+  it('401 且已在登录页时不重复跳转', async () => {
+    window.history.replaceState({}, '', '/login');
+    (request.defaults.adapter as any) = rejectWithStatus(401, { code: 5002, message: 'token 过期' });
+    await expect(request.get('/employees')).rejects.toBeInstanceOf(ApiError);
+    expect(redirectToLoginMock).not.toHaveBeenCalled();
   });
 });

@@ -38,6 +38,8 @@ export interface PunchLocationInput {
   accuracy?: number | null;
   /** 员工填写的位置异常说明 */
   note?: string | null;
+  /** 打卡地址文本（前端逆地理/手填，用于报表导出） */
+  address?: string | null;
 }
 
 /** 一个有效打卡点（数据库 Decimal 已转成 number） */

@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -114,7 +115,7 @@ export default function NotificationsPage() {
         setSendVisible(false);
         refresh();
       } else {
-        Message.error(res.message || '发送失败');
+        notifyError(res, '发送失败');
       }
     } catch (e) {
       Message.error('发送失败');
@@ -130,7 +131,7 @@ export default function NotificationsPage() {
         Message.success('已全部标记为已读');
         refresh();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch (e) {
       Message.error('操作失败');

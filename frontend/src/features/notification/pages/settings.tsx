@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Tabs,
   Button,
@@ -157,7 +157,7 @@ export default function NotificationSettingsPage() {
     const res = await notificationSettingApi.list();
     if (res.code !== 0) throw new Error(res.message || '通知策略读取失败');
     return res.data ?? [];
-  });
+  }, { revalidateOnFocus: false });
 
   // 流程节点是这张页面的主数据源：拿不到就退化成「只剩终态开关」，
   // 必须显式告知，否则用户会以为流程没有节点。
@@ -169,13 +169,13 @@ export default function NotificationSettingsPage() {
     const res = await approvalApi.listWorkflows();
     if (res.code !== 0 || !res.data) throw new Error(res.message || '审批流程读取失败');
     return res.data;
-  });
+  }, { revalidateOnFocus: false });
 
   const { data: groups } = useCachedData<ApprovalGroup[]>(GROUPS_KEY, async () => {
     const res = await approvalApi.listGroups({ page: 1, pageSize: 200 });
     if (res.code !== 0 || !res.data) return [];
     return res.data.list ?? [];
-  });
+  }, { revalidateOnFocus: false });
 
   const { data: roles, error: rolesError } = useCachedData<TargetRoleOption[]>(
     ROLES_KEY,
@@ -184,6 +184,7 @@ export default function NotificationSettingsPage() {
       if (res.code !== 0 || !res.data) throw new Error(res.message || '收件方读取失败');
       return res.data;
     },
+    { revalidateOnFocus: false },
   );
 
   // 三个草稿分开存：节点开关、终态开关、非流程收件方。
@@ -194,8 +195,11 @@ export default function NotificationSettingsPage() {
   const [roleDraft, setRoleDraft] = useState<Record<string, string | undefined>>({});
   const [saving, setSaving] = useState('');
 
-  useEffect(() => {
-    if (!settingsList) return;
+  // 服务端配置到达/刷新时在渲染期同步草稿（替代 useEffect 二次渲染），
+  // 用户后续编辑只改草稿，不会被无关重渲染覆盖。
+  const [draftSource, setDraftSource] = useState<typeof settingsList>(undefined);
+  if (settingsList && settingsList !== draftSource) {
+    setDraftSource(settingsList);
     const nodes: Record<string, string[] | null> = {};
     const results: Record<string, string[] | null> = {};
     const roleMap: Record<string, string | undefined> = {};
@@ -207,7 +211,7 @@ export default function NotificationSettingsPage() {
     setNodeDraft(nodes);
     setResultDraft(results);
     setRoleDraft(roleMap);
-  }, [settingsList]);
+  }
 
   const workflowMap = useMemo(() => {
     const map = new Map<string, Workflow>();

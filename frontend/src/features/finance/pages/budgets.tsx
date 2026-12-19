@@ -1,9 +1,11 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Modal, Button, Select, Input, InputNumber, Form, Space } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import ProTable from '@/components/ProTable';
+import TableEmpty from '@/components/TableEmpty';
 import type { ProTableColumn } from '@/components/ProTable';
 import type { SearchFieldConfig } from '@/components/SearchForm';
 import { PermissionGate } from '@/components/PermissionGate';
@@ -11,6 +13,7 @@ import { financeApi, Budget, BudgetCreateDto, BudgetUpdateDto } from '@/services
 import { usePermission } from '@/hooks/use-permission';
 import { useDepartments } from '@/hooks/use-departments';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { exportToExcel } from '@/lib/excel';
 import { todayStr, formatMoney, getTzParts } from '@/lib/format';
 
@@ -37,7 +40,8 @@ export default function BudgetsPage() {
   // 默认筛选（北京时间当前年）只在挂载时算一次，「重置」回同一默认值
   const [defaults] = useState(() => ({ year: currentYear() }));
   // 筛选条件
-  const [filters, setFilters] = useState<{ year: string; departmentId: string; category: string }>({
+  // 筛选条件写进 URL：刷新/分享后年份/部门/科目不丢
+  const [filters, setFilters] = useUrlFilters<{ year: string; departmentId: string; category: string }>({
     year: defaults.year,
     departmentId: '',
     category: '',
@@ -132,7 +136,7 @@ export default function BudgetsPage() {
             Message.success('删除成功');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch {
           Message.error('删除失败');
@@ -166,7 +170,7 @@ export default function BudgetsPage() {
           form.resetFields();
           revalidate();
         } else {
-          Message.error(res.message || '操作失败');
+          notifyError(res, '操作失败');
         }
       } else {
         const res = await financeApi.createBudget(dto as BudgetCreateDto);
@@ -176,7 +180,7 @@ export default function BudgetsPage() {
           form.resetFields();
           revalidate();
         } else {
-          Message.error(res.message || '操作失败');
+          notifyError(res, '操作失败');
         }
       }
     } catch {
@@ -224,8 +228,8 @@ export default function BudgetsPage() {
   };
 
   // 导出当前（筛选后的）预算数据
-  const handleExport = () => {
-    if (!exportToExcel(
+  const handleExport = async () => {
+    if (!(await exportToExcel(
       `财务预算_${todayStr()}.xlsx`,
       '财务预算',
       [
@@ -245,7 +249,7 @@ export default function BudgetsPage() {
         { title: '备注', value: (b: Budget) => b.note ?? '' },
       ],
       data,
-    )) {
+    ))) {
       Message.info('当前没有可导出的预算数据');
     }
   };
@@ -313,22 +317,19 @@ export default function BudgetsPage() {
         onRetry={revalidate}
         searchFields={budgetSearchFields}
         // 默认按当前年查询，筛选框必须显示同一年份，否则用户看不出数据被默认条件过滤过
-        searchInitialValues={{ year: defaults.year }}
+        searchInitialValues={filters}
         onSearch={handleSearch}
         onReset={handleReset}
         searchDebounceMs={300}
         searchInlineActions
-        toolbar={[
-          {
-            key: 'budgets-add',
-            label: '+ 新建预算',
-            onClick: () => openModal('add'),
-            disabled: !canManage,
-          },
+        // 无管理权限不渲染新建入口（与其他列表页一致：按钮级权限走「不渲染」而非死禁用）
+        toolbar={canManage
+          ? [{ key: 'budgets-add', label: '新建预算', type: 'primary', onClick: () => openModal('add') }]
+          : []}
+        secondaryActions={[
+          { key: 'export', label: '导出 Excel', onClick: handleExport },
         ]}
-        showExport
-        onExport={handleExport}
-        emptyElement={<span className="text-text-3">暂无预算数据</span>}
+        emptyElement={<TableEmpty>暂无预算数据</TableEmpty>}
       />
 
       {/* 新建 / 编辑弹窗 */}

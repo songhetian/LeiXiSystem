@@ -1,4 +1,18 @@
-import { fetchAllPages } from '@/lib/fetch-all';
+import { fetchAllPages, exportPagedExcel } from '@/lib/fetch-all';
+import { exportToExcel } from '@/lib/excel';
+import { Message } from '@arco-design/web-react';
+
+jest.mock('@/lib/excel', () => ({
+  exportToExcel: jest.fn(),
+}));
+
+jest.mock('@arco-design/web-react', () => ({
+  Message: { info: jest.fn(), error: jest.fn() },
+}));
+
+const exportToExcelMock = exportToExcel as jest.Mock;
+const infoMock = Message.info as jest.Mock;
+const errorMock = Message.error as jest.Mock;
 
 describe('fetchAllPages（分页取全量）', () => {
   it('按 total 逐页拉取，直到取满为止', async () => {

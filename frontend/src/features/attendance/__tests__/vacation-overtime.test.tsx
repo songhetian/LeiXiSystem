@@ -2,6 +2,7 @@ import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom';
 import VacationOvertimePage from '@/features/attendance/pages/vacation-overtime';
 import { attendanceApi } from '@/services/attendance';
+import { clearDataCache } from '@/hooks/use-cached-data';
 import { exportToExcel } from '@/lib/excel';
 
 jest.mock('@/services/attendance', () => ({
@@ -140,6 +141,7 @@ const mockOvertimes = [
 describe('VacationOvertimePage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearDataCache();
     (attendanceApi.getMyOvertimes as jest.Mock).mockResolvedValue({
       code: 0,
       data: { list: mockOvertimes, total: 2, page: 1, pageSize: 20 },
@@ -234,6 +236,22 @@ describe('VacationOvertimePage', () => {
     const btn = screen.getByTestId('toolbar-add');
     await act(async () => { btn.click(); });
     expect(screen.getByTestId('modal-form')).toBeInTheDocument();
+    // 补偿方式（转调休 / 转加班费）是申请必填项（ADR-0042）
+    expect(screen.getByTestId('field-compensation')).toBeInTheDocument();
+  });
+
+  it('导出 Excel 包含补偿方式列，缺省按转调休展示', async () => {
+    render(<VacationOvertimePage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('toolbar-export')).toBeInTheDocument();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('toolbar-export'));
+    });
+    const columns = (exportToExcel as jest.Mock).mock.calls[0][2] as any[];
+    const compCol = columns.find((c) => c.title === '补偿方式');
+    expect(compCol).toBeDefined();
+    expect(compCol.value(mockOvertimes[0])).toBe('转调休');
   });
 
   it('handles empty list', async () => {

@@ -13,7 +13,8 @@ import {
   IconDelete,
   IconBranch,
 } from '@arco-design/web-react/icon';
-import { useTabsStore, type TabItem } from '@/store/tabs';
+import { useTabs } from '@/hooks/use-app-state';
+import type { TabItem } from '@/store/tabs';
 import { tabTitleFor } from '@/config/navigation';
 import { clearDataCache } from '@/hooks/use-cached-data';
 import { clampMenuPosition } from './page-tabs-position';
@@ -34,11 +35,7 @@ interface MenuState {
 export default function PageTabs() {
   const router = useRouter();
   const pathname = usePathname() || '/';
-  const tabs = useTabsStore((s) => s.tabs);
-  const addTab = useTabsStore((s) => s.addTab);
-  const removeTab = useTabsStore((s) => s.removeTab);
-  const closeOthers = useTabsStore((s) => s.closeOthers);
-  const closeAll = useTabsStore((s) => s.closeAll);
+  const { tabs, addTab, removeTab, closeOthers, closeAll } = useTabs();
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);

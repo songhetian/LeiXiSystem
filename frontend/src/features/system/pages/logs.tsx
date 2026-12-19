@@ -8,6 +8,7 @@ import ProTable, { ProTableColumn } from '@/components/ProTable';
 import { SearchFieldConfig } from '@/components/SearchForm';
 import { systemApi, OperationLog } from '@/services/system';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { formatDateTime } from '@/lib/format';
 
 interface LogListEnvelope {
@@ -37,7 +38,7 @@ function actionColor(action: string): string {
 
 export default function SystemLogsPage() {
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Record<string, any>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
 
   // 模块候选：从日志里 distinct 出来，而不是写死一份（新增模块自动出现）
   const { data: modulesData } = useCachedData<string[]>(
@@ -54,7 +55,16 @@ export default function SystemLogsPage() {
   const cacheKey = `system:logs:${pagination.current}:${pagination.pageSize}:${JSON.stringify(searchParams)}`;
   const { data: res, loading, error, revalidate } = useCachedData<LogListEnvelope>(
     cacheKey,
-    () => systemApi.listLogs({ page: pagination.current, pageSize: pagination.pageSize, ...searchParams }),
+    async () => {
+      const envelope = await systemApi.listLogs({
+        page: pagination.current,
+        pageSize: pagination.pageSize,
+        ...searchParams,
+      });
+      // 业务码非 0 视为失败，避免被渲染成「暂无日志」
+      if (envelope.code !== 0) throw new Error(envelope.message || '操作日志读取失败');
+      return envelope;
+    },
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];
@@ -143,6 +153,18 @@ export default function SystemLogsPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
+        // 状态里存的是 startDate/endDate（接口参数），搜索区字段是 dateRange(范围)
+        // 回填时把两段日期拼回范围数组，刷新后时间范围筛选仍能显示在搜索框里
+        searchInitialValues={{
+          keyword: searchParams.keyword,
+          module: searchParams.module,
+          status: searchParams.status,
+          dateRange:
+            searchParams.startDate && searchParams.endDate
+              ? [searchParams.startDate, searchParams.endDate]
+              : undefined,
+        }}
+        searchColumn={4}
         onSearch={handleSearch}
         onReset={handleReset}
         pagination={pageResult}

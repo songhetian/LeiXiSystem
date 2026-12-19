@@ -1,5 +1,3 @@
-import * as XLSX from 'xlsx';
-
 /** Excel/CSV 注入：以这些字符开头的字符串可能被电子表格当作公式执行 */
 const DANGEROUS_CELL_PREFIX = /^[=+\-@\t\r]/;
 
@@ -33,6 +31,8 @@ function readField(row: unknown, key: string): unknown {
 function cellValue<T>(col: ExportColumn<T>, row: T): string | number {
   const v: unknown = col.value ? col.value(row) : col.dataIndex ? readField(row, String(col.dataIndex)) : undefined;
   if (v === null || v === undefined || (typeof v === 'number' && Number.isNaN(v))) return '';
+  // 数值保持数字单元格（负数不能被当成公式文本加单引号，金额列才能直接求和）
+  if (typeof v === 'number') return v;
   return sanitizeCell(String(v));
 }
 
@@ -40,13 +40,15 @@ function cellValue<T>(col: ExportColumn<T>, row: T): string | number {
  * 将行数据导出为 Excel(.xlsx) 文件。
  * 返回 true 表示已导出；rows 为空时返回 false。
  */
-export function exportToExcel<T = any>(
+export async function exportToExcel<T = any>(
   filename: string,
   sheetName: string,
   columns: ExportColumn<T>[],
   rows: T[],
-): boolean {
+): Promise<boolean> {
   if (!rows || rows.length === 0) return false;
+  // xlsx 体积较大且仅在用户点击导出时使用：动态导入避免进入首屏包
+  const XLSX = await import('xlsx');
 
   // 将行转成「中文表头 -> 值」的对象数组，保证导出列顺序与表头一致
   const aoa: (string | number)[][] = [columns.map((c) => c.title)];

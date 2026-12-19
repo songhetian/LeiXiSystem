@@ -36,11 +36,11 @@ jest.mock('@/components/PageContainer', () => ({
 
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, searchFields, searchInlineActions, searchExpandable, toolbar, pagination }: any) => (
+  default: ({ columns, data, searchFields, searchInlineActions, searchColumn, toolbar, secondaryActions, pagination }: any) => (
     <div
       data-testid="pro-table"
       data-inline-actions={String(searchInlineActions)}
-      data-search-expandable={String(searchExpandable)}
+      data-search-column={String(searchColumn)}
     >
       {searchFields && (
         <div data-testid="search-area">
@@ -53,6 +53,14 @@ jest.mock('@/components/ProTable', () => ({
         <div data-testid="toolbar">
           {toolbar.map((t: any) => (
             <button key={t.key} data-testid={`toolbar-${t.key}`} onClick={t.onClick}>{t.label}</button>
+          ))}
+        </div>
+      )}
+      {/* 次要操作（导出等）在真实 ProTable 里渲染于右侧工具区，testid 与主操作区分以便断言 */}
+      {secondaryActions && (
+        <div data-testid="secondary-actions">
+          {secondaryActions.map((t: any) => (
+            <button key={t.key} data-testid={`secondary-${t.key}`} onClick={t.onClick}>{t.label}</button>
           ))}
         </div>
       )}
@@ -125,14 +133,14 @@ describe('员工变动流水页', () => {
     expect(screen.queryByTestId('page-breadcrumb')).not.toBeInTheDocument();
   });
 
-  it('搜索框样式对齐员工管理页：inline 操作 + 不折叠', async () => {
+  it('搜索框对齐列表页规范：inline 操作 + 4 列布局', async () => {
     render(<EmployeeChangeLogsPage />);
     await waitFor(() => {
       expect(screen.getByTestId('pro-table')).toBeInTheDocument();
     });
     const table = screen.getByTestId('pro-table');
     expect(table.getAttribute('data-inline-actions')).toBe('true');
-    expect(table.getAttribute('data-search-expandable')).toBe('false');
+    expect(table.getAttribute('data-search-column')).toBe('4');
   });
 
   it('变动字段展示中文可读名（不暴露英文库字段名，如 resignReason）', async () => {
@@ -163,9 +171,9 @@ describe('员工变动流水页', () => {
 
     render(<EmployeeChangeLogsPage />);
     await waitFor(() => {
-      expect(screen.getByTestId('toolbar-export')).toBeInTheDocument();
+      expect(screen.getByTestId('secondary-export')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('toolbar-export'));
+    await user.click(screen.getByTestId('secondary-export'));
 
     await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
     const exported = (exportToExcel as jest.Mock).mock.calls[0][3];

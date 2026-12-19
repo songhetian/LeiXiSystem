@@ -41,7 +41,7 @@ describe('EmployeeTransactions 按钮级权限', () => {
   beforeEach(() => {
     clearDataCache();
     jest.clearAllMocks();
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: ADMIN_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: ADMIN_USER }); return typeof sel === 'function' ? sel(state) : state; });
     (employeeApi.getTxList as jest.Mock).mockResolvedValue({ code: 0, data: { list: [], total: 0 } });
     (employeeApi.getTxPendingCounts as jest.Mock).mockResolvedValue({ code: 0, data: {} });
     (employeeApi.getList as jest.Mock).mockResolvedValue({
@@ -85,7 +85,7 @@ describe('EmployeeTransactions 按钮级权限', () => {
   });
 
   it('无 onboarding:manage 时「新建」按钮不渲染，页签仍可切换查看', async () => {
-    mockUseAuthStore.mockReturnValue({ isAuthenticated: true, user: STAFF_USER });
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({ isAuthenticated: true, user: STAFF_USER }); return typeof sel === 'function' ? sel(state) : state; });
     render(<EmployeeTransactions />);
     await waitFor(() => expect(employeeApi.getTxList).toHaveBeenCalled());
     expect(screen.queryByText('新建')).not.toBeInTheDocument();

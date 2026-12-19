@@ -5,9 +5,18 @@ import { ERROR_CODES } from '../src/common/error-codes';
 function makeService(isEnabled: boolean, store: Record<string, string> = {}) {
   const redisMock: any = {
     isEnabled,
+    isAvailable: jest.fn(() => isEnabled),
     get: jest.fn((k: string) => Promise.resolve(k in store ? store[k] : null)),
+    mget: jest.fn((keys: string[]) =>
+      Promise.resolve(keys.map((k) => (k in store ? store[k] : null))),
+    ),
+    // 生产实现：Lua 原子完成 INCR + 首次 EXPIRE（1 RTT）
+    incrWithTtl: jest.fn((k: string, _ttl: number) => {
+      store[k] = String(Number(store[k] ?? 0) + 1);
+      return Promise.resolve(Number(store[k]));
+    }),
     incr: jest.fn((k: string) => {
-      store[k] = String((Number(store[k] ?? 0)) + 1);
+      store[k] = String(Number(store[k] ?? 0) + 1);
       return Promise.resolve(Number(store[k]));
     }),
     expire: jest.fn(() => Promise.resolve()),
@@ -38,14 +47,15 @@ describe('T22.3 LoginRateLimitService', () => {
     await expect(svc.assertNotBlocked('bob')).resolves.toBeUndefined();
   });
 
-  it('首次失败：registerFailure 写入计数并设置窗口过期(900s)', async () => {
+  it('首次失败：registerFailure 用 incrWithTtl 一次原子写入计数与窗口(900s)', async () => {
     const { svc, redisMock } = makeService(true);
     await svc.registerFailure('carol');
-    expect(redisMock.incr).toHaveBeenCalledWith('login:fail:user:carol');
-    expect(redisMock.expire).toHaveBeenCalledWith('login:fail:user:carol', 900);
-    // 再次失败：已存在，不应再设置过期
+    expect(redisMock.incrWithTtl).toHaveBeenCalledWith('login:fail:user:carol', 900);
+    // 不再分步调用 incr + expire（两步之间失败会导致 key 永不过期）
+    expect(redisMock.incr).not.toHaveBeenCalled();
+    expect(redisMock.expire).not.toHaveBeenCalled();
     await svc.registerFailure('carol');
-    expect(redisMock.expire).toHaveBeenCalledTimes(1);
+    expect(redisMock.incrWithTtl).toHaveBeenCalledTimes(2);
   });
 
   it('登录成功：reset 清除计数', async () => {
@@ -60,7 +70,8 @@ describe('T22.3 LoginRateLimitService', () => {
     await svc.registerFailure('x');
     await svc.reset('x');
     expect(redisMock.get).not.toHaveBeenCalled();
-    expect(redisMock.incr).not.toHaveBeenCalled();
+    expect(redisMock.mget).not.toHaveBeenCalled();
+    expect(redisMock.incrWithTtl).not.toHaveBeenCalled();
     expect(redisMock.del).not.toHaveBeenCalled();
   });
 });

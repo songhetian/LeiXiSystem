@@ -1,7 +1,8 @@
-import { Injectable, ConflictException, UnprocessableEntityException, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, ConflictException, UnprocessableEntityException, NotFoundException, BadRequestException, Optional, HttpException, HttpStatus } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ERROR_CODES } from '../common/error-codes';
 import { errorCode } from '../common/error.util';
+import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 
 // 班次字段类型（对齐旧项目 work_shifts 表结构）
 export interface ShiftCreateDto {
@@ -24,7 +25,29 @@ export interface ShiftUpdateDto extends Partial<ShiftCreateDto> {}
 // 班次聚合（S04）：跨天标志校验（C1）；时间冲突 → 2001
 @Injectable()
 export class ShiftsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly lockService?: DistributedLockService,
+  ) {}
+
+  /** 与排班写入共用 schedule:write 锁，避免「检查无排班 → 并发排班 → 删除班次级联删排班」 */
+  private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.lockService) return fn();
+    let lastErr: LockAcquisitionError | null = null;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        return await this.lockService.withLock('schedule:write', 30_000, fn);
+      } catch (err) {
+        if (!(err instanceof LockAcquisitionError)) throw err;
+        lastErr = err;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    throw new HttpException(
+      { code: lastErr!.code, message: lastErr!.message },
+      HttpStatus.CONFLICT,
+    );
+  }
 
   async create(dto: ShiftCreateDto) {
     const { startTime, endTime, isNextDay } = dto;
@@ -90,15 +113,17 @@ export class ShiftsService {
   }
 
   async remove(id: number) {
-    const shift = await this.prisma.shift.findUnique({ where: { id } });
-    if (!shift) {
-      throw new NotFoundException({ code: ERROR_CODES.SHIFT_NOT_FOUND, message: '班次不存在' });
-    }
-    const used = await this.prisma.schedule.count({ where: { shiftId: id }, take: 1 });
-    if (used > 0) {
-      throw new BadRequestException({ code: ERROR_CODES.SHIFT_IN_USE, message: '该班次已被排班使用，无法删除' });
-    }
-    await this.prisma.shift.delete({ where: { id } });
-    return { success: true };
+    return this.withWriteLock(async () => {
+      const shift = await this.prisma.shift.findUnique({ where: { id } });
+      if (!shift) {
+        throw new NotFoundException({ code: ERROR_CODES.SHIFT_NOT_FOUND, message: '班次不存在' });
+      }
+      const used = await this.prisma.schedule.count({ where: { shiftId: id }, take: 1 });
+      if (used > 0) {
+        throw new BadRequestException({ code: ERROR_CODES.SHIFT_IN_USE, message: '该班次已被排班使用，无法删除' });
+      }
+      await this.prisma.shift.delete({ where: { id } });
+      return { success: true };
+    });
   }
 }

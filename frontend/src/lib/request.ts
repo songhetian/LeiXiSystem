@@ -2,6 +2,7 @@ import axios from 'axios';
 import { Message } from '@arco-design/web-react';
 import { useAuthStore } from '@/store/auth';
 import { redirectToLogin } from '@/lib/redirect';
+import { getApiErrorMessage } from '@/lib/api-error';
 
 export class ApiError extends Error {
   code: number;
@@ -37,7 +38,10 @@ export function showErrorToast(message: string) {
  */
 export function notifyError(error: any, fallback = '操作失败') {
   if (error?.surfaced) return;
-  showErrorToast(error?.message || fallback);
+  // axios 原始错误的 message 常是 "Request failed with status code 500"，优先取后端业务文案
+  const backendMessage =
+    error?.response?.data?.message || error?.response?.data?.data?.message;
+  showErrorToast(backendMessage || getApiErrorMessage(error, fallback));
 }
 
 /**

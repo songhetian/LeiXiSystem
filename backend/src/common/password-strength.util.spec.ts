@@ -217,4 +217,51 @@ describe('PasswordStrengthUtil', () => {
       expect(result.errors.length).toBeGreaterThan(1);
     });
   });
+
+  describe('validatePasswordStrength — 边界与非法入参', () => {
+    it('非字符串入参返回密码不能为空', () => {
+      for (const bad of [null, undefined, 12345678, {}, []]) {
+        const result = validatePasswordStrength(bad as any, { level: 'weak' });
+        expect(result.valid).toBe(false);
+        expect(result.errors).toContain('密码不能为空');
+      }
+    });
+
+    it('medium 等级用户名比较忽略大小写', () => {
+      const result = validatePasswordStrength('Abcd1234', {
+        level: 'medium',
+        username: 'abcd1234',
+      });
+      expect(result.valid).toBe(false);
+      expect(result.errors.some((e) => e.includes('用户名'))).toBe(true);
+    });
+
+    it('medium 等级空用户名不触发包含用户名校验', () => {
+      const result = validatePasswordStrength('abcd1234', { level: 'medium', username: '' });
+      expect(result.valid).toBe(true);
+    });
+
+    it('medium 等级恰好 8 位且字母+数字通过；纯空格 8 位失败', () => {
+      expect(validatePasswordStrength('abcd1234', { level: 'medium' }).valid).toBe(true);
+      const spaces = validatePasswordStrength('        ', { level: 'medium' });
+      expect(spaces.valid).toBe(false);
+    });
+
+    it('非法等级回退 medium 口径（不按 weak 放行纯数字）', () => {
+      const result = validatePasswordStrength('12345678', { level: 'unknown' as any });
+      expect(result.valid).toBe(false);
+    });
+
+    it('weak 等级忽略用户名与弱密码字典，仅校验长度', () => {
+      expect(
+        validatePasswordStrength('123456', { level: 'weak', username: '123456' }).valid,
+      ).toBe(true);
+      expect(validatePasswordStrength('password', { level: 'weak' }).valid).toBe(true);
+    });
+
+    it('超长密码（10000 字符）不崩溃且按等级校验通过', () => {
+      const result = validatePasswordStrength('Aa1!'.repeat(2500), { level: 'strong' });
+      expect(result.valid).toBe(true);
+    });
+  });
 });

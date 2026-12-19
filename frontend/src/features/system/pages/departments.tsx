@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Message,
   Modal,
@@ -9,7 +9,6 @@ import {
   Form,
   Input,
   Select,
-  Tabs,
   Empty,
   Switch,
   Checkbox,
@@ -23,24 +22,19 @@ import { employeeApi, Employee } from '@/services/employee';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { notifyError } from '@/lib/request';
-import { fetchAllPages } from '@/lib/fetch-all';
 import { formatDate } from '@/lib/format';
-import { PositionList } from './positions';
 
-const { TabPane } = Tabs;
 const { TextArea } = Input;
 
+/**
+ * 部门管理。
+ * 岗位管理由「组织与岗位」页的独立 Tab 承载（organization.tsx），
+ * 这里不再自带 Tabs——否则会变成 Tab 套 Tab，且「岗位管理」出现两次。
+ */
 export default function SystemDepartmentsPage() {
   return (
-    <PageContainer >
-      <Tabs defaultActiveTab="department">
-        <TabPane key="department" title="部门管理">
-          <DepartmentManager />
-        </TabPane>
-        <TabPane key="position" title="岗位管理">
-          <PositionList />
-        </TabPane>
-      </Tabs>
+    <PageContainer>
+      <DepartmentManager />
     </PageContainer>
   );
 }
@@ -57,22 +51,23 @@ function DepartmentManager() {
   const [form] = Form.useForm();
   const [submitting, setSubmitting] = useState(false);
 
-  // 部门负责人候选（Employee.id）：审批链的「部门主管」节点按 department.managerId 解析，
-  // 没有负责人时该节点无人可审。按需加载一次，避免每次开弹窗都拉全量员工。
+  // 部门负责人候选（Employee.id）：首屏取 20 条在职员工，输入关键字远程搜索，
+  // 不再一次性翻页拉全量员工。
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [employeesLoading, setEmployeesLoading] = useState(false);
   const employeesLoadedRef = useRef(false);
+  const employeeSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const ensureEmployees = async () => {
-    if (employeesLoadedRef.current) return;
+  const searchEmployees = async (keyword?: string) => {
     setEmployeesLoading(true);
     try {
-      const list = await fetchAllPages<Employee>(async (page, pageSize) => {
-        const res = await employeeApi.getList({ page, pageSize, status: 'active' });
-        return { list: res.data?.list ?? [], total: res.data?.total ?? 0 };
+      const res = await employeeApi.getList({
+        page: 1,
+        pageSize: 20,
+        status: 'active',
+        keyword: keyword?.trim() || undefined,
       });
-      setEmployees(list);
-      employeesLoadedRef.current = true;
+      setEmployees((res.data?.list ?? []) as Employee[]);
     } catch (e) {
       // 无 employee:view 权限时不阻塞部门编辑，只是选不了负责人
       notifyError(e, '加载员工列表失败，暂时无法设置部门负责人');
@@ -80,6 +75,25 @@ function DepartmentManager() {
       setEmployeesLoading(false);
     }
   };
+
+  const ensureEmployees = () => {
+    if (employeesLoadedRef.current) return;
+    employeesLoadedRef.current = true;
+    void searchEmployees();
+  };
+
+  const handleEmployeeSearch = (keyword: string) => {
+    if (employeeSearchTimerRef.current) clearTimeout(employeeSearchTimerRef.current);
+    employeeSearchTimerRef.current = setTimeout(() => {
+      void searchEmployees(keyword);
+    }, 300);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (employeeSearchTimerRef.current) clearTimeout(employeeSearchTimerRef.current);
+    };
+  }, []);
 
   // SWR 共享缓存：以 showDeleted 编入 cacheKey，切换显示回收站时自动复用历史缓存/重新请求
   const cacheKey = `system:departments:${showDeleted}`;
@@ -135,7 +149,7 @@ function DepartmentManager() {
           setEditVisible(false);
           revalidate();
         } else {
-          Message.error(res.message || '更新失败');
+          notifyError(res, '更新失败');
         }
       } else {
         const res = await systemApi.createDepartment({
@@ -149,7 +163,7 @@ function DepartmentManager() {
           setCreateVisible(false);
           revalidate();
         } else {
-          Message.error(res.message || '创建失败');
+          notifyError(res, '创建失败');
         }
       }
     } catch (e) {
@@ -174,7 +188,7 @@ function DepartmentManager() {
             Message.success(`部门已${action}`);
             revalidate();
           } else {
-            Message.error(res.message || '操作失败');
+            notifyError(res, '操作失败');
           }
         } catch (e) {
           notifyError(e, '操作失败');
@@ -196,7 +210,7 @@ function DepartmentManager() {
             Message.success('已移至回收站');
             revalidate();
           } else {
-            Message.error(res.message || '删除失败');
+            notifyError(res, '删除失败');
           }
         } catch (e) {
           notifyError(e, '删除失败');
@@ -218,7 +232,7 @@ function DepartmentManager() {
             Message.success('部门已恢复');
             revalidate();
           } else {
-            Message.error(res.message || '恢复失败');
+            notifyError(res, '恢复失败');
           }
         } catch (e) {
           notifyError(e, '恢复失败');
@@ -392,6 +406,8 @@ function DepartmentManager() {
               placeholder={employeesLoading ? '正在加载员工…' : '请选择部门负责人'}
               allowClear
               showSearch
+              filterOption={false}
+              onSearch={handleEmployeeSearch}
               loading={employeesLoading}
               options={managerOptions}
             />

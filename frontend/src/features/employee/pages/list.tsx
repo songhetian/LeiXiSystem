@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState, useMemo, useRef } from 'react';
 import { Message, Button, Space, Modal, Form, Input } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -11,17 +12,30 @@ import { isSalaryChanged, summarizeSalaryPreview } from '@/features/employee/lib
 import EmployeeTagPill from '@/features/employee/components/EmployeeTagPill';
 import { PermissionGate } from '@/components/PermissionGate';
 import { employeeApi, employeeTagApi, Employee, EmployeeListParams, EmployeeTagLite } from '@/services/employee';
+import { attendanceApi } from '@/services/attendance';
 import { useDepartments, usePositions } from '@/hooks/use-departments';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
+import { useUrlFilters } from '@/hooks/use-url-filters';
 import { SearchFieldConfig } from '@/components/SearchForm';
-import { exportToExcel } from '@/lib/excel';
-import { fetchAllPages } from '@/lib/fetch-all';
+import { exportPagedExcel } from '@/lib/fetch-all';
 import { formatDate, todayStr } from '@/lib/format';
 import { getApiErrorMessage } from '@/lib/api-error';
 
+/**
+ * 搜索字段：按「最常用排前面」排序。
+ * 第一行（前 4 个）放姓名 / 部门 / 状态 / 岗位，职级与入职时间折叠进「展开」，
+ * 避免 6 个字段挤一行把查询按钮挤到下一行（2026-12-16 列表页整改）。
+ */
 const baseSearchFields: SearchFieldConfig[] = [
   { key: 'keyword', label: '姓名', type: 'employee', placeholder: '搜索员工姓名或工号' },
+  {
+    key: 'departmentId',
+    label: '部门',
+    type: 'select',
+    placeholder: '请选择部门',
+    options: [],
+  },
   {
     key: 'status',
     label: '状态',
@@ -34,25 +48,25 @@ const baseSearchFields: SearchFieldConfig[] = [
     ],
   },
   {
-    key: 'rating',
-    label: '职级',
-    type: 'select',
-    placeholder: '请选择职级',
-    options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n} 星` })),
-  },
-  {
-    key: 'departmentId',
-    label: '部门',
-    type: 'select',
-    placeholder: '请选择部门',
-    options: [],
-  },
-  {
     key: 'positionId',
     label: '岗位',
     type: 'select',
     placeholder: '请选择岗位',
     options: [],
+  },
+  {
+    key: 'attendanceGroupId',
+    label: '考勤组',
+    type: 'select',
+    placeholder: '请选择考勤组',
+    options: [],
+  },
+  {
+    key: 'rating',
+    label: '职级',
+    type: 'select',
+    placeholder: '请选择职级',
+    options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n} 星` })),
   },
   { key: 'hireDate', label: '入职时间', type: 'range', placeholder: '请选择入职时间范围' },
 ];
@@ -74,125 +88,16 @@ export function toEmployeeListQuery(values: Record<string, any>): EmployeeListPa
   return query;
 }
 
-function buildFormFields(
-  departments: { id: number; name: string }[],
-  positions: { id: number; name: string }[],
-  tags: { id: number; name: string }[],
-  isEdit: boolean,
-): FormFieldConfig[] {
-  return [
-    // 工号可留空，由服务端自动生成（对齐老项目 EMP + 递增序号）
-    { key: 'employeeNo', label: '工号', type: 'input', placeholder: '留空则自动生成' },
-    { key: 'name', label: '姓名', type: 'input', required: true, placeholder: '请输入姓名' },
-    {
-      key: 'departmentId',
-      label: '部门',
-      type: 'select',
-      required: true,
-      placeholder: '请选择部门',
-      options: departments.map((d) => ({ value: d.id, label: d.name })),
-    },
-    {
-      key: 'positionId',
-      label: '职位',
-      type: 'select',
-      required: true,
-      placeholder: '请选择职位',
-      options: positions.map((p) => ({ value: p.id, label: p.name })),
-    },
-    { key: 'hireDate', label: '入职日期', type: 'date', required: true, placeholder: '请选择入职日期' },
-    { key: 'phone', label: '手机号', type: 'input', required: true, placeholder: '请输入手机号' },
-    { key: 'salary', label: '基本工资', type: 'input', required: true, placeholder: '请输入基本工资' },
-    // 薪资生效月：仅在编辑可指定（默认次月生效；新增时的薪资为初始工资，无需生效月）
-    ...(isEdit
-      ? [{
-          key: 'effectiveMonth',
-          label: '薪资生效月',
-          type: 'month' as const,
-          placeholder: '留空则默认次月生效',
-        }]
-      : []),
-    {
-      key: 'rating',
-      label: '职级',
-      type: 'select',
-      placeholder: '请选择职级',
-      options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: `${n} 星` })),
-    },
-    { key: 'emergencyContact', label: '紧急联系人', type: 'input', placeholder: '请输入紧急联系人' },
-    { key: 'emergencyPhone', label: '紧急联系电话', type: 'input', placeholder: '请输入紧急联系电话' },
-    {
-      key: 'education',
-      label: '学历',
-      type: 'select',
-      placeholder: '请选择学历',
-      options: ['博士', '硕士', '本科', '大专', '高中', '其他'].map((v) => ({
-        value: v,
-        label: v,
-      })),
-    },
-    { key: 'address', label: '通讯地址', type: 'input', placeholder: '请输入通讯地址' },
-    { key: 'skills', label: '技能特长', type: 'input', placeholder: '请输入技能特长' },
-    {
-      key: 'tags',
-      label: '标签',
-      type: 'tags',
-      placeholder: '请选择标签',
-      options: tags.map((t) => ({ value: t.id, label: t.name })),
-    },
-    { key: 'remark', label: '备注', type: 'textarea', placeholder: '请输入备注' },
-  ];
-}
-
-/**
- * 改薪提交前弹确认框：先取后端预览（当前构成 + 改后预估），用户确认后才放行。
- * 预览接口失败时不阻断，但给出提示让 HR 知道「没看到对比就提交了」。
- */
-function confirmSalaryChange(
-  employeeId: number,
-  newSalary: number,
-  effectiveMonth?: string,
-): Promise<boolean> {
-  return new Promise(async (resolve) => {
-    let preview;
-    try {
-      preview = await employeeApi.salaryPreview(employeeId, newSalary, effectiveMonth);
-    } catch {
-      Message.warning('未能加载薪资对比预览，请谨慎确认');
-      resolve(true);
-      return;
-    }
-    if (preview.code !== 0 || !preview.data) {
-      resolve(true);
-      return;
-    }
-    const summary = summarizeSalaryPreview(preview.data);
-    // 未实际改动不弹框，直接放行
-    if (!summary.changed) {
-      resolve(true);
-      return;
-    }
-    Modal.confirm({
-      title: summary.title,
-      content: (
-        <div style={{ whiteSpace: 'pre-line', lineHeight: 1.8 }}>
-          {summary.lines.join('\n')}
-        </div>
-      ),
-      okText: '确认修改',
-      cancelText: '返回修改',
-      onOk: () => resolve(true),
-      onCancel: () => resolve(false),
-    });
-  });
-}
-
+import { buildFormFields, confirmSalaryChange } from '@/features/employee/lib/employee-form';
 export default function EmployeeListPage() {
   const { can } = usePermission();
   // 写操作按钮统一 PermissionGate 控制：员工新增/编辑/离职/批量操作 → employee:manage
   const canManage = can('employee:manage');
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
-  const [searchParams, setSearchParams] = useState<Omit<EmployeeListParams, 'page' | 'pageSize'>>({});
+  const [searchParams, setSearchParams] = useUrlFilters<Omit<EmployeeListParams, 'page' | 'pageSize'>>(
+    {},
+    { numberKeys: ['departmentId', 'positionId', 'attendanceGroupId'] },
+  );
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [importing, setImporting] = useState(false);
 
@@ -212,6 +117,16 @@ export default function EmployeeListPage() {
     () => (tagRes?.code === 0 && tagRes.data?.list ? tagRes.data.list : []),
     [tagRes],
   );
+  // 考勤组参考数据：员工表单选择/列表筛选/展示共用
+  const { data: groupsRes } = useCachedData(
+    'attendance-groups:all',
+    () => attendanceApi.getAttendanceGroups(),
+    { staleTime: 300_000 },
+  );
+  const attendanceGroups = useMemo(
+    () => (groupsRes?.code === 0 && groupsRes.data?.list ? groupsRes.data.list : []),
+    [groupsRes],
+  );
 
   // 批量选择
   const [selectedKeys, setSelectedKeys] = useState<(string | number)[]>([]);
@@ -228,8 +143,8 @@ export default function EmployeeListPage() {
   const [resignSaving, setResignSaving] = useState(false);
 
   const formFields = useMemo<FormFieldConfig[]>(
-    () => buildFormFields(departments, positions, allTags, modalType === 'edit'),
-    [departments, positions, allTags, modalType],
+    () => buildFormFields(departments, positions, allTags, modalType === 'edit', attendanceGroups),
+    [departments, positions, allTags, modalType, attendanceGroups],
   );
 
   // 多维度搜索：部门 + 岗位 + 入职时间范围（复用共享缓存的参考数据）
@@ -241,9 +156,12 @@ export default function EmployeeListPage() {
       if (f.key === 'positionId') {
         return { ...f, options: positions.map((p) => ({ value: p.id, label: p.name })) };
       }
+      if (f.key === 'attendanceGroupId') {
+        return { ...f, options: attendanceGroups.map((g) => ({ value: g.id, label: g.name })) };
+      }
       return f;
     }),
-    [departments, positions],
+    [departments, positions, attendanceGroups],
   );
 
   // SWR 缓存：参数编入 cacheKey，搜索/翻页即重新订阅；同参数复用缓存
@@ -274,31 +192,25 @@ export default function EmployeeListPage() {
 
   // 导出 Excel：拉取符合当前筛选条件的全部员工
   const handleExport = async () => {
-    try {
-      // 后端 pageSize 上限 100，写 10000 会被静默截断成第一页：必须翻页取全量
-      const list = await fetchAllPages<Employee>(async (page, pageSize) => {
+    await exportPagedExcel<Employee>({
+      fileName: `员工列表_${todayStr()}.xlsx`,
+      sheetName: '员工列表',
+      fetchPage: async (page, pageSize) => {
         const res = await employeeApi.getList({ page, pageSize, ...searchParams });
         return { list: (res.data?.list ?? []) as Employee[], total: res.data?.total ?? 0 };
-      });
-      if (!exportToExcel(
-        `员工列表_${todayStr()}.xlsx`,
-        '员工列表',
-        [
-          { title: '工号', dataIndex: 'employeeNo' },
-          { title: '姓名', dataIndex: 'name' },
-          { title: '部门', dataIndex: 'departmentName' },
-          { title: '职位', dataIndex: 'positionName' },
-          { title: '入职日期', dataIndex: 'hireDate' },
-          { title: '手机号', dataIndex: 'phone' },
-          { title: '状态', value: (r: Employee) => (r.status === 'active' ? '在职' : '离职') },
-        ],
-        list,
-      )) {
-        Message.info('当前没有可导出的员工数据');
-      }
-    } catch {
-      Message.error('导出失败');
-    }
+      },
+      emptyMessage: '当前没有可导出的员工数据',
+      columns: [
+        { title: '工号', dataIndex: 'employeeNo' },
+        { title: '姓名', dataIndex: 'name' },
+        { title: '部门', dataIndex: 'departmentName' },
+        { title: '职位', dataIndex: 'positionName' },
+        { title: '考勤组', dataIndex: 'attendanceGroupName' },
+        { title: '入职日期', dataIndex: 'hireDate' },
+        { title: '手机号', dataIndex: 'phone' },
+        { title: '状态', value: (r: Employee) => (r.status === 'active' ? '在职' : '离职') },
+      ],
+    });
   };
 
   // 下载导入模板
@@ -336,7 +248,7 @@ export default function EmployeeListPage() {
         }
         revalidate();
       } else {
-        Message.error(res.message || '导入失败');
+        notifyError(res, '导入失败');
       }
     } catch {
       Message.error('导入失败');
@@ -398,9 +310,9 @@ export default function EmployeeListPage() {
         revalidate();
         return;
       }
-      Message.error(result.message || '操作失败');
+      notifyError(result, '操作失败');
     } catch (e) {
-      Message.error(getApiErrorMessage(e, '离职失败'));
+      notifyError(e, '离职失败');
     } finally {
       setResignSaving(false);
     }
@@ -426,7 +338,7 @@ export default function EmployeeListPage() {
         setSelectedKeys([]);
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('批量操作失败');
@@ -462,7 +374,7 @@ export default function EmployeeListPage() {
         setSelectedKeys([]);
         revalidate();
       } else {
-        Message.error(res.message || '批量调整失败');
+        notifyError(res, '批量调整失败');
       }
     } catch {
       Message.error('批量调整失败');
@@ -483,7 +395,7 @@ export default function EmployeeListPage() {
         Message.success('已恢复在职');
         revalidate();
       } else {
-        Message.error(res.message || '操作失败');
+        notifyError(res, '操作失败');
       }
     } catch {
       Message.error('操作失败');
@@ -500,6 +412,7 @@ export default function EmployeeListPage() {
           name: values.name,
           departmentId: Number(values.departmentId),
           positionId: Number(values.positionId),
+          attendanceGroupId: values.attendanceGroupId ? Number(values.attendanceGroupId) : undefined,
           hireDate: values.hireDate,
           phone: values.phone,
           salary: values.salary !== undefined && values.salary !== '' ? Number(values.salary) : undefined,
@@ -526,6 +439,7 @@ export default function EmployeeListPage() {
           name: values.name,
           departmentId: values.departmentId ? Number(values.departmentId) : undefined,
           positionId: values.positionId ? Number(values.positionId) : undefined,
+          attendanceGroupId: values.attendanceGroupId ? Number(values.attendanceGroupId) : null,
           hireDate: values.hireDate,
           phone: values.phone,
           salary: values.salary !== undefined && values.salary !== '' ? Number(values.salary) : undefined,
@@ -547,7 +461,7 @@ export default function EmployeeListPage() {
         setModalVisible(false);
         revalidate();
       } else {
-        Message.error(result.message || '操作失败');
+        notifyError(result, '操作失败');
       }
     } finally {
       setConfirmLoading(false);
@@ -573,6 +487,7 @@ export default function EmployeeListPage() {
     },
     { title: '部门', dataIndex: 'departmentName', width: 120 },
     { title: '职位', dataIndex: 'positionName', width: 120 },
+    { title: '考勤组', dataIndex: 'attendanceGroupName', width: 140 },
     {
       title: '职级',
       dataIndex: 'rating',
@@ -643,12 +558,15 @@ export default function EmployeeListPage() {
     },
   ];
 
-  // 工具栏：写操作（新增/导入）仅对拥有 employee:manage 的用户渲染；模板下载/导出为查看类不控权。
-  // 色彩纪律：只有「新增员工」一个主按钮，导入/模板/导出都是查看或次要动作，不做彩色按钮。
-  const toolbar: ProTableToolbarAction[] = [
+  // 工具栏：左侧只放主操作（新增员工），导入/模板/导出移入右侧工具区。
+  // 色彩纪律：只有「新增员工」一个主按钮，其余是次要动作，不做彩色按钮。
+  const toolbar: ProTableToolbarAction[] = canManage
+    ? [{ key: 'add', label: '新增员工', type: 'primary' as const, onClick: handleAdd }]
+    : [];
+
+  const secondaryActions: ProTableToolbarAction[] = [
     ...(canManage
       ? [
-          { key: 'add', label: '新增员工', type: 'primary' as const, onClick: handleAdd },
           {
             key: 'import',
             label: '导入',
@@ -678,6 +596,7 @@ export default function EmployeeListPage() {
             name: editingEmployee.name,
             departmentId: editingEmployee.departmentId,
             positionId: editingEmployee.positionId,
+            attendanceGroupId: editingEmployee.attendanceGroupId,
             hireDate: editingEmployee.hireDate ? String(editingEmployee.hireDate).slice(0, 10) : editingEmployee.hireDate,
             phone: editingEmployee.phone,
             salary: editingEmployee.salary,
@@ -712,12 +631,26 @@ export default function EmployeeListPage() {
         error={error}
         onRetry={revalidate}
         searchFields={searchFields}
-        searchColumn={6}
-        searchExpandable={false}
+        // URL 里存的是接口口径 dateFrom/dateTo，搜索区字段是 hireDate(范围)，回填时拼回数组
+        searchInitialValues={{
+          keyword: searchParams.keyword,
+          departmentId: searchParams.departmentId,
+          status: searchParams.status,
+          positionId: searchParams.positionId,
+          attendanceGroupId: searchParams.attendanceGroupId,
+          rating: searchParams.rating,
+          hireDate:
+            searchParams.dateFrom && searchParams.dateTo
+              ? [searchParams.dateFrom, searchParams.dateTo]
+              : undefined,
+        }}
+        // 一行 4 个字段：超出自动折叠到「展开」，查询/重置不再被挤到第二行
+        searchColumn={4}
         searchInlineActions
         onSearch={handleSearch}
         onReset={handleReset}
         toolbar={toolbar}
+        secondaryActions={secondaryActions}
         pagination={pageResult}
         onPageChange={handlePageChange}
         rowSelection={{

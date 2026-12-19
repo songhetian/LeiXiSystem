@@ -1,12 +1,14 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
 import { PermissionCacheService } from '../common/permission-cache.service';
 import { DataScopeService } from '../common/data-scope.service';
+import { LocalFallbackStore } from '../common/local-fallback-store';
 import { SettingsService } from '../settings/settings.service';
 import { validatePasswordStrength, PasswordStrengthLevel } from '../common/password-strength.util';
 import { ERROR_CODES } from '../common/error-codes';
 import { generateAutoCode } from '../common/code-gen.util';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as bcrypt from 'bcryptjs';
 
 const DEPT_CACHE_KEY = 'sys:departments';
@@ -15,6 +17,11 @@ const PASSWORD_STRENGTH_SETTING_KEY = 'password_strength_level';
 // 默认档为 weak：快速登记工具批量开户统一使用初始密码 123456（用户明确要求）。
 // 线上库已显式写入 password_strength_level=weak；此处保证新装环境/设置被删时口径一致。
 const DEFAULT_PASSWORD_STRENGTH_LEVEL: PasswordStrengthLevel = 'weak';
+// 与 AuthService 的 REVOKED_SESSION / sessionKey / JWT_EXPIRES_IN_SECONDS 对齐：
+// 写入与任何 JWT 都不相等的哨兵值，JwtAuthGuard 的会话比对立即拒绝旧 token。
+const REVOKED_SESSION = '__revoked__';
+const SESSION_KEY_PREFIX = 'user:session:';
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 @Injectable()
 export class SystemUserService {
@@ -26,6 +33,8 @@ export class SystemUserService {
     private settingsService: SettingsService,
     private permCache: PermissionCacheService,
     private dataScope: DataScopeService,
+    @Optional() private readonly local?: LocalFallbackStore,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async listUsers(params: {
@@ -106,6 +115,18 @@ export class SystemUserService {
 
     const passwordHash = await bcrypt.hash(params.password, 10);
 
+    // 角色 ID 先去重并校验存在：无效 ID 直接拒绝，避免事务内触发外键错误返回 500
+    const uniqueRoleIds = Array.from(new Set(params.roleIds ?? []));
+    if (uniqueRoleIds.length > 0) {
+      const existingRoles = await this.prisma.role.findMany({
+        where: { id: { in: uniqueRoleIds } },
+        select: { id: true },
+      });
+      if (existingRoles.length !== uniqueRoleIds.length) {
+        throw new NotFoundException({ code: ERROR_CODES.SYSTEM_ROLE_NOT_FOUND, message: '角色不存在' });
+      }
+    }
+
     // 用户 + 员工档案在同一事务中创建，保证“每个账号都绑定员工档案”这一不变量
     const user = await this.prisma.$transaction(async (tx) => {
       const created = await tx.user.create({
@@ -116,8 +137,8 @@ export class SystemUserService {
           // User.status 数据库默认值 pending 并非「启用」，未显式写入会导致
           // 新建账号在列表显示为「停用」且无法登录，故默认置为 active。
           status: params.status || 'active',
-          roles: params.roleIds?.length
-            ? { create: params.roleIds.map((roleId) => ({ roleId })) }
+          roles: uniqueRoleIds.length
+            ? { create: uniqueRoleIds.map((roleId) => ({ roleId })) }
             : undefined,
         },
         include: { roles: { include: { role: true } } },
@@ -162,7 +183,30 @@ export class SystemUserService {
     const updated = await this.prisma.user.update({ where: { id }, data });
     // 停用/启用或改密后必须让在线会话立即重新回源校验，否则停用不生效
     await this.permCache.invalidateUser(id);
+    // 仅清权限缓存不够：不带 @RequirePermission 的自助接口会绕过权限守卫，
+    // 旧 token 仍可访问到过期；停用或管理员重置密码必须直接撤销在线会话。
+    const disabled = params.status !== undefined && params.status !== 'active';
+    if (disabled || params.password) {
+      await this.revokeUserSessions(
+        id,
+        params.password ? '管理员已重置您的密码，请重新登录' : '您的账号已被停用',
+      );
+    }
     return updated;
+  }
+
+  /**
+   * 撤销用户在线会话：写入与任何 JWT 都不相等的哨兵值（Redis + 进程内镜像），
+   * 让 JwtAuthGuard 的会话比对立即拒绝旧 token，并推送 kicked_out 断开 WS 连接。
+   */
+  private async revokeUserSessions(userId: number, message: string) {
+    const key = `${SESSION_KEY_PREFIX}${userId}`;
+    if (this.redis.isAvailable()) {
+      await this.redis.set(key, REVOKED_SESSION, SESSION_TTL_SECONDS);
+    }
+    // 进程内镜像：Redis 故障时同样立即踢掉旧 token（与 AuthService.changePassword 一致）
+    this.local?.set(key, REVOKED_SESSION, SESSION_TTL_SECONDS);
+    this.eventEmitter?.emit('auth.session_replaced', { userId, message });
   }
 
   async assignRoles(userId: number, roleIds: number[]) {
@@ -170,12 +214,27 @@ export class SystemUserService {
     if (!user) {
       throw new NotFoundException({ code: ERROR_CODES.SYSTEM_USER_NOT_FOUND, message: '用户不存在' });
     }
-    await this.prisma.userRole.deleteMany({ where: { userId } });
-    if (roleIds.length > 0) {
-      await this.prisma.userRole.createMany({
-        data: roleIds.map((roleId) => ({ userId, roleId })),
+    // 先校验角色存在并去重：否则无效/重复 ID 会让「先清空再创建」的外键/主键失败，
+    // 用户原有角色被清空且接口报 500。
+    const uniqueRoleIds = Array.from(new Set(roleIds));
+    if (uniqueRoleIds.length > 0) {
+      const existingRoles = await this.prisma.role.findMany({
+        where: { id: { in: uniqueRoleIds } },
+        select: { id: true },
       });
+      if (existingRoles.length !== uniqueRoleIds.length) {
+        throw new NotFoundException({ code: ERROR_CODES.SYSTEM_ROLE_NOT_FOUND, message: '角色不存在' });
+      }
     }
+    // 清旧 + 建新在同一事务内，避免中途失败留下「没有任何角色」的中间态
+    await this.prisma.$transaction(async (tx) => {
+      await tx.userRole.deleteMany({ where: { userId } });
+      if (uniqueRoleIds.length > 0) {
+        await tx.userRole.createMany({
+          data: uniqueRoleIds.map((roleId) => ({ userId, roleId })),
+        });
+      }
+    });
     await this.permCache.invalidateUser(userId);
     // 角色决定「可见部门范围」（admin/hr=全量、manager=本部门+子部门），
     // 改角色后不清数据范围缓存会让降权用户 5 分钟内仍可见原范围数据。
@@ -234,12 +293,26 @@ export class SystemUserService {
     if (!role) {
       throw new NotFoundException({ code: ERROR_CODES.SYSTEM_ROLE_NOT_FOUND, message: '角色不存在' });
     }
-    await this.prisma.rolePermission.deleteMany({ where: { roleId } });
-    if (permissionIds.length > 0) {
-      await this.prisma.rolePermission.createMany({
-        data: permissionIds.map((permissionId) => ({ roleId, permissionId })),
+    // 先校验权限存在并去重：避免「先清空再创建」因无效/重复 ID 失败把角色原有权限清空
+    const uniquePermissionIds = Array.from(new Set(permissionIds));
+    if (uniquePermissionIds.length > 0) {
+      const existingPermissions = await this.prisma.permission.findMany({
+        where: { id: { in: uniquePermissionIds } },
+        select: { id: true },
       });
+      if (existingPermissions.length !== uniquePermissionIds.length) {
+        throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '包含不存在的权限' });
+      }
     }
+    // 清旧 + 建新在同一事务内，任何一步失败都不会留下「没有任何权限」的中间态
+    await this.prisma.$transaction(async (tx) => {
+      await tx.rolePermission.deleteMany({ where: { roleId } });
+      if (uniquePermissionIds.length > 0) {
+        await tx.rolePermission.createMany({
+          data: uniquePermissionIds.map((permissionId) => ({ roleId, permissionId })),
+        });
+      }
+    });
     const userRoles = await this.prisma.userRole.findMany({
       where: { roleId },
       select: { userId: true },
@@ -260,6 +333,8 @@ export class SystemUserService {
     }
     await this.prisma.user.update({ where: { id }, data: { deletedAt: new Date() } });
     await this.permCache.invalidateUser(id);
+    // 删除后旧 token 必须立即失效（自助接口不经过权限守卫）
+    await this.revokeUserSessions(id, '您的账号已被删除');
     return { success: true };
   }
 
@@ -312,7 +387,7 @@ export class SystemUserService {
 
   async listDepartments(includeDeleted = false) {
     const cacheKey = includeDeleted ? 'sys:departments:recycle' : DEPT_CACHE_KEY;
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       const cached = await this.redis.get(cacheKey);
       if (cached) {
         try {
@@ -350,7 +425,7 @@ export class SystemUserService {
       manager: d.manager,
       employeeCount: d._count.employees,
     }));
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.set(cacheKey, JSON.stringify(result), DEPT_CACHE_TTL);
     }
     return result;
@@ -377,7 +452,7 @@ export class SystemUserService {
       },
       select: { id: true, name: true, parentId: true, managerId: true, description: true, status: true },
     });
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.del(DEPT_CACHE_KEY);
     }
     // 新任负责人立即获得该部门及子部门的可见范围，无需等待 5 分钟缓存过期
@@ -410,7 +485,7 @@ export class SystemUserService {
       },
       select: { id: true, name: true, parentId: true, managerId: true, description: true, status: true },
     });
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.del(DEPT_CACHE_KEY);
       await this.redis.del('sys:departments:recycle');
     }
@@ -429,7 +504,7 @@ export class SystemUserService {
     const empCount = await this.prisma.employee.count({ where: { departmentId: id, status: 'active' } });
     if (empCount > 0) throw new ConflictException({ code: ERROR_CODES.DEPARTMENT_HAS_EMPLOYEES, message: '该部门下有在职员工，不能删除' });
     await this.prisma.department.update({ where: { id }, data: { deletedAt: new Date() } });
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.del(DEPT_CACHE_KEY);
       await this.redis.del('sys:departments:recycle');
     }
@@ -445,7 +520,7 @@ export class SystemUserService {
       throw new ConflictException({ code: ERROR_CODES.DEPARTMENT_NOT_DELETED, message: '部门未被删除，不可恢复' });
     }
     await this.prisma.department.update({ where: { id }, data: { deletedAt: null } });
-    if (this.redis.isEnabled) {
+    if (this.redis.isAvailable()) {
       await this.redis.del(DEPT_CACHE_KEY);
       await this.redis.del('sys:departments:recycle');
     }

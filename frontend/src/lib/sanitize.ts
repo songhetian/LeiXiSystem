@@ -6,6 +6,8 @@ import DOMPurify, { type Config } from 'dompurify';
  * 仅放行富文本展示所需的最小标签集合，移除 script、iframe、
  * on* 事件属性等可被用于 XSS 的危险内容。DOMPurify 会在该
  * 白名单基础上做进一步净化（如协议校验、mXSS 防护）。
+ * 刻意不放行 style 属性：DOMPurify 不解析 CSS，允许 style 会放行
+ * expression()/url(javascript:) 等样式注入向量。
  */
 const sanitizeConfig: Config = {
   ALLOWED_TAGS: [
@@ -17,7 +19,7 @@ const sanitizeConfig: Config = {
     'div', 'span', 'figure', 'figcaption',
   ],
   ALLOWED_ATTR: [
-    'href', 'src', 'alt', 'title', 'class', 'style',
+    'href', 'src', 'alt', 'title', 'class',
     'target', 'rel', 'width', 'height',
     'colspan', 'rowspan',
   ],

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import ApprovalTodoPage from '@/features/approval/pages/todo';
@@ -35,8 +35,9 @@ jest.mock('@/components/StatusTag', () => ({
 // 页面已迁公共组件 ProTable（内部依赖 SearchForm/DatePicker 等），按仓库约定直接 mock
 jest.mock('@/components/ProTable', () => ({
   __esModule: true,
-  default: ({ columns, data, rowKey, pagination, onPageChange }: any) => (
-    <div data-testid="table">
+  default: ({ columns, data, rowKey, pagination, onPageChange, error, onRetry }: any) => (
+    <div data-testid="table" data-error={error ?? ''}>
+      {error && onRetry && <button type="button" onClick={onRetry}>重试</button>}
       <table>
         <thead>
           <tr>
@@ -76,35 +77,6 @@ jest.mock('@/components/ProTable', () => ({
 }));
 
 jest.mock('@arco-design/web-react', () => {
-  const React = require('react');
-  const Tabs = ({ defaultActiveTab, onChange, children }: any) => {
-    const [activeTab, setActiveTab] = React.useState(defaultActiveTab || 'todos');
-    return (
-      <div data-testid="tabs" data-active-tab={activeTab}>
-        <div role="tablist">
-          <button
-            role="tab"
-            data-testid="tab-todos"
-            data-active={activeTab === 'todos'}
-            onClick={() => { setActiveTab('todos'); onChange?.('todos'); }}
-          >
-            待办审批
-          </button>
-          <button
-            role="tab"
-            data-testid="tab-submissions"
-            data-active={activeTab === 'submissions'}
-            onClick={() => { setActiveTab('submissions'); onChange?.('submissions'); }}
-          >
-            我的申请
-          </button>
-        </div>
-        <div data-testid="tab-content">{children}</div>
-      </div>
-    );
-  };
-  Tabs.TabPane = ({ children }: any) => <div data-testid="tab-pane">{children}</div>;
-
   const Button = ({ children, onClick, type }: any) => (
     <button type="button" data-testid={`btn-${children}`} onClick={onClick}>
       {children}
@@ -196,17 +168,12 @@ jest.mock('@arco-design/web-react', () => {
     warning: jest.fn(),
   };
 
-  return { Tabs, Button, Modal, TextArea, Input, Card, Table, Tag, Space, Message };
+  return { Button, Modal, TextArea, Input, Card, Table, Tag, Space, Message };
 });
 
 const mockTodos = [
   { id: 1, instanceId: 101, title: '请假申请-张三', workflowName: '请假审批', submitterName: '张三', submitterDepartment: '技术部', submitTime: '2026-08-13T09:00:00+08:00', currentNodeName: '部门主管审批', status: 'pending' },
   { id: 2, instanceId: 102, title: '加班申请-李四', workflowName: '加班审批', submitterName: '李四', submitterDepartment: '产品部', submitTime: '2026-08-12T14:00:00+08:00', currentNodeName: '部门主管审批', status: 'pending' },
-];
-
-const mockSubmissions = [
-  { id: 1, instanceId: 103, title: '调休申请', workflowName: '调休审批', currentNodeName: 'HR审批', status: 'pending', submitTime: '2026-08-10T09:00:00+08:00' },
-  { id: 2, instanceId: 104, title: '出差申请', workflowName: '出差审批', currentNodeName: '已完成', status: 'approved', submitTime: '2026-08-05T09:00:00+08:00' },
 ];
 
 describe('ApprovalTodoPage', () => {
@@ -218,10 +185,6 @@ describe('ApprovalTodoPage', () => {
       code: 0,
       data: { list: mockTodos, total: 2, page: 1, pageSize: 20 },
     });
-    (approvalApi.listMySubmissions as jest.Mock).mockResolvedValue({
-      code: 0,
-      data: { list: mockSubmissions, total: 2, page: 1, pageSize: 20 },
-    });
   });
 
   describe('正常用例', () => {
@@ -230,18 +193,22 @@ describe('ApprovalTodoPage', () => {
       expect(screen.queryByTestId('page-title')).toBeNull();
     });
 
-    it('renders tabs with 待办审批 and 我的申请', () => {
+    /**
+     * 页面级 Tab（待办 / 已办 / 我的申请）由 approval/mine.tsx 的 MergedTabs 承担。
+     * 本组件再自带 Tabs 会变成 Tab 套 Tab，且「我的申请」内外两层各有一份，
+     * 因此这里确认它只渲染待办列表。
+     */
+    it('不自带 Tabs（页面级 Tab 在 MergedTabs 层）', () => {
       render(<ApprovalTodoPage />);
-      expect(screen.getByTestId('tab-todos')).toBeInTheDocument();
-      expect(screen.getByTestId('tab-submissions')).toBeInTheDocument();
+      expect(screen.queryByTestId('tabs')).toBeNull();
+      expect(screen.queryByTestId('tab-todos')).toBeNull();
     });
 
-    it('loads todo list on mount and shows 待办 tab as default', async () => {
+    it('loads todo list on mount', async () => {
       render(<ApprovalTodoPage />);
       await waitFor(() => {
         expect(approvalApi.listTodos).toHaveBeenCalled();
       });
-      expect(screen.getByTestId('tab-todos')).toHaveAttribute('data-active', 'true');
     });
   });
 
@@ -273,39 +240,6 @@ describe('ApprovalTodoPage', () => {
         expect(screen.getAllByTestId('btn-同意').length).toBeGreaterThan(0);
       });
       expect(screen.getAllByTestId('btn-驳回').length).toBeGreaterThan(0);
-    });
-  });
-
-  describe('我的申请 Tab', () => {
-    it('switches to 我的申请 tab and loads submissions', async () => {
-      const user = userEvent.setup();
-      render(<ApprovalTodoPage />);
-      await user.click(screen.getByTestId('tab-submissions'));
-      await waitFor(() => {
-        expect(approvalApi.listMySubmissions).toHaveBeenCalled();
-      });
-    });
-
-    it('renders submission items in 我的申请 tab', async () => {
-      const user = userEvent.setup();
-      render(<ApprovalTodoPage />);
-      await user.click(screen.getByTestId('tab-submissions'));
-      await waitFor(() => {
-        expect(approvalApi.listMySubmissions).toHaveBeenCalled();
-      });
-      expect(screen.getByText('调休申请')).toBeInTheDocument();
-      expect(screen.getByText('出差申请')).toBeInTheDocument();
-    });
-
-    it('shows different status tags for different submission statuses', async () => {
-      const user = userEvent.setup();
-      render(<ApprovalTodoPage />);
-      await user.click(screen.getByTestId('tab-submissions'));
-      await waitFor(() => {
-        expect(approvalApi.listMySubmissions).toHaveBeenCalled();
-      });
-      expect(screen.getAllByTestId('status-tag-pending').length).toBeGreaterThan(0);
-      expect(screen.getAllByTestId('status-tag-approved').length).toBeGreaterThan(0);
     });
   });
 
@@ -429,6 +363,34 @@ describe('ApprovalTodoPage', () => {
       await waitFor(() => {
         expect(approvalApi.approve).toHaveBeenCalled();
       });
+    });
+  });
+
+  describe('错误态与重试', () => {
+    it('接口 reject 时展示错误信息，点击重试重新拉取成功', async () => {
+      (approvalApi.listTodos as jest.Mock).mockRejectedValueOnce(new Error('网络错误'));
+      render(<ApprovalTodoPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('table')).toHaveAttribute('data-error', '网络错误');
+      });
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('table')).toHaveAttribute('data-error', '');
+        expect(screen.getAllByTestId('table-row')).toHaveLength(2);
+      });
+    });
+
+    it('业务码非 0 时按错误态处理，不渲染成空列表', async () => {
+      (approvalApi.listTodos as jest.Mock).mockResolvedValueOnce({
+        code: 500,
+        message: '待办列表读取失败',
+        data: null,
+      });
+      render(<ApprovalTodoPage />);
+      await waitFor(() => {
+        expect(screen.getByTestId('table')).toHaveAttribute('data-error', '待办列表读取失败');
+      });
+      expect(screen.queryAllByTestId('table-row')).toHaveLength(0);
     });
   });
 });

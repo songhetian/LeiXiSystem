@@ -99,7 +99,7 @@ export default function ApprovalSubmissionsPage() {
           setSubmissionPagination({ ...submissionPageResult, current: 1 });
         }
       } else {
-        Message.error(res.message || '提交失败');
+        notifyError(res, '提交失败');
       }
     } catch (e) {
       notifyError(e, '参数校验失败');

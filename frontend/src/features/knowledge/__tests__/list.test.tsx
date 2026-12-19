@@ -253,5 +253,42 @@ describe('KnowledgeListPage', () => {
       expect(screen.getByText('未分类')).toBeInTheDocument();
       expect(screen.queryByText('员工手册')).not.toBeInTheDocument();
     });
+
+    it('文章接口业务码非 0 时展示错误信息，而不是误显示「暂无分类与文档」', async () => {
+      (knowledgeApi.getArticles as jest.Mock).mockResolvedValue({
+        code: 500,
+        message: '文章服务异常',
+        data: { list: [], total: 0, page: 1, pageSize: 100 },
+      });
+      render(<KnowledgeListPage />);
+      expect(await screen.findByText('文章服务异常')).toBeInTheDocument();
+      expect(screen.queryByText('当前暂无分类与文档')).not.toBeInTheDocument();
+    });
+
+    it('文章翻页中途业务码非 0 时同样按失败处理（不返回半截数据）', async () => {
+      (knowledgeApi.getArticles as jest.Mock).mockImplementation(({ page }: any) =>
+        page === 1
+          ? Promise.resolve({ code: 0, data: { list: mockArticles, total: 150, page: 1, pageSize: 100 } })
+          : Promise.resolve({ code: 500, message: '第二页失败', data: null }),
+      );
+      render(<KnowledgeListPage />);
+      expect(await screen.findByText('第二页失败')).toBeInTheDocument();
+    });
+
+    it('分类接口 reject 时展示错误信息', async () => {
+      (knowledgeApi.getCategories as jest.Mock).mockRejectedValueOnce(new Error('分类接口不可用'));
+      render(<KnowledgeListPage />);
+      expect(await screen.findByText('分类接口不可用')).toBeInTheDocument();
+    });
+
+    it('分类接口业务码非 0 时展示错误信息', async () => {
+      (knowledgeApi.getCategories as jest.Mock).mockResolvedValueOnce({
+        code: 500,
+        message: '分类服务异常',
+        data: null,
+      });
+      render(<KnowledgeListPage />);
+      expect(await screen.findByText('分类服务异常')).toBeInTheDocument();
+    });
   });
 });

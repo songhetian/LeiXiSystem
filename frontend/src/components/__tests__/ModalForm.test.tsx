@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { Message } from '@arco-design/web-react';
@@ -530,6 +530,225 @@ describe('ModalForm', () => {
         },
         { timeout: 1000 },
       );
+    });
+  });
+});
+
+describe('ModalForm 组合模式修复回归', () => {
+  it('父组件重渲染传入同内容的新 initialValues 对象时不重置用户已输入内容', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <ModalForm
+        visible={true}
+        title="编辑"
+        fields={mockFields}
+        initialValues={{ name: '张三', departmentId: 1 }}
+        onOk={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    const input = screen.getByTestId('input-name');
+    await user.clear(input);
+    await user.type(input, '李四');
+    expect(input).toHaveValue('李四');
+
+    // 模拟父组件因缓存刷新等原因重渲染：内联 initialValues 生成了新对象，但内容未变
+    rerender(
+      <ModalForm
+        visible={true}
+        title="编辑"
+        fields={mockFields}
+        initialValues={{ name: '张三', departmentId: 1 }}
+        onOk={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+
+    // 用户输入不应被回滚为初始值
+    expect(screen.getByTestId('input-name')).toHaveValue('李四');
+  });
+
+  it('onOk 返回 rejected Promise 时不会抛出未处理拒绝，且恢复确认按钮 loading', async () => {
+    const user = userEvent.setup();
+    const onOk = jest.fn().mockRejectedValue(new Error('接口失败'));
+    render(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={stableInitialValues}
+        onOk={onOk}
+        onCancel={() => {}}
+      />,
+    );
+    await user.type(screen.getByTestId('input-name'), '张三');
+    await user.click(screen.getByTestId('btn-ok'));
+    await waitFor(() => {
+      expect(screen.getByTestId('modal')).toHaveAttribute('data-confirm-loading', 'false');
+    });
+    expect(onOk).toHaveBeenCalledTimes(1);
+  });
+
+  it('同一拍连续点击两次确定只提交一次（同步锁防重复提交）', async () => {
+    let resolveOk: () => void = () => {};
+    const onOk = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOk = resolve;
+        }),
+    );
+    render(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={{ name: '张三' }}
+        onOk={onOk}
+        onCancel={() => {}}
+      />,
+    );
+    const btn = screen.getByTestId('btn-ok');
+    await act(async () => {
+      // 同一事件循环内连续触发：state 尚未刷新时 ref 锁必须拦住第二次
+      btn.click();
+      btn.click();
+    });
+    expect(onOk).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveOk();
+    });
+  });
+
+  it('提交中在输入框按回车不会重复提交', async () => {
+    const user = userEvent.setup();
+    let resolveOk: () => void = () => {};
+    const onOk = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOk = resolve;
+        }),
+    );
+    render(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={{ name: '张三' }}
+        onOk={onOk}
+        onCancel={() => {}}
+      />,
+    );
+    await user.click(screen.getByTestId('btn-ok'));
+    expect(onOk).toHaveBeenCalledTimes(1);
+    await user.type(screen.getByTestId('input-name'), '{enter}');
+    expect(onOk).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveOk();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('modal')).toHaveAttribute('data-confirm-loading', 'false');
+    });
+  });
+
+  it('极端输入：超长文本与特殊字符原样提交，不崩溃', async () => {
+    const user = userEvent.setup();
+    const onOk = jest.fn();
+    const longText = `=SUM(A1) <script>alert(1)</script> & "引号" ${'长'.repeat(2000)}`;
+    render(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={stableInitialValues}
+        onOk={onOk}
+        onCancel={() => {}}
+      />,
+    );
+    // 直接粘贴长文本（模拟真实输入，不用逐字符 type 拖慢测试）
+    const input = screen.getByTestId('input-name');
+    fireEvent.change(input, { target: { value: longText } });
+    await user.click(screen.getByTestId('btn-ok'));
+    expect(onOk).toHaveBeenCalledWith(expect.objectContaining({ name: longText }));
+  });
+
+  it('关闭后重新打开会清空上一次的校验错误', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={stableInitialValues}
+        onOk={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    await user.click(screen.getByTestId('btn-ok'));
+    expect(screen.getByTestId('field-error-name')).toBeInTheDocument();
+
+    rerender(
+      <ModalForm
+        visible={false}
+        title="新增"
+        fields={mockFields}
+        initialValues={stableInitialValues}
+        onOk={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    rerender(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={stableInitialValues}
+        onOk={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(screen.queryByTestId('field-error-name')).not.toBeInTheDocument();
+  });
+
+  it('提交中父组件重渲染（传入同内容新 initialValues）不会提前清掉确认按钮 loading', async () => {
+    let resolveOk: () => void = () => {};
+    const onOk = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOk = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={{ name: '张三', departmentId: 1 }}
+        onOk={onOk}
+        onCancel={() => {}}
+      />,
+    );
+    await user.type(screen.getByTestId('input-name'), 'A');
+    await user.click(screen.getByTestId('btn-ok'));
+    expect(screen.getByTestId('modal')).toHaveAttribute('data-confirm-loading', 'true');
+
+    rerender(
+      <ModalForm
+        visible={true}
+        title="新增"
+        fields={mockFields}
+        initialValues={{ name: '张三', departmentId: 1 }}
+        onOk={onOk}
+        onCancel={() => {}}
+      />,
+    );
+    expect(screen.getByTestId('modal')).toHaveAttribute('data-confirm-loading', 'true');
+
+    await act(async () => {
+      resolveOk();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('modal')).toHaveAttribute('data-confirm-loading', 'false');
     });
   });
 });

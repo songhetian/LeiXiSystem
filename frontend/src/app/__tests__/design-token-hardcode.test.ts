@@ -29,7 +29,8 @@ const ALLOWLIST = new Set([
   // 员工标签 pill：hex 是用户持久化到数据库的数据色（规范化 + alpha 拼接），非样式
   'features/employee/components/EmployeeTagPill.tsx',
   // 班次取色调色板预设：颜色随班次写入数据库，属数据而非主题样式
-  'components/ModalForm.tsx',
+  'components/modal-form-types.ts',
+  'components/modal-form-fields.tsx',
 ]);
 
 const SCAN_DIRS = ['features', 'app', 'components'];

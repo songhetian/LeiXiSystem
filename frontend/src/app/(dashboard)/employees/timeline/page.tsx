@@ -1,12 +1,9 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import dynamic from 'next/dynamic';
-
-const TimelinePage = dynamic(
-  () => import('@/features/employee/pages/timeline'),
-  { ssr: false }
-);
-
+/**
+ * 已合并进「/employees/movements」，旧地址保留重定向：
+ * 书签、通知里的历史链接、后端生成的通知 path 都不会 404。
+ */
 export default function Page() {
-  return <TimelinePage />;
+  redirect('/employees/movements?tab=timeline');
 }

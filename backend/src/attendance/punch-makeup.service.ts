@@ -4,6 +4,9 @@ import {
   ForbiddenException,
   BadRequestException,
   Inject,
+  Optional,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
@@ -12,6 +15,7 @@ import { beijingBusinessDate, beijingDateTime } from '../common/date.util';
 import { ApprovalClientInterface } from '../approval/approval-client.interface';
 import { AttendanceSettingsService } from './settings.service';
 import { PUNCH_MAKEUP_TYPE_LABELS, PunchMakeupType } from './punch-makeup-type';
+import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 
 @Injectable()
 export class PunchMakeupService {
@@ -20,6 +24,7 @@ export class PunchMakeupService {
     private dataScope: DataScopeService,
     @Inject('APPROVAL_CLIENT') private approvalService: ApprovalClientInterface,
     private settingsService: AttendanceSettingsService,
+    @Optional() private lockService?: DistributedLockService,
   ) {}
 
   async list(params: {
@@ -215,11 +220,15 @@ export class PunchMakeupService {
     }
     if (params.reason !== undefined) data.reason = params.reason;
 
-    const updated = await this.prisma.punchMakeup.update({
-      where: { id },
+    // CAS：仅 pending 状态可修改；并发提交/审批把状态改走后，本次修改不再覆盖
+    const result = await this.prisma.punchMakeup.updateMany({
+      where: { id, status: 'pending' },
       data,
     });
-    return updated;
+    if (!result.count) {
+      throw new BadRequestException({ code: 2103, message: '当前状态不可修改' });
+    }
+    return this.prisma.punchMakeup.findUnique({ where: { id } });
   }
 
   async remove(id: number, userId: number) {
@@ -238,11 +247,38 @@ export class PunchMakeupService {
       throw new ForbiddenException({ code: 5003, message: '无权限操作' });
     }
 
-    await this.prisma.punchMakeup.delete({ where: { id } });
+    // CAS：仅 pending 状态可删除；避免与提交/审批并发时删掉已进入审批的记录
+    const result = await this.prisma.punchMakeup.deleteMany({
+      where: { id, status: 'pending' },
+    });
+    if (!result.count) {
+      throw new BadRequestException({ code: 2103, message: '当前状态不可删除' });
+    }
     return { success: true };
   }
 
   async submit(id: number, userId: number) {
+    if (!this.lockService) return this.submitUnlocked(id, userId);
+    const snapshot = await this.prisma.punchMakeup.findUnique({
+      where: { id },
+      select: { employeeId: true, punchDate: true },
+    });
+    if (!snapshot) {
+      throw new NotFoundException({ code: 2101, message: '补卡申请不存在' });
+    }
+    // 同一员工同一月份的补卡提交串行化：月度限额统计是「读-判-写」，
+    // 并发提交两张会同时看到 count=0 从而突破月度上限。
+    const d = new Date(snapshot.punchDate);
+    const lockKey = `makeup:submit:${snapshot.employeeId}:${d.getUTCFullYear()}-${d.getUTCMonth() + 1}`;
+    return this.lockService.withLock(lockKey, 30_000, () => this.submitUnlocked(id, userId)).catch((err) => {
+      if (err instanceof LockAcquisitionError) {
+        throw new HttpException({ code: err.code, message: err.message }, HttpStatus.CONFLICT);
+      }
+      throw err;
+    });
+  }
+
+  private async submitUnlocked(id: number, userId: number) {
     const makeup = await this.prisma.punchMakeup.findUnique({ where: { id } });
     if (!makeup) {
       throw new NotFoundException({ code: 2101, message: '补卡申请不存在' });

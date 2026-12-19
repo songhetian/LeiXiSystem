@@ -122,9 +122,33 @@ export class NotificationService implements NotificationClientInterface {
 
     const { channels: channelList = [NotificationChannel.IN_APP], ...restParams } = params;
 
-    const chunks: NotificationChannels = {};
+    // 站内信入库即视为送达（in-app provider 无外部副作用，不再逐用户空转调用）；
+    // 未知渠道标记 skipped；仅真正的外部渠道（email/sms 等）需要调用 provider。
+    const baseChannels: NotificationChannels = {};
     for (const ch of channelList) {
-      chunks[ch] = 'pending';
+      if (ch === NotificationChannel.IN_APP) {
+        baseChannels[ch] = 'sent';
+      } else if (this.providerMap.has(ch)) {
+        baseChannels[ch] = 'pending';
+      } else {
+        baseChannels[ch] = 'skipped';
+      }
+    }
+    const externalChannels = channelList.filter(
+      (ch) => ch !== NotificationChannel.IN_APP && this.providerMap.has(ch),
+    );
+
+    // 外部渠道并发限流发送，回写真实渠道状态（旧实现逐用户串行 await 且丢弃返回状态，
+    // 通知行 channels 永远停在 pending）
+    const channelsByUser = new Map<number, NotificationChannels>();
+    if (externalChannels.length > 0) {
+      await this.forEachWithConcurrency(users, 5, async (userId) => {
+        const statuses = await this.sendToChannels(externalChannels, {
+          userId,
+          ...restParams,
+        });
+        channelsByUser.set(userId, { ...baseChannels, ...statuses });
+      });
     }
 
     // 分批落库，避免全员公告在单条 INSERT 中插入上千行而超数据库包大小上限
@@ -132,17 +156,43 @@ export class NotificationService implements NotificationClientInterface {
     let totalCreated = 0;
     for (let i = 0; i < users.length; i += BATCH_SIZE) {
       const batchUsers = users.slice(i, i + BATCH_SIZE);
-      const data = batchUsers.map((userId) => ({ userId, ...restParams, channels: chunks }));
+      const data = batchUsers.map((userId) => ({
+        userId,
+        ...restParams,
+        channels: channelsByUser.get(userId) ?? baseChannels,
+      }));
       const result = await this.prisma.notification.createMany({ data });
       totalCreated += result.count;
     }
 
+    // 实时推送事件（逐用户），携带最终渠道状态
     for (const userId of users) {
-      await this.sendToChannels(channelList, { userId, ...restParams });
-      this.eventEmitter.emit('notification.created', { userId, ...restParams });
+      this.eventEmitter.emit('notification.created', {
+        userId,
+        ...restParams,
+        channels: channelsByUser.get(userId) ?? baseChannels,
+      });
     }
 
     return { count: totalCreated };
+  }
+
+  /** 简单并发池：限制同时在途的异步任务数，避免外部渠道发送打满连接 */
+  private async forEachWithConcurrency<T>(
+    items: T[],
+    limit: number,
+    worker: (item: T) => Promise<void>,
+  ): Promise<void> {
+    let index = 0;
+    const run = async () => {
+      while (index < items.length) {
+        const current = items[index++];
+        await worker(current);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, () => run()),
+    );
   }
 
   /**
@@ -202,20 +252,36 @@ export class NotificationService implements NotificationClientInterface {
           message: '请选择接收部门',
         });
       }
-      const users = await this.prisma.user.findMany({
-        where: { departmentId: { in: deptIds }, status: 'active', deletedAt: null },
-        select: { id: true },
+      targets = await this.collectActiveUserIds({
+        departmentId: { in: deptIds },
+        status: 'active',
+        deletedAt: null,
       });
-      targets = users.map(u => u.id);
     } else {
-      const users = await this.prisma.user.findMany({
-        where: { status: 'active', deletedAt: null },
-        select: { id: true },
-      });
-      targets = users.map(u => u.id);
+      targets = await this.collectActiveUserIds({ status: 'active', deletedAt: null });
     }
 
     return this.createMany(targets, { title, content, type });
+  }
+
+  /** 分批游标拉取目标用户 id，避免全员公告一次性把全部用户读进内存 */
+  private async collectActiveUserIds(where: Record<string, unknown>): Promise<number[]> {
+    const BATCH = 1000;
+    const ids: number[] = [];
+    let cursor: number | undefined;
+    for (;;) {
+      const batch = await this.prisma.user.findMany({
+        where,
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: BATCH,
+        ...(cursor !== undefined ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      for (const u of batch ?? []) ids.push(u.id);
+      if (!batch || batch.length < BATCH) break;
+      cursor = batch[batch.length - 1].id;
+    }
+    return ids;
   }
 
   private async sendToChannels(

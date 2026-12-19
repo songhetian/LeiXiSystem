@@ -3,12 +3,17 @@
 import { useEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { Button } from '@arco-design/web-react';
-import { useAuthStore } from '@/store/auth';
+import { useAuth } from '@/hooks/use-app-state';
 import { useSystemInfo } from '@/hooks/use-system-info';
 import LoaderDots from '@/components/LoaderDots';
 
-/** 路由前缀到所需权限码的映射 */
-const ROUTE_PERMISSIONS: Record<string, string> = {
+/**
+ * 路由前缀到所需权限码的映射。
+ * 数组表示「任一满足即可」——合并入口（如「考勤规则」）内有多个 Tab，
+ * 各自权限点不同，只要用户拥有其中一个就算有权进这个入口；
+ * 具体哪个 Tab 可见由 MergedTabs 按权限再裁一次。
+ */
+const ROUTE_PERMISSIONS: Record<string, string | string[]> = {
   // 一级模块：只需「查看」权限
   '/employees': 'employee:view',
   '/attendance': 'attendance:view',
@@ -19,25 +24,22 @@ const ROUTE_PERMISSIONS: Record<string, string> = {
   '/reports': 'reports:view',
   '/system': 'system:user:view',
   '/settings': 'system:setting:view',
-  // 深层管理页：需要各自的「管理」权限，避免仅持父级 view 权限即可越权进入
-  '/employees/timeline': 'transfer:view',
-  '/attendance/vacation/settings': 'vacation:manage',
-  '/attendance/devices': 'attendance:manage',
-  '/attendance/settings': 'attendance:manage',
-  '/attendance/exception-rules': 'attendance:exception:view',
-  '/attendance/deduction-rules': 'attendance:deduction:view',
-  '/attendance/locations': 'employee:view',
-  '/approval/settings': 'approval:workflow:manage',
-  '/approval/role-workflow': 'approval:workflow:manage',
-  '/approval/approvers': 'approval:manage',
+  // 合并入口：任一 Tab 权限即可进入
+  '/employees/movements': ['employee:view', 'transfer:view'],
+  '/attendance/rules': [
+    'attendance:deduction:view',
+    'attendance:exception:view',
+    'vacation:manage',
+    'attendance:manage',
+  ],
+  '/attendance/punch-settings': ['employee:view', 'attendance:view', 'attendance:manage'],
+  '/attendance/scheduling': ['attendance:view', 'attendance:manage'],
+  '/approval/mine': ['approval:todo:view', 'approval:submitted:view'],
+  '/approval/config': ['approval:workflow:manage', 'approval:manage'],
+  '/system/organization': ['department:manage', 'position:manage'],
+  '/system/access': ['system:user:manage', 'system:role:manage', 'system:role:view'],
   '/expense/settings': 'reimbursement:manage',
-  '/expense/approval': 'reimbursement:approve',
   '/knowledge/admin': 'knowledge:manage',
-  '/system/roles': 'system:role:manage',
-  // 权限管理为纯只读页，与 GET /system/permissions 的 system:role:view 同锁
-  '/system/permissions': 'system:role:view',
-  '/system/departments': 'department:manage',
-  '/system/positions': 'position:manage',
   '/system/broadcasts': 'system:broadcast:manage',
   '/system/logs': 'system:log:view',
   '/notifications/settings': 'system:notification:settings',
@@ -49,17 +51,19 @@ const ROUTE_PERMISSIONS: Record<string, string> = {
 };
 
 /** 根据当前路径匹配所需权限码（最长前缀匹配） */
-function getRequiredPermission(pathname: string): string | undefined {
+function getRequiredPermissions(pathname: string): string[] {
   const matchedRoutes = Object.keys(ROUTE_PERMISSIONS)
     .filter((route) => pathname.startsWith(route))
     .sort((a, b) => b.length - a.length);
-  return matchedRoutes.length > 0 ? ROUTE_PERMISSIONS[matchedRoutes[0]] : undefined;
+  if (matchedRoutes.length === 0) return [];
+  const required = ROUTE_PERMISSIONS[matchedRoutes[0]];
+  return Array.isArray(required) ? required : [required];
 }
 
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { isAuthenticated, checkAuth, user } = useAuthStore();
+  const { isAuthenticated, checkAuth, user } = useAuth();
   // 启动态先取系统品牌信息：既让过渡画面不是一块空白，也顺便把公开信息预热进共享缓存
   const { info: systemInfo } = useSystemInfo();
 
@@ -74,9 +78,11 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
     return () => { cancelled = true; };
   }, [checkAuth, router]);
 
-  const requiredPermission = getRequiredPermission(pathname || '');
+  const requiredPermissions = getRequiredPermissions(pathname || '');
   const permissions = user?.permissions ?? [];
-  const hasPermission = !requiredPermission || permissions.includes(requiredPermission);
+  // 多权限点是「任一满足」：合并入口里只要有一个 Tab 能看就放行
+  const hasPermission =
+    requiredPermissions.length === 0 || requiredPermissions.some((code) => permissions.includes(code));
 
   const loadingScreen = (
     // min-h-dvh（动态视口高度）而非 h-screen(=100vh)：移动端地址栏会占用 100vh 高度，

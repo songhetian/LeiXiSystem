@@ -1,5 +1,6 @@
 ﻿'use client';
 
+import { notifyError } from '@/lib/request';
 import { useState } from 'react';
 import { Message, Tag, Space, Badge, Button, Modal } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
@@ -54,7 +55,7 @@ export default function AnnouncementsPage() {
         await broadcastApi.markBroadcastRead(record.id).catch(() => {});
         if (!record.read) revalidate();
       } else {
-        Message.error(res.message || '获取公告详情失败');
+        notifyError(res, '获取公告详情失败');
       }
     } catch (e) {
       Message.error('获取公告详情失败');

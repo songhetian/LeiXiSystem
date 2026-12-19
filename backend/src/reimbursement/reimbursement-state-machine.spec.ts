@@ -114,5 +114,25 @@ describe('ReimbursementStateMachine', () => {
         assertValidStateTransition('approving', 'approving');
       }).not.toThrow();
     });
+
+    it('未知当前状态即使目标状态相同也必须判非法（不得被幂等分支短路）', () => {
+      const result = validateStateTransition('unknown' as any, 'unknown' as any);
+      expect(result.valid).toBe(false);
+      expect(result.message).toContain('未知的当前状态');
+      expect(() => assertValidStateTransition('paid' as any, 'paid' as any)).toThrow();
+    });
+
+    it('未知当前状态 → 任意目标状态非法', () => {
+      const result = validateStateTransition('ghost' as any, 'draft');
+      expect(result.valid).toBe(false);
+      expect(result.message).toContain('未知的当前状态：ghost');
+    });
+
+    it('已知当前状态 → 未知目标状态非法', () => {
+      const result = validateStateTransition('draft', 'paid' as any);
+      expect(result.valid).toBe(false);
+      expect(result.message).toContain('不能从');
+      expect(() => assertValidStateTransition('draft', 'paid' as any)).toThrow();
+    });
   });
 });

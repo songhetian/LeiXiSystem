@@ -6,6 +6,9 @@ import {
   BadRequestException,
   ForbiddenException,
   ConflictException,
+  Optional,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
@@ -27,18 +30,30 @@ import { fromCents, toCents } from '../common/money.util';
 import { beijingDateRangeFilter, beijingDateTimeStr } from '../common/date.util';
 import * as ExcelJS from 'exceljs';
 import { errorCode } from '../common/error.util';
+import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
 
 /** 创建报销单时允许客户端指定的状态：仅草稿与直接提交，其余审批态只能由审批流推进 */
 const CREATABLE_STATUSES: ReadonlyArray<'draft' | 'pending'> = ['draft', 'pending'];
 
 @Injectable()
 export class ReimbursementService {
+  /** 锁冲突统一转为 409 业务冲突，避免并发请求落到 500 */
+  private runLocked<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
+    return this.lockService!.withLock(key, ttlMs, fn).catch((err) => {
+      if (err instanceof LockAcquisitionError) {
+        throw new HttpException({ code: err.code, message: err.message }, HttpStatus.CONFLICT);
+      }
+      throw err;
+    });
+  }
+
   private readonly logger = new Logger(ReimbursementService.name);
 
   constructor(
     private prisma: PrismaService,
     private dataScope: DataScopeService,
     @Inject('APPROVAL_CLIENT') private approvalClient: ApprovalClientInterface,
+    @Optional() private lockService?: DistributedLockService,
   ) {}
 
   // ===== 报销类型 =====
@@ -172,7 +187,18 @@ export class ReimbursementService {
     return generateAutoCode('BX');
   }
 
-  async create(params: {
+  async create(params: Parameters<ReimbursementService['createUnlocked']>[0]) {
+    // 同一用户的报销创建/提交串行化：重复提交校验是「读-判-写」，仅靠快照读取
+    // 在并发下会同时通过，导致同人同类型同金额 24h 内落库多张单。
+    if (!this.lockService) return this.createUnlocked(params);
+    return this.runLocked(
+      `reimbursement:submit:${params.userId}`,
+      30_000,
+      () => this.createUnlocked(params),
+    );
+  }
+
+  private async createUnlocked(params: {
     userId: number;
     typeCode: string;
     title: string;
@@ -522,20 +548,35 @@ export class ReimbursementService {
     return members.map((m) => m.id);
   }
 
-  /** 展开给定部门及其所有后代部门 */
+  /**
+   * 展开给定部门及其所有后代部门。
+   * 一次查询取回全部部门（仅 id/parentId 两列）后在内存 BFS，
+   * 替代原先逐层递归查询（部门层级 N 层就 N 次往返）。
+   */
   private async collectDepartmentSubtree(rootDeptIds: number[]): Promise<number[]> {
-    const allDeptIds = [...rootDeptIds];
-    let frontier = rootDeptIds;
-    while (frontier.length > 0) {
-      const children = await this.prisma.department.findMany({
-        where: { parentId: { in: frontier } },
-        select: { id: true },
-      });
-      const ids = children.map((c) => c.id);
-      allDeptIds.push(...ids);
-      frontier = ids;
+    if (rootDeptIds.length === 0) return [];
+    const departments =
+      (await this.prisma.department.findMany({
+        select: { id: true, parentId: true },
+      })) ?? [];
+    const childrenByParent = new Map<number, number[]>();
+    for (const d of departments) {
+      if (d.parentId === null || d.parentId === undefined) continue;
+      const list = childrenByParent.get(d.parentId) ?? [];
+      list.push(d.id);
+      childrenByParent.set(d.parentId, list);
     }
-    return allDeptIds;
+    const all = new Set<number>(rootDeptIds);
+    const queue = [...rootDeptIds];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const child of childrenByParent.get(current) ?? []) {
+        if (all.has(child)) continue; // 防止脏数据成环导致死循环
+        all.add(child);
+        queue.push(child);
+      }
+    }
+    return [...all];
   }
 
   // ===== 报销详情 =====
@@ -623,6 +664,15 @@ export class ReimbursementService {
 
   // ===== 发起审批 =====
   async submit(id: number, userId: number) {
+    if (!this.lockService) return this.submitUnlocked(id, userId);
+    return this.runLocked(
+      `reimbursement:submit:${userId}`,
+      30_000,
+      () => this.submitUnlocked(id, userId),
+    );
+  }
+
+  private async submitUnlocked(id: number, userId: number) {
     const reim = await this.prisma.reimbursement.findUnique({
       where: { id },
       include: { items: true, attachments: true },

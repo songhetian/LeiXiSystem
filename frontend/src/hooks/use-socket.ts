@@ -9,7 +9,7 @@ import {
   getSocket,
   SocketNotificationPayload,
 } from '@/lib/socket';
-import { useAuthStore } from '@/store/auth';
+import { useAuth } from '@/hooks/use-app-state';
 import { markSessionKicked } from '@/lib/request';
 
 /**
@@ -32,7 +32,7 @@ import { markSessionKicked } from '@/lib/request';
  * - kicked_out 主动断开 → 不会自动重连（手动 disconnect 不触发重连）。
  */
 export function useSocket() {
-  const { isAuthenticated, user, logout } = useAuthStore();
+  const { isAuthenticated, user, logout } = useAuth();
   const userId = user?.id;
   const router = useRouter();
   const [socket, setSocket] = useState(getSocket());

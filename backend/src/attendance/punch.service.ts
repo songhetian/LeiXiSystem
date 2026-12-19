@@ -4,6 +4,7 @@ import { AttendanceDailyStatus } from '@prisma/client';
 import { DistributedLockService } from '../common/distributed-lock.service';
 import { beijingBusinessDate, beijingDateTime } from '../common/date.util';
 import { ERROR_CODES } from '../common/error-codes';
+import { errorCode } from '../common/error.util';
 import {
   evaluatePunchLocation,
   PunchFence,
@@ -118,9 +119,14 @@ export class PunchService {
         }
       }
 
-      // 位置异常（超出围栏/定位不可用）必须先说明原因才允许落库：
-      // 否则待审队列里会堆满「无凭据也无解释」的记录，人事无从判断
-      this.assertLocationNote(verdict);
+      // 围栏外打卡按外勤处理：必须有已通过的外出/出差审批覆盖当前时刻；
+      // 其他位置异常（待审/定位不可用）仍要求填写说明才允许落库
+      let fieldWork: { type: 'outing' | 'trip' } | null = null;
+      if (verdict.status === 'outside') {
+        fieldWork = await this.resolveFieldWorkForPunch(employee.id, clockInTime);
+      } else {
+        this.assertLocationNote(verdict);
+      }
 
       await this.prisma.attendanceDaily.upsert({
         where: { employeeId_workDate: { employeeId: employee.id, workDate } },
@@ -152,6 +158,7 @@ export class PunchService {
           source: 'api',
           status: 'matched',
           ...this.buildLocationRecord(verdict, geo),
+          ...this.buildFieldWorkRecord(fieldWork),
         },
       });
 
@@ -237,8 +244,13 @@ export class PunchService {
         }
       }
 
-      // 位置异常必须先说明原因才允许落库（同 clockIn）
-      this.assertLocationNote(verdict);
+      // 同 clockIn：围栏外打卡必须有已通过的外出/出差审批；其他位置异常需填说明
+      let fieldWork: { type: 'outing' | 'trip' } | null = null;
+      if (verdict.status === 'outside') {
+        fieldWork = await this.resolveFieldWorkForPunch(employee.id, clockOutTime);
+      } else {
+        this.assertLocationNote(verdict);
+      }
 
       await this.prisma.attendanceDaily.update({
         where: { id: existing.id },
@@ -258,6 +270,7 @@ export class PunchService {
           source: 'api',
           status: 'matched',
           ...this.buildLocationRecord(verdict, geo),
+          ...this.buildFieldWorkRecord(fieldWork),
         },
       });
 
@@ -292,15 +305,21 @@ export class PunchService {
       throw new BadRequestException('今日已有排班，如需调整请联系考勤管理员');
     }
 
-    const schedule = await this.prisma.schedule.create({
-      data: {
-        employeeId: employee.id,
-        shiftId,
-        workDate: today,
-      },
-    });
-
-    return { schedule, shift };
+    try {
+      const schedule = await this.prisma.schedule.create({
+        data: {
+          employeeId: employee.id,
+          shiftId,
+          workDate: today,
+        },
+      });
+      return { schedule, shift };
+    } catch (e) {
+      if (errorCode(e) === 'P2002') {
+        throw new BadRequestException('今日已有排班，如需调整请联系考勤管理员');
+      }
+      throw e;
+    }
   }
 
   /**
@@ -475,6 +494,8 @@ export class PunchService {
 
   /** PunchLog 的位置取证字段：只留证，不参与迟到/早退/扣款口径 */
   private buildLocationRecord(verdict: PunchLocationVerdict, geo?: PunchLocationPayload) {
+    const latitude = geo?.location?.latitude;
+    const longitude = geo?.location?.longitude;
     return {
       locationStatus: verdict.status,
       distanceMeters: verdict.distanceMeters,
@@ -482,8 +503,68 @@ export class PunchService {
       clientIp: geo?.clientIp ?? null,
       userAgent: geo?.userAgent ? geo.userAgent.slice(0, 255) : null,
       locationNote: geo?.location?.note?.trim() || null,
+      address: geo?.location?.address?.trim() || null,
+      latitude: typeof latitude === 'number' && Number.isFinite(latitude) ? latitude : null,
+      longitude: typeof longitude === 'number' && Number.isFinite(longitude) ? longitude : null,
       // 定位异常直接进待审队列（批次四）：审核与迟到/扣款口径完全解耦
       locationReviewStatus: verdict.needsReview ? 'pending' : null,
+    };
+  }
+
+  /**
+   * 围栏外打卡的外勤审批校验：
+   * - 有已通过的外出/出差申请覆盖当前时刻 → 有效外勤（同日同时有出差与外出时优先出差）
+   * - 有审批中/待提交的申请覆盖 → 提示待生效
+   * - 否则拒绝，提示需先提交外出/出差申请
+   */
+  private async resolveFieldWorkForPunch(
+    employeeId: number,
+    at: Date,
+  ): Promise<{ type: 'outing' | 'trip' }> {
+    const approved = await this.prisma.attendanceFieldWork.findMany({
+      where: {
+        employeeId,
+        status: 'approved',
+        type: { in: ['outing', 'trip'] },
+        startTime: { lte: at },
+        endTime: { gte: at },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    const trip = approved.find((r: any) => r.type === 'trip');
+    if (trip) return { type: 'trip' };
+    const outing = approved.find((r: any) => r.type === 'outing');
+    if (outing) return { type: 'outing' };
+
+    const pending = await this.prisma.attendanceFieldWork.findFirst({
+      where: {
+        employeeId,
+        status: { in: ['pending', 'approving'] },
+        startTime: { lte: at },
+        endTime: { gte: at },
+      },
+      select: { id: true },
+    });
+    if (pending) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PUNCH_FIELD_WORK_APPROVAL_REQUIRED,
+        message: '外勤打卡待生效，外出、出差审批未提交或未通过',
+      });
+    }
+    throw new BadRequestException({
+      code: ERROR_CODES.PUNCH_FIELD_WORK_APPROVAL_REQUIRED,
+      message: '外勤打卡需要审批，请先提交外出或出差申请',
+    });
+  }
+
+  /** 有效外勤打卡写入的 PunchLog 字段 */
+  private buildFieldWorkRecord(fieldWork: { type: 'outing' | 'trip' } | null) {
+    if (!fieldWork) return {};
+    return {
+      fieldWorkType: fieldWork.type,
+      resultLabel: `${fieldWork.type === 'trip' ? '出差' : '外出'}\n外勤`,
+      // 已通过审批的外勤属于有效打卡，不进定位异常待审队列
+      locationReviewStatus: null,
     };
   }
 

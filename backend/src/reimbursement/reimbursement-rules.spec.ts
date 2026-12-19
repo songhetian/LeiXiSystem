@@ -117,4 +117,75 @@ describe('duplicateWindowStart / sameAmount（重复提交）', () => {
     expect(sameAmount(100, 100.01)).toBe(false);
     expect(sameAmount({ toString: () => '100.00' }, 100)).toBe(true);
   });
+
+  it('24h 窗口跨年/跨月精确减一天', () => {
+    const newYear = new Date('2027-01-01T00:00:00.000Z');
+    expect(duplicateWindowStart(newYear).toISOString()).toBe('2026-12-31T00:00:00.000Z');
+    const leap = new Date('2024-03-01T08:30:00.000Z');
+    expect(duplicateWindowStart(leap).toISOString()).toBe('2024-02-29T08:30:00.000Z');
+  });
+
+  it('相同金额边界：999.99 / 1000 / 1000.01 分位判定；非法值不等价', () => {
+    expect(sameAmount(999.99, 999.99)).toBe(true);
+    expect(sameAmount(1000, 1000.001)).toBe(true);
+    expect(sameAmount(1000, 1000.01)).toBe(false);
+    expect(sameAmount(1000.01, 1000.009)).toBe(true);
+    expect(sameAmount(100, 'not-a-number')).toBe(false);
+    expect(sameAmount(100, null)).toBe(false);
+  });
+});
+
+describe('凭证必传金额边界', () => {
+  it(`999.99 免传、${ATTACHMENT_REQUIRED_AMOUNT} 与 1000.01 必传`, () => {
+    expect(requiresAttachment(999.99, 0)).toBe(false);
+    expect(requiresAttachment(1000, 0)).toBe(true);
+    expect(requiresAttachment(1000.01, 0)).toBe(true);
+    expect(requiresAttachment(1000, 1)).toBe(false);
+    expect(requiresAttachment(0, 0)).toBe(false);
+    expect(requiresAttachment(-1000, 0)).toBe(false);
+  });
+
+  it('金额经分位四舍五入后再比较：999.999 按 1000 处理需凭证', () => {
+    expect(requiresAttachment(999.999, 0)).toBe(true);
+  });
+});
+
+describe('费用标准校验边界', () => {
+  it('空明细 / 空标准 / 禁用标准均不报违规', () => {
+    expect(findStandardViolations([], [standard({})])).toEqual([]);
+    expect(findStandardViolations([{ itemType: '交通', amount: 200 }], [])).toEqual([]);
+    expect(
+      findStandardViolations(
+        [{ itemType: '交通', amount: 200 }],
+        [standard({ status: 'disabled', amount: 100 })],
+      ),
+    ).toEqual([]);
+  });
+
+  it('限额 0 或负数视为不限额', () => {
+    expect(findStandardViolations([{ itemType: '交通', amount: 99999 }], [standard({ amount: 0 })])).toEqual([]);
+    expect(findStandardViolations([{ itemType: '交通', amount: 99999 }], [standard({ amount: -1 })])).toEqual([]);
+  });
+
+  it('恰好等于标准不违规，超出 0.01 元违规', () => {
+    const s = [standard({ amount: 100 })];
+    expect(findStandardViolations([{ itemType: '交通', amount: 100 }], s)).toEqual([]);
+    const violations = findStandardViolations([{ itemType: '交通', amount: 100.01 }], s);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatchObject({ standardName: '市内交通', limit: 100, amount: 100.01 });
+  });
+
+  it('匹配标准忽略首尾空格与大小写；类别缺失时仅按名称匹配', () => {
+    const s = [standard({ name: 'Flight', category: '交通', amount: 500 })];
+    expect(matchStandard({ itemType: '  flight  ', amount: 100 }, s)?.id).toBe(1);
+    expect(matchStandard({ itemType: 'FLIGHT', amount: 100 }, s)?.id).toBe(1);
+    expect(matchStandard({ itemType: '', amount: 100 }, s)).toBeNull();
+  });
+
+  it('负金额明细不触发超标；空名称标准不参与模糊匹配', () => {
+    expect(findStandardViolations([{ itemType: '交通', amount: -1 }], [standard({})])).toEqual([]);
+    expect(
+      matchStandard({ name: '差旅', amount: 100 }, [standard({ name: '', category: '交通' })]),
+    ).toBeNull();
+  });
 });

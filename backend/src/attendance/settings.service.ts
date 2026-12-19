@@ -5,15 +5,17 @@ import { PrismaService } from '../prisma/prisma.service';
 // Setting type definitions
 // ---------------------------------------------------------------------------
 
-type SettingType = 'number' | 'boolean';
+type SettingType = 'number' | 'boolean' | 'string';
 
 interface SettingDef {
   /** Full key stored in SystemSetting.key (e.g. 'attendance.late_threshold') */
   key: string;
   /** Camel-case key used in the API response / request body (e.g. 'lateThreshold') */
   camelCase: string;
-  defaultValue: number | boolean;
+  defaultValue: number | boolean | string | null;
   type: SettingType;
+  /** 允许为空：空串/未配置读作 null（用于「可选覆盖」项，ADR-0044） */
+  nullable?: boolean;
   /** Whether this setting is safe to expose on a public (non-admin) endpoint */
   isPublic: boolean;
 }
@@ -42,6 +44,22 @@ const SETTING_DEFS: readonly SettingDef[] = [
   { key: 'attendance.late_to_absent_count', camelCase: 'lateToAbsentCount', defaultValue: 0, type: 'number', isPublic: false },
   { key: 'attendance.makeup_days_limit', camelCase: 'makeupDaysLimit', defaultValue: 30, type: 'number', isPublic: true },
   { key: 'attendance.makeup_monthly_limit', camelCase: 'makeupMonthlyLimit', defaultValue: 3, type: 'number', isPublic: true },
+  // 统一加班费倍率（ADR-0044）：默认 1.5，允许小数（1 = 正常工资，0 = 不给加班费）
+  { key: 'attendance.overtime_rate', camelCase: 'overtimeRate', defaultValue: 1.5, type: 'number', isPublic: false },
+  // 日类型覆盖倍率（ADR-0043 → ADR-0044 改为可选覆盖）：为空跟随统一倍率
+  { key: 'attendance.overtime_weekday_rate', camelCase: 'overtimeWeekdayRate', defaultValue: null, type: 'number', nullable: true, isPublic: false },
+  { key: 'attendance.overtime_weekend_rate', camelCase: 'overtimeWeekendRate', defaultValue: null, type: 'number', nullable: true, isPublic: false },
+  { key: 'attendance.overtime_holiday_rate', camelCase: 'overtimeHolidayRate', defaultValue: null, type: 'number', nullable: true, isPublic: false },
+  // 加班补偿默认策略（ADR-0043）：keep=保留待选（默认）/ auto_comp_time=自动转调休 / auto_overtime_pay=自动转加班费
+  { key: 'attendance.overtime_compensation_mode', camelCase: 'overtimeCompensationMode', defaultValue: 'keep', type: 'string', isPublic: false },
+  // 保留待选超期（月报生成时）自动处理动作：comp_time=自动转调休（默认）/ overtime_pay=自动转加班费
+  { key: 'attendance.overtime_keep_expire_action', camelCase: 'overtimeKeepExpireAction', defaultValue: 'comp_time', type: 'string', isPublic: false },
+  // 离职时仍为「保留待选」的加班默认处理（ADR-0044）：overtime_pay 默认 / comp_time
+  { key: 'attendance.resign_pending_action', camelCase: 'resignPendingAction', defaultValue: 'overtime_pay', type: 'string', isPublic: false },
+  // 调休离职折现系数（ADR-0044）：折现金额 = 天数 × (月基本工资 ÷ 21.75) × 系数
+  { key: 'attendance.comp_time_cashout_rate', camelCase: 'compTimeCashoutRate', defaultValue: 1.0, type: 'number', isPublic: false },
+  // 离职可折现的调休来源（逗号分隔，ADR-0044）：默认 overtime
+  { key: 'attendance.comp_time_cashable_sources', camelCase: 'compTimeCashableSources', defaultValue: 'overtime', type: 'string', isPublic: false },
 ];
 
 /** Quick lookup from camelCase → SettingDef */
@@ -50,7 +68,7 @@ const SETTING_MAP: ReadonlyMap<string, SettingDef> = new Map(
 );
 
 /** Shape of the settings object returned to the API */
-export type AttendanceSettings = Record<string, number | boolean>;
+export type AttendanceSettings = Record<string, number | boolean | string | null>;
 
 @Injectable()
 export class AttendanceSettingsService {
@@ -92,9 +110,12 @@ export class AttendanceSettingsService {
       if (publicOnly && !def.isPublic) continue;
 
       const raw = storedMap.get(def.key);
-      if (raw !== undefined) {
+      if (raw !== undefined && !(def.nullable && raw === '')) {
         result[def.camelCase] =
-          def.type === 'number' ? Number(raw) : raw === 'true';
+          def.type === 'number' ? Number(raw) : def.type === 'boolean' ? raw === 'true' : raw;
+      } else if (def.nullable && raw === '') {
+        // 显式清空覆盖：读作 null（跟随上级）
+        result[def.camelCase] = null;
       } else {
         result[def.camelCase] = def.defaultValue;
       }
@@ -118,7 +139,7 @@ export class AttendanceSettingsService {
    * @returns The full updated settings object (same shape as `getSettings`).
    */
   async updateSettings(
-    data: Record<string, number | boolean>,
+    data: Record<string, number | boolean | string | null>,
     updatedBy?: number,
   ): Promise<AttendanceSettings> {
     // Upsert each provided key
@@ -126,7 +147,8 @@ export class AttendanceSettingsService {
       const def = SETTING_MAP.get(camelCase);
       if (!def) continue; // ignore unknown keys
 
-      const stringValue = String(value);
+      // null / 空串写入空串，读取时按 null（跟随上级）处理
+      const stringValue = value === null || value === undefined ? '' : String(value);
 
       await this.prisma.systemSetting.upsert({
         where: { key: def.key },

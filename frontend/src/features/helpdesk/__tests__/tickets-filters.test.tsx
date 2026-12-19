@@ -5,6 +5,9 @@ import HelpdeskTicketsPage from '@/features/helpdesk/pages/tickets';
 import { helpdeskApi } from '@/services/helpdesk';
 import { systemApi } from '@/services/system';
 import { clearDataCache } from '@/hooks/use-cached-data';
+import { exportToExcel } from '@/lib/excel';
+
+jest.mock('@/lib/excel', () => ({ exportToExcel: jest.fn(() => true) }));
 
 jest.mock('@/services/helpdesk', () => ({
   helpdeskApi: { listTickets: jest.fn(), listSlas: jest.fn() },
@@ -107,6 +110,40 @@ describe('HelpdeskTicketsPage 筛选', () => {
     expect(args.some((a) => a.priority === 'undefined')).toBe(false);
   });
 
+  it('导出 Excel 翻页取全量，不受后端单页 100 条上限截断', async () => {
+    const user = userEvent.setup();
+    // 模拟真实后端：pageSize 超过 100 会被静默截断成 100
+    (helpdeskApi.listTickets as jest.Mock).mockImplementation(async (params: any) => {
+      const page = params.page ?? 1;
+      const requested = params.pageSize ?? 20;
+      const size = Math.min(requested, 100);
+      const total = 150;
+      const start = (page - 1) * size;
+      const count = Math.min(size, Math.max(0, total - start));
+      const list = Array.from({ length: count }, (_, i) => ({
+        id: start + i + 1,
+        ticketNo: `T${start + i + 1}`,
+        title: `工单${start + i + 1}`,
+        category: '',
+        status: 'open',
+        priority: 'normal',
+        requester: null,
+        assignee: null,
+      }));
+      return { code: 0, data: { list, total, page, pageSize: size } };
+    });
+
+    render(<HelpdeskTicketsPage />);
+    await waitFor(() => expect(screen.getByText('导出 Excel')).toBeInTheDocument());
+    await user.click(screen.getByText('导出 Excel'));
+
+    await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
+    const rows = (exportToExcel as jest.Mock).mock.calls[0][3];
+    expect(rows).toHaveLength(150);
+    const calls = (helpdeskApi.listTickets as jest.Mock).mock.calls.map((c) => c[0]);
+    expect(calls.every((c) => (c.pageSize ?? 20) <= 100)).toBe(true);
+  });
+
   it('接口失败时展示真实错误信息，而不是被吞成兜底文案', async () => {
     (helpdeskApi.listTickets as jest.Mock).mockRejectedValue(new Error('后端不可用'));
 
@@ -114,6 +151,33 @@ describe('HelpdeskTicketsPage 筛选', () => {
 
     await waitFor(() => expect(screen.getByText('后端不可用')).toBeInTheDocument());
     expect(screen.queryByText('获取工单列表失败')).not.toBeInTheDocument();
+  });
+
+  it('工单列表业务码非 0 时展示后端文案（不误显示空列表）', async () => {
+    (helpdeskApi.listTickets as jest.Mock).mockResolvedValue({
+      code: 500,
+      message: '工单服务异常',
+      data: null,
+    });
+    render(<HelpdeskTicketsPage />);
+    await waitFor(() => expect(screen.getByText('工单服务异常')).toBeInTheDocument());
+  });
+
+  it('SLA 列表业务码非 0 时展示错误态', async () => {
+    const user = userEvent.setup();
+    mockCan.mockImplementation(() => true);
+    (helpdeskApi.listTickets as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: { list: [], total: 0 },
+    });
+    (helpdeskApi.listSlas as jest.Mock).mockResolvedValue({
+      code: 500,
+      message: 'SLA 服务异常',
+      data: null,
+    });
+    render(<HelpdeskTicketsPage />);
+    await user.click(screen.getByText('SLA 规则'));
+    await waitFor(() => expect(screen.getByText('SLA 服务异常')).toBeInTheDocument());
   });
 });
 

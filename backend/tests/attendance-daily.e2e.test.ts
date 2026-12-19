@@ -90,8 +90,8 @@ describe('S07 · 考勤日报（重算 + 查询）', () => {
       ],
     });
 
-    // 加班严格取 min(已批申请, 实际超时)：此刻实际超时 90 分钟，故须有等量的已批申请，
-    // 否则按规格应计 0（无申请不计薪）。
+    // 已批加班申请 1.5 小时：加班时长以申请为准（ADR-0041），日报不再推算加班，
+    // 故日报加班字段应保持 0。
     await prisma.overtimeRecord.deleteMany();
     await prisma.overtimeRecord.create({
       data: {
@@ -116,7 +116,7 @@ describe('S07 · 考勤日报（重算 + 查询）', () => {
     await prisma.$disconnect();
   });
 
-  it('重算日报 → 生成正常日报（迟到5min + 加班90min）', async () => {
+  it('重算日报 → 生成正常日报（迟到5min；日报加班字段为 0，加班走已批申请）', async () => {
     const res = await inject(app, {
       method: 'POST',
       url: '/api/v1/attendance/daily/recalc',
@@ -137,7 +137,8 @@ describe('S07 · 考勤日报（重算 + 查询）', () => {
     });
     expect(daily).not.toBeNull();
     expect(daily!.lateMinutes).toBe(5);
-    expect(daily!.overtimeMinutes).toBe(90);
+    expect(daily!.overtimeMinutes).toBe(0);
+    expect(daily!.overtimeWeekdayMinutes).toBe(0);
     expect(daily!.status).toBe('late');
     expect(daily!.punchCount).toBe(2);
     expect(daily!.shiftId).toBe(shiftId);
