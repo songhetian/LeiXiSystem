@@ -184,6 +184,22 @@ describe('部门管理（描述/启停/回收站/恢复）', () => {
     expect(screen.queryByTestId('status-switch')).not.toBeInTheDocument();
   });
 
+  it('部门超过 10 条时按分页展示第一页数据', async () => {
+    const manyDepts = Array.from({ length: 12 }, (_, i) => ({
+      id: 100 + i,
+      name: `分页部门${i + 1}`,
+      parentId: null,
+      description: null,
+      status: 'active',
+      employeeCount: i,
+    }));
+    (systemApi.listDepartments as jest.Mock).mockResolvedValue({ code: 0, data: manyDepts });
+    render(<DepartmentsPage />);
+    expect(await screen.findByText('分页部门1')).toBeInTheDocument();
+    expect(screen.getByText('分页部门10')).toBeInTheDocument();
+    expect(screen.queryByText('分页部门11')).not.toBeInTheDocument();
+  });
+
   it('部门列表业务码非 0 时展示错误态，点击重试可恢复', async () => {
     (systemApi.listDepartments as jest.Mock).mockResolvedValueOnce({
       code: 500,

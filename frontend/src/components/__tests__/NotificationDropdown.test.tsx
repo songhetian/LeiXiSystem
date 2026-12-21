@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { NotificationDropdown } from '../NotificationDropdown';
 import { notificationApi } from '@/services/notification';
 import { clearDataCache } from '@/hooks/use-cached-data';
@@ -118,6 +118,27 @@ describe('NotificationDropdown（通知下拉面板）', () => {
     await waitFor(() => expect(mockedNotificationApi.list).toHaveBeenCalled());
     fireEvent.click(screen.getByText('查看全部'));
     expect(mockPush).toHaveBeenCalledWith('/notifications');
+  });
+
+  it('通知中心标记已读后广播刷新事件，顶栏未读数与未读列表同步刷新', async () => {
+    render(<NotificationDropdown />);
+    await waitFor(() => expect(mockedNotificationApi.unreadCount).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockedNotificationApi.list).toHaveBeenCalledTimes(1));
+
+    mockedNotificationApi.unreadCount.mockResolvedValue({ code: 0, data: { count: 0 } });
+    mockedNotificationApi.list.mockResolvedValue({
+      code: 0,
+      data: { list: [], total: 0, page: 1, pageSize: 5 },
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('notification:refresh', { detail: { source: 'page' } }),
+      );
+    });
+
+    await waitFor(() => expect(mockedNotificationApi.unreadCount).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockedNotificationApi.list).toHaveBeenCalledTimes(2));
   });
 
   it('点击通知条目既标已读，也跳到对应业务页面', async () => {

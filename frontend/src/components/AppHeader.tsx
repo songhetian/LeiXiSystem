@@ -173,6 +173,7 @@ function AppHeader({ title = '首页', onMenuToggle, collapsed = false }: AppHea
               className="header-search-trigger"
               onClick={togglePalette}
               aria-label="搜索"
+              title="搜索 (Ctrl K)"
             >
               <IconSearch className="header-search-icon" />
               <span className="header-search-text">搜索</span>

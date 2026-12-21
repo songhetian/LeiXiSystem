@@ -29,7 +29,7 @@ function createMockPrisma() {
       update: jest.fn(),
       delete: jest.fn(),
     },
-    position: { findUnique: jest.fn(), findFirst: jest.fn() },
+    position: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
     employee: { create: jest.fn(), count: jest.fn(), findMany: jest.fn(), findUnique: jest.fn() },
     $transaction: jest.fn(),
     operationLog: { create: jest.fn(), count: jest.fn(), findMany: jest.fn() },
@@ -90,6 +90,24 @@ describe('SystemUserService — 错误码语义（码与实体必须一一对应
   });
 
   afterEach(() => jest.clearAllMocks());
+
+  it('岗位列表返回在册人数 employeeCount，供岗位管理表格展示', async () => {
+    prisma.position.findMany.mockResolvedValue([
+      { id: 1, name: '财务主管', _count: { employees: 2 } },
+      { id: 2, name: 'CEO', _count: { employees: 1 } },
+    ]);
+
+    const rows = await service.listPositions();
+
+    expect(rows).toEqual([
+      { id: 1, name: '财务主管', employeeCount: 2 },
+      { id: 2, name: 'CEO', employeeCount: 1 },
+    ]);
+    expect(prisma.position.findMany).toHaveBeenCalledWith({
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true, _count: { select: { employees: true } } },
+    });
+  });
 
   it('用户名重复：必须提示「用户重复」，不得用 6101（用户不存在）倒挂', async () => {
     prisma.user.findUnique.mockResolvedValue({ id: 1, username: 'admin' });

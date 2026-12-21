@@ -5,12 +5,14 @@ import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import { Cron } from '@nestjs/schedule';
 import { errorCode, errorStatus, errorMessage } from '../common/error.util';
 import { DistributedLockService, LockAcquisitionError } from '../common/distributed-lock.service';
+import { runWithCronLock } from '../common/cron-lock';
 
 const LOCK_TTL_MS = 120_000;
 
 @Injectable()
 export class PunchSyncService {
   private readonly logger = new Logger(PunchSyncService.name);
+  private syncDisabledLogged = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -63,15 +65,8 @@ export class PunchSyncService {
     });
 
     if (devices.length === 0) {
-      try {
-        const defaultDeviceNo = 'DEV001';
-        const newRecords = await this.syncFromDevice(defaultDeviceNo, '');
-        totalNew = newRecords.length;
-        return { newCount: totalNew, source: 'api' };
-      } catch (e) {
-        if (errorStatus(e) === 502) throw e;
-        throw new BadGatewayException({ code: 2006, message: `打卡设备连接失败: ${errorMessage(e)}` });
-      }
+      // 打卡机尚未选型/配置时不再尝试默认 DEV001（空 IP 会拼出 http://:80 报错）
+      throw new BadGatewayException({ code: 2006, message: '未配置启用的打卡设备，已暂停同步' });
     }
 
     for (const device of devices) {
@@ -246,26 +241,48 @@ export class PunchSyncService {
     return existing;
   }
 
+  private isSyncEnabled(): boolean {
+    return process.env.PUNCH_SYNC_ENABLED === 'true';
+  }
+
+  private logSyncDisabledOnce(): void {
+    if (this.syncDisabledLogged) return;
+    this.syncDisabledLogged = true;
+    this.logger.log('打卡机同步已暂停（PUNCH_SYNC_ENABLED 未设为 true），跳过定时同步');
+  }
+
   @Cron('0 */15 * * * *')
   async handleScheduledSync() {
-    this.logger.log('定时任务：开始15分钟增量同步打卡记录');
-    try {
-      const result = await this.syncNow();
-      this.logger.log(`定时任务：同步完成，新增 ${result.newCount} 条记录`);
-    } catch (e) {
-      this.logger.error(`定时任务：同步失败 - ${errorMessage(e)}`);
+    if (!this.isSyncEnabled()) {
+      this.logSyncDisabledOnce();
+      return;
     }
+    await runWithCronLock(this.lockService, 'cron:punch-sync:incremental', this.logger, async () => {
+      this.logger.log('定时任务：开始15分钟增量同步打卡记录');
+      try {
+        const result = await this.syncNow();
+        this.logger.log(`定时任务：同步完成，新增 ${result.newCount} 条记录`);
+      } catch (e) {
+        this.logger.error(`定时任务：同步失败 - ${errorMessage(e)}`);
+      }
+    });
   }
 
   // 长子任务语义：按北京时间 00:30 触发，避免容器 TZ=UTC 时错位到北京 08:30
   @Cron('0 30 0 * * *', { timeZone: 'Asia/Shanghai' })
   async handleDailyFullSync() {
-    this.logger.log('定时任务：开始每日00:30完整性校验同步');
-    try {
-      const result = await this.syncNow();
-      this.logger.log(`每日完整性校验完成，新增 ${result.newCount} 条记录`);
-    } catch (e) {
-      this.logger.error(`每日完整性校验失败 - ${errorMessage(e)}`);
+    if (!this.isSyncEnabled()) {
+      this.logSyncDisabledOnce();
+      return;
     }
+    await runWithCronLock(this.lockService, 'cron:punch-sync:daily', this.logger, async () => {
+      this.logger.log('定时任务：开始每日00:30完整性校验同步');
+      try {
+        const result = await this.syncNow();
+        this.logger.log(`每日完整性校验完成，新增 ${result.newCount} 条记录`);
+      } catch (e) {
+        this.logger.error(`每日完整性校验失败 - ${errorMessage(e)}`);
+      }
+    });
   }
 }

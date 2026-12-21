@@ -102,12 +102,27 @@ export function PositionList() {
   const canManage = can('position:manage');
 
   const columns: ProTableColumn[] = [
-    { title: '岗位名称', dataIndex: 'name' },
+    {
+      title: '序号',
+      dataIndex: 'index',
+      width: 72,
+      align: 'center',
+      render: (_: unknown, __: SysPosition, index: number) => index + 1,
+    },
+    { title: '岗位名称', dataIndex: 'name', align: 'left' },
+    {
+      title: '在册人数',
+      dataIndex: 'employeeCount',
+      width: 120,
+      align: 'center',
+      render: (value: number | undefined) => value ?? 0,
+    },
     {
       title: '操作',
       fixed: 'right',
       dataIndex: 'op',
       width: 140,
+      align: 'center',
       render: (_: unknown, item: SysPosition) => (
         // 按钮级权限：无 position:manage 时编辑/删除整组不渲染
         <PermissionGate code="position:manage">
@@ -127,7 +142,7 @@ export function PositionList() {
   ];
 
   return (
-    <>
+    <div className="position-list">
       <ProTable
         columns={columns}
         data={list || []}
@@ -156,7 +171,7 @@ export function PositionList() {
           </Form.Item>
         </Form>
       </Modal>
-    </>
+    </div>
   );
 }
 

@@ -34,7 +34,7 @@ jest.mock('@arco-design/web-react', () => {
               <tr key={key} data-testid={`row-${key}`}>
                 {columns.map((c: any) => (
                   <td key={c.dataIndex} data-testid={`cell-${key}-${c.dataIndex}`}>
-                    {c.render ? c.render(row[c.dataIndex], row) : row[c.dataIndex]}
+                    {c.render ? c.render(row[c.dataIndex], row, 0) : row[c.dataIndex]}
                   </td>
                 ))}
               </tr>
@@ -49,8 +49,8 @@ jest.mock('@arco-design/web-react', () => {
 });
 
 const positions = [
-  { id: 1, name: '前端工程师' },
-  { id: 2, name: '产品经理' },
+  { id: 1, name: '前端工程师', employeeCount: 2 },
+  { id: 2, name: '产品经理', employeeCount: 1 },
 ];
 
 describe('岗位列表（useCachedData 迁移）', () => {
@@ -70,6 +70,7 @@ describe('岗位列表（useCachedData 迁移）', () => {
     render(<PositionList />);
     expect(await screen.findByText('前端工程师')).toBeInTheDocument();
     expect(screen.getByText('产品经理')).toBeInTheDocument();
+    expect(screen.getByTestId('cell-1-employeeCount')).toHaveTextContent('2');
     expect(systemApi.listPositions).toHaveBeenCalledTimes(1);
   });
 

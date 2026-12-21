@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Param, Query, UseGuards, HttpCode, Req, Body } from '@nestjs/common';
+import { Controller, Get, Post, Param, Query, UseGuards, HttpCode, Req, Body, ParseIntPipe } from '@nestjs/common';
 import { NotificationService } from './notification.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionGuard } from '../auth/permission.guard';
@@ -42,8 +42,8 @@ export class NotificationController {
   @Post(':id/read')
   @HttpCode(200)
   @RequirePermission('personal:notification:view')
-  async markRead(@Param('id') id: string, @Req() req: RequestContext) {
-    const data = await this.notificationService.markRead(parseInt(id), req!.user.id);
+  async markRead(@Param('id', ParseIntPipe) id: number, @Req() req: RequestContext) {
+    const data = await this.notificationService.markRead(id, req!.user.id);
     return { code: 0, data };
   }
 

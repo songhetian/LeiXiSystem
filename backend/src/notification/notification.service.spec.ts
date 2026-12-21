@@ -473,6 +473,63 @@ describe('NotificationService', () => {
       ]);
     });
 
+    it('send 未知或缺失 targetType 必须报参数错误，不能静默按全员群发', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+
+      for (const targetType of ['unknown', undefined, '']) {
+        await expect(
+          service.send({ title: '测试', targetType } as any),
+        ).rejects.toThrow(BadRequestException);
+      }
+      expect(mockPrisma.user.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.notification.createMany).not.toHaveBeenCalled();
+    });
+
+    it('send 未知 targetType 返回已注册错误码 7006「接收范围无效」', async () => {
+      try {
+        await service.send({ title: '测试', targetType: 'unknown' } as any);
+        throw new Error('预期抛出异常');
+      } catch (e: any) {
+        const payload = e.getResponse?.() ?? e.response ?? e;
+        expect(payload.code).toBe(7006);
+        expect(messageOf(payload.code)).toBe('接收范围无效');
+      }
+    });
+
+    it('createMany 对重复 userId 去重，避免同一个人收到多条重复通知', async () => {
+      mockPrisma.notification.createMany.mockImplementation(async ({ data }: any) => ({ count: data.length }));
+
+      const result = await service.createMany([1, 1, 2, 2, 1], { title: '去重' });
+
+      expect(result.count).toBe(2);
+      expect(mockPrisma.notification.createMany).toHaveBeenCalledWith({
+        data: [
+          { userId: 1, title: '去重', channels: { in_app: 'sent' } },
+          { userId: 2, title: '去重', channels: { in_app: 'sent' } },
+        ],
+      });
+      expect(mockEventEmitter.emit).toHaveBeenCalledTimes(2);
+    });
+
+    it('list 按 createdAt + id 倒序，保证同一时间创建的通知翻页顺序稳定', async () => {
+      mockPrisma.notification.count.mockResolvedValue(0);
+      mockPrisma.notification.findMany.mockResolvedValue([]);
+
+      await service.list(1, { page: 1, pageSize: 20 });
+
+      expect(mockPrisma.notification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        }),
+      );
+    });
+
+    it('markRead 传入非法 id 返回参数错误，而不是把 NaN 丢给 Prisma 变成 500', async () => {
+      await expect(service.markRead(Number.NaN, 1)).rejects.toThrow(BadRequestException);
+      await expect(service.markRead(0, 1)).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.notification.findUnique).not.toHaveBeenCalled();
+    });
+
     it('send targetType=department 查不到启用用户时返回 count 0 且不写通知', async () => {
       mockPrisma.user.findMany.mockResolvedValue([]);
 

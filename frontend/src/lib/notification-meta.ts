@@ -83,3 +83,16 @@ export function notificationTargetPath(item: NotificationRef): string | undefine
       return undefined;
   }
 }
+
+
+/** 通知状态变更广播：通知中心与顶栏下拉共享，避免一边已读另一边角标还停在旧数字 */
+export const NOTIFICATION_REFRESH_EVENT = 'notification:refresh';
+
+export type NotificationRefreshSource = 'page' | 'dropdown';
+
+export function notifyNotificationChanged(source: NotificationRefreshSource): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(NOTIFICATION_REFRESH_EVENT, { detail: { source } }),
+  );
+}

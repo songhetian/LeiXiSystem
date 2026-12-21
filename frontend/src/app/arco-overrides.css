@@ -48,10 +48,10 @@
   background: var(--lx-danger);
 }
 .arco-btn-status-danger.arco-btn-primary:hover {
-  background: #f06060;
+  background: var(--lx-danger-hover);
 }
 .arco-btn-status-danger.arco-btn-primary:active {
-  background: #d13a3a;
+  background: var(--lx-danger-active);
 }
 
 /* 次要按钮的底色**必须**补 `.arco-btn` 前缀：
@@ -124,7 +124,7 @@
 
 /* ---- 表格 ---- */
 .arco-table {
-  border-radius: var(--lx-radius-md);
+  border-radius: var(--lx-radius-lg);
   overflow: hidden;
   font-size: var(--lx-font-sm);
 }
@@ -1018,6 +1018,13 @@ body:has(.lx-login-page) .arco-message-wrapper-top {
    外层 tr 是 `.arco-table-empty-row`。 */
 .arco-table-no-data {
   padding: 36px 20px;
+  color: var(--lx-text-3);
+  background: var(--lx-bg-card);
+}
+
+/* 最后一行不再保留底部分隔线，避免与分页区之间出现双线 */
+.arco-table-body tr:last-child .arco-table-td {
+  border-bottom: none;
 }
 
 /* ---- Pagination 分页选择器 ---- */
@@ -2343,7 +2350,7 @@ body:has(.lx-login-page) .arco-message-wrapper-top {
   font-size: var(--lx-font-lg);
   font-weight: 600;
   color: var(--lx-text-1);
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   position: relative;
   padding-left: 12px;
 }
@@ -2458,7 +2465,7 @@ body:has(.lx-login-page) .arco-message-wrapper-top {
      注：td 的内边距不能靠 onCell 返回 padding 覆盖 —— Arco 的 td.js 只透传事件，
      其余 props 会被丢弃，需要单元格级内边距请用列的 cellStyle。 */
   padding: 12px 16px;
-  letter-spacing: 0.02em;
+  letter-spacing: normal;
   /* 与 .arco-table-td 保持一致，避免表头折行导致与列体垂直错位 */
   white-space: nowrap;
   /* 表头统一居中：Arco 的 th 没有 align 能力（只有 td.js 读 column.align），
@@ -3011,27 +3018,27 @@ body.arco-theme-dark {
 
 /* 六组色相轮转：data-tone 由页面按下标注入，保证同一入口每次颜色稳定 */
 .dsh-quick-item[data-tone='0'] {
-  --quick-grad: linear-gradient(135deg, var(--lx-quick-1) 0%, var(--lx-quick-1-to) 100%);
+  --quick-grad: var(--lx-quick-1);
   --quick-soft: var(--lx-quick-1-soft);
 }
 .dsh-quick-item[data-tone='1'] {
-  --quick-grad: linear-gradient(135deg, var(--lx-quick-2) 0%, var(--lx-quick-2-to) 100%);
+  --quick-grad: var(--lx-quick-2);
   --quick-soft: var(--lx-quick-2-soft);
 }
 .dsh-quick-item[data-tone='2'] {
-  --quick-grad: linear-gradient(135deg, var(--lx-quick-3) 0%, var(--lx-quick-3-to) 100%);
+  --quick-grad: var(--lx-quick-3);
   --quick-soft: var(--lx-quick-3-soft);
 }
 .dsh-quick-item[data-tone='3'] {
-  --quick-grad: linear-gradient(135deg, var(--lx-quick-4) 0%, var(--lx-quick-4-to) 100%);
+  --quick-grad: var(--lx-quick-4);
   --quick-soft: var(--lx-quick-4-soft);
 }
 .dsh-quick-item[data-tone='4'] {
-  --quick-grad: linear-gradient(135deg, var(--lx-quick-5) 0%, var(--lx-quick-5-to) 100%);
+  --quick-grad: var(--lx-quick-5);
   --quick-soft: var(--lx-quick-5-soft);
 }
 .dsh-quick-item[data-tone='5'] {
-  --quick-grad: linear-gradient(135deg, var(--lx-quick-6) 0%, var(--lx-quick-6-to) 100%);
+  --quick-grad: var(--lx-quick-6);
   --quick-soft: var(--lx-quick-6-soft);
 }
 
@@ -3253,24 +3260,14 @@ body.arco-theme-dark {
    快捷入口图标块质感、今日状态等高、列表页外壳与次要操作按钮收敛
    ============================================================ */
 
-/* ---- 概览 hero：多层柔光 + 极淡点阵，标题抬一级 ---- */
+/* ---- 概览 hero：扁平白卡 + 左侧色条，不再使用渐变纹理与装饰圆环 ---- */
 .dsh-overview .dsh-hero {
   padding: 24px 26px;
-  background:
-    radial-gradient(520px 260px at 88% -40%, rgba(255, 255, 255, 0.24), transparent 62%),
-    radial-gradient(320px 220px at 104% 118%, rgba(255, 255, 255, 0.14), transparent 66%),
-    radial-gradient(rgba(255, 255, 255, 0.1) 1px, transparent 1px),
-    linear-gradient(135deg, var(--lx-accent-from) 0%, var(--lx-accent-to) 100%);
-  background-size: auto, auto, 18px 18px, auto;
+  background: transparent;
 }
 
 .dsh-overview .dsh-hero::after {
-  width: 300px;
-  height: 300px;
-  right: -96px;
-  top: -120px;
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 0 0 30px rgba(255, 255, 255, 0.05), 0 0 0 62px rgba(255, 255, 255, 0.035);
+  display: none;
 }
 
 .dsh-hero-title {
@@ -3539,4 +3536,1830 @@ body.arco-theme-dark {
 /* 页内视图切换（如异常记录 / 异常规则）：替代合并页内第二层 Tabs */
 .lx-view-switch {
   margin-bottom: 12px;
+}
+
+/* ============================================================
+   工作台重新设计（2026-12-19）
+   方向：克制层级 / 统一卡片 / 降低装饰噪音
+   - 去掉渐变点阵 hero 与装饰圆环，改为轻品牌色欢迎横幅
+   - KPI 独立成排，不再嵌套在大卡里
+   - 趋势图独立卡片，今日状态与审批流统一卡片语言
+   - 快捷入口改为浅色图标底 + 同色图标，不再使用高饱和渐变块
+   ============================================================ */
+
+.dsh-layout {
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: 16px;
+}
+
+.dsh-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.dsh-main > * {
+  margin-bottom: 0 !important;
+}
+
+.dsh-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.dsh-side-block {
+  margin-bottom: 0;
+}
+
+/* ---- 欢迎横幅：轻品牌浅底 + 左侧色条，去掉渐变纹理与装饰圆环 ---- */
+.dsh-overview {
+  margin: 0;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+  overflow: hidden;
+}
+
+.dsh-overview .dsh-hero {
+  margin: 0;
+  padding: 22px 24px;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  position: relative;
+  overflow: hidden;
+}
+
+.dsh-overview .dsh-hero::before {
+  content: '';
+  display: block;
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--lx-primary);
+}
+
+.dsh-overview .dsh-hero::after {
+  display: none;
+}
+
+.dsh-hero-title {
+  font-size: var(--lx-font-xl);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--lx-text-1);
+  letter-spacing: 0;
+}
+
+.dsh-hero-desc {
+  margin-top: 6px;
+  font-size: var(--lx-font-sm);
+  line-height: 1.6;
+  color: var(--lx-text-2);
+}
+
+.dsh-hero-side {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.dsh-hero-chip {
+  font-size: var(--lx-font-sm);
+  color: var(--lx-text-2);
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.dsh-hero-chip-muted {
+  color: var(--lx-text-3);
+  font-size: var(--lx-font-xs);
+}
+
+/* ---- KPI 指标卡：独立成排，白卡 + 细边框 + 柔和悬浮 ---- */
+.dsh-kpi-row {
+  gap: 16px;
+}
+
+.dsh-stat {
+  padding: 18px 20px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+  transition:
+    border-color var(--lx-transition-base),
+    box-shadow var(--lx-transition-base),
+    transform var(--lx-transition-base);
+}
+
+.dsh-stat:hover {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-primary-200);
+  box-shadow: var(--lx-shadow-card-hover);
+  transform: translateY(-1px);
+}
+
+.dsh-stat-top {
+  min-height: 18px;
+  margin-bottom: 10px;
+}
+
+.dsh-stat-hint {
+  font-size: 12px;
+  color: var(--lx-text-3);
+}
+
+.dsh-stat-value {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0;
+}
+
+.dsh-stat-label {
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--lx-text-2);
+}
+
+.dsh-stat-dot {
+  width: 7px;
+  height: 7px;
+}
+
+/* ---- 统一面板卡片 ---- */
+.dsh-panel {
+  padding: 18px 20px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-lg);
+  box-shadow: var(--lx-shadow-card);
+}
+
+.dsh-panel-head {
+  margin-bottom: 14px;
+}
+
+.dsh-panel-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--lx-text-1);
+}
+
+/* 所有面板标题统一品牌色竖条，不再按业务域换色 */
+.dsh-panel-title::before {
+  width: 3px;
+  height: 14px;
+  margin-right: 9px;
+  border-radius: var(--lx-radius-full);
+  background: var(--lx-primary);
+}
+
+.dsh-panel-more {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+
+/* ---- 趋势图独立卡片 ---- */
+.dsh-trend-panel {
+  padding: 18px 20px 10px;
+}
+
+.dsh-trend-panel .dsh-panel-head {
+  margin-bottom: 4px;
+}
+
+/* ---- 今日状态：两卡等高，头部与内容留白统一 ---- */
+.dsh-today-row {
+  align-items: stretch;
+}
+
+.dsh-today-row > .arco-col {
+  display: flex;
+}
+
+.dsh-today-row .dsh-panel {
+  width: 100%;
+  padding: 18px 20px;
+}
+
+.dsh-today-row .dsh-panel-head {
+  margin-bottom: 12px;
+}
+
+.dsh-today {
+  padding: 4px 0 0;
+}
+
+.dsh-today-label {
+  letter-spacing: 0;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+
+.dsh-today-value {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.dsh-today-value.is-text {
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
+  line-height: 28px;
+}
+
+/* ---- 审批 / 公告 / 通知列表 ---- */
+.dsh-feed-tabs {
+  margin-bottom: 10px;
+}
+
+.dsh-feed-item {
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: var(--lx-radius-sm);
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+.dsh-feed-item:hover {
+  background: var(--lx-primary-light);
+}
+
+.dsh-feed-item:active {
+  background: var(--lx-primary-bg);
+}
+
+.dsh-feed-dot {
+  width: 6px;
+  height: 6px;
+  margin: 0 4px;
+}
+
+.dsh-feed-title {
+  font-size: var(--lx-font-sm);
+  font-weight: 500;
+  color: var(--lx-text-1);
+}
+
+.dsh-feed-meta {
+  margin-top: 3px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+
+/* ---- 右列：紧凑间距与统一卡片内边距 ---- */
+.dsh-side .dsh-panel {
+  padding: 16px;
+}
+
+.dsh-side .dsh-panel-head {
+  margin-bottom: 12px;
+}
+
+.dsh-side .dsh-panel-title {
+  font-size: 14px;
+}
+
+/* ---- 快捷入口：浅色图标底 + 同色图标，去掉高饱和渐变与重投影 ---- */
+.dsh-quick-grid.is-side {
+  gap: 10px;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item {
+  padding: 14px 8px 12px;
+  background: var(--lx-bg-card);
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-md);
+  box-shadow: none;
+  transition:
+    border-color var(--lx-transition-base),
+    background-color var(--lx-transition-base);
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item:hover {
+  background: var(--lx-bg-hover);
+  border-color: var(--lx-primary-200);
+  box-shadow: none;
+  transform: none;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-ic {
+  width: 38px;
+  height: 38px;
+  font-size: 18px;
+  border-radius: var(--lx-radius-sm);
+  background: var(--quick-soft);
+  color: var(--quick-color, var(--lx-primary));
+  box-shadow: none;
+  transition: none;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item:hover .dsh-quick-ic {
+  transform: none;
+  box-shadow: none;
+}
+
+.dsh-quick-item[data-tone='0'] { --quick-color: var(--lx-quick-1); }
+.dsh-quick-item[data-tone='1'] { --quick-color: var(--lx-quick-2); }
+.dsh-quick-item[data-tone='2'] { --quick-color: var(--lx-quick-3); }
+.dsh-quick-item[data-tone='3'] { --quick-color: var(--lx-quick-4); }
+.dsh-quick-item[data-tone='4'] { --quick-color: var(--lx-quick-5); }
+.dsh-quick-item[data-tone='5'] { --quick-color: var(--lx-quick-6); }
+
+.dsh-quick-label {
+  font-weight: 500;
+  color: var(--lx-text-1);
+}
+
+/* ---- 右列本周考勤 2x2 ---- */
+.dsh-side .dsh-kpi {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 10px;
+  padding: 2px 0;
+}
+
+.dsh-side .dsh-kpi-divider {
+  display: none;
+}
+
+.dsh-side .dsh-kpi-item {
+  text-align: left;
+  min-width: 0;
+}
+
+.dsh-side .dsh-kpi-value {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.dsh-side .dsh-kpi-label {
+  margin-top: 4px;
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-3);
+}
+
+/* ---- 部门环形图 ---- */
+.dsh-donut-wrap {
+  margin: 2px auto 12px;
+}
+
+.dsh-donut-legend {
+  gap: 8px;
+}
+
+.dsh-donut-legend-row {
+  font-size: var(--lx-font-xs);
+  color: var(--lx-text-2);
+}
+
+/* ---- 响应式：中等宽度右列两列并排，小屏单列 ---- */
+@media (max-width: 1180px) {
+  .dsh-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dsh-side {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 1180px) {
+  /* 右列折叠为两列时，最后一块若落单则占满整行，避免右侧留空 */
+  .dsh-side > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .dsh-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dsh-overview .dsh-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 18px 18px 18px 20px;
+  }
+
+  .dsh-hero-title {
+    font-size: 18px;
+  }
+
+  .dsh-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .dsh-stat {
+    padding: 14px 16px;
+  }
+
+  .dsh-stat-value {
+    font-size: 26px;
+  }
+
+  .dsh-panel,
+  .dsh-today-row .dsh-panel {
+    padding: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsh-stat,
+  .dsh-quick-grid.is-side .dsh-quick-item {
+    transition: none;
+  }
+
+  .dsh-stat:hover {
+    transform: none;
+  }
+}
+
+/* 岗位管理：名称列左对齐，与序号/人数/操作列形成清晰阅读顺序 */
+.position-list .arco-table-th:nth-child(2),
+.position-list .arco-table-td:nth-child(2) {
+  text-align: left;
+}
+
+/* ============================================================
+   列表页头部重排（2026-12-19）
+   搜索字段、查询/重置、主操作合并为同一行，避免：
+   - 字段与查询按钮之间出现整行空白
+   - 主操作单独占一条灰色工具栏，页面被切成多段
+   ============================================================ */
+.pro-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--lx-border-2);
+  background: var(--lx-bg-card);
+}
+
+.pro-header .pro-search-section {
+  flex: 1 1 480px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.pro-header .pro-toolbar {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin-left: auto;
+  padding: 0;
+  gap: 8px;
+  border: none;
+  background: transparent;
+}
+
+.pro-header .lx-search-form,
+.pro-header .lx-search-form-inline {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+}
+
+/* 字段按内容宽度排布，查询/重置紧跟字段，不再被推到整行最右侧 */
+.pro-header .lx-search-form-inline .lx-search-fields {
+  flex: 0 1 auto;
+}
+
+.pro-header .lx-search-actions {
+  margin-left: 0;
+  padding-top: 0;
+  align-self: flex-end;
+}
+
+@media (max-width: 760px) {
+  .pro-header {
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .pro-header .pro-search-section {
+    flex-basis: 100%;
+  }
+
+  .pro-header .pro-toolbar {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+}
+
+/* ============================================================
+   按钮去阴影（2026-12-19）
+   统一为扁平实色按钮：去掉主按钮品牌柔光与打卡按钮 hover 投影，
+   避免整页按钮浮在卡片上显得突兀
+   ============================================================ */
+.arco-btn,
+.arco-btn:not(.arco-btn-disabled),
+.arco-btn-primary:not(.arco-btn-disabled),
+.arco-btn-primary:not(.arco-btn-disabled):hover,
+.arco-btn-primary:not(.arco-btn-disabled):active,
+.arco-btn-primary.punch-btn:not(:disabled):not(.is-done),
+.arco-btn-primary.punch-btn:not(:disabled):not(.is-done):hover,
+.arco-btn-primary.punch-btn-out:not(:disabled):not(.is-done),
+.arco-btn-primary.punch-btn-out:not(:disabled):not(.is-done):hover {
+  box-shadow: none;
+}
+
+.arco-btn-primary:not(.arco-btn-disabled) {
+  background: var(--lx-primary);
+  border: none;
+}
+
+.arco-btn-primary:not(.arco-btn-disabled):hover {
+  background: var(--lx-primary-hover);
+}
+
+.arco-btn-primary:not(.arco-btn-disabled):active {
+  background: var(--lx-primary-active);
+}
+
+.arco-btn-status-danger.arco-btn-primary:not(.arco-btn-disabled) {
+  background: var(--lx-danger);
+}
+
+.arco-btn-status-danger.arco-btn-primary:not(.arco-btn-disabled):hover {
+  background: var(--lx-danger-hover);
+}
+
+.arco-btn-status-danger.arco-btn-primary:not(.arco-btn-disabled):active {
+  background: var(--lx-danger-active);
+}
+
+/* ============================================================
+   全局扁平化（2026-12-19）
+   方向：去掉浮起感，靠细边框、底色和留白区分层级
+   - 卡片/面板/壳层不再投影，圆角收小一档
+   - 侧栏、顶栏、页签与内容区贴合排布，不再悬浮在渐变底上
+   - 工作台欢迎区改纯卡片底 + 左侧色条
+   ============================================================ */
+:root,
+[data-theme='dark'] {
+  --lx-shadow-card: none;
+  --lx-shadow-card-hover: none;
+  --lx-shadow-brand: none;
+  --lx-radius-xs: 4px;
+  --lx-radius-sm: 6px;
+  --lx-radius-md: 8px;
+  --lx-radius-lg: 10px;
+  --lx-radius-xl: 12px;
+}
+
+.app-layout {
+  gap: 0;
+  padding: 0;
+  background: var(--lx-bg-page);
+}
+
+.app-sider {
+  height: 100dvh;
+  border: none;
+  border-right: 1px solid var(--lx-border-1);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.app-main {
+  border-radius: 0;
+  background: var(--lx-bg-page);
+}
+
+.app-header {
+  border-bottom: 1px solid var(--lx-border-2);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.app-content {
+  background: var(--lx-bg-page);
+  border-radius: 0;
+}
+
+.pro-card,
+.arco-card,
+.dsh-panel,
+.dsh-overview,
+.dsh-stat,
+.dsh-side .dsh-panel {
+  box-shadow: none;
+}
+
+.dsh-overview {
+  background: var(--lx-bg-card);
+}
+
+.dsh-stat:hover {
+  transform: none;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-ic {
+  background: var(--lx-bg-secondary);
+}
+
+/* 弹层保留极轻投影，保证浮层与页面仍能区分 */
+.arco-modal,
+.arco-select-popup,
+.arco-picker-container {
+  box-shadow: var(--lx-shadow-dropdown);
+}
+
+/* ============================================================
+   扁平化收口（2026-12-19）
+   把所有渐变 token 收敛为纯色、清掉残留硬编码阴影和悬浮位移，
+   让全局只靠「底色 + 1px 边框 + 间距」表达层级
+   ============================================================ */
+:root,
+[data-theme='dark'] {
+  --lx-primary-gradient: var(--lx-primary);
+  --lx-primary-gradient-hover: var(--lx-primary-hover);
+  --lx-primary-gradient-soft: var(--lx-primary-bg);
+  --lx-bg-gradient: var(--lx-bg-page);
+  --lx-bg-page-gradient: var(--lx-bg-page);
+  --lx-sider-logo-bg: var(--lx-primary);
+  --lx-quick-1-soft: var(--lx-bg-secondary);
+  --lx-quick-2-soft: var(--lx-bg-secondary);
+  --lx-quick-3-soft: var(--lx-bg-secondary);
+  --lx-quick-4-soft: var(--lx-bg-secondary);
+  --lx-quick-5-soft: var(--lx-bg-secondary);
+  --lx-quick-6-soft: var(--lx-bg-secondary);
+  --lx-shadow-dropdown: 0 2px 8px rgba(23, 32, 84, 0.08);
+  --lx-shadow-modal: 0 8px 24px rgba(23, 32, 84, 0.12);
+}
+
+.dsh-quick-ic,
+.dsh-quick-grid.is-side .dsh-quick-item,
+.dsh-quick-grid.is-side .dsh-quick-ic,
+.appr-flow-node--active,
+.my-schedule-stat:hover,
+.my-schedule-stat--today {
+  box-shadow: none;
+}
+
+.dsh-quick-grid.is-side .dsh-quick-item:hover,
+.dsh-quick-grid.is-side .dsh-quick-item:hover .dsh-quick-ic,
+.dsh-overview .dsh-stat:hover {
+  transform: none;
+}
+
+.punch-quick-ic,
+.side-logo-icon {
+  background: var(--lx-primary);
+  box-shadow: none;
+}
+
+/* ============================================================
+   Ant Design Pro 风格低饱和克制优化（2026-12-20）
+   在现有扁平化基础上降低色彩饱和度与视觉噪音：
+   - 主色收敛为稳重的企业蓝，中性灰背景/边框替代蓝紫底色
+   - 表头去品牌下划线、去斑马纹，回归 Ant Pro 的白底 + 浅灰表头
+   - 页面标题与面板标题去掉装饰竖条，层级靠字号和字重
+   - 控件圆角、头部高度、内容留白按中后台高密度阅读习惯收紧
+   ============================================================ */
+:root:not([data-accent]),
+[data-accent='teal'] {
+  --lx-primary: #2563eb;
+  --lx-primary-hover: #1d4ed8;
+  --lx-primary-active: #1e40af;
+  --lx-primary-bg: rgba(37, 99, 235, 0.08);
+  --lx-primary-bg-hover: rgba(37, 99, 235, 0.12);
+  --lx-primary-light: #eff6ff;
+  --lx-primary-weak: rgba(37, 99, 235, 0.16);
+  --lx-primary-50: #eff6ff;
+  --lx-primary-100: #dbeafe;
+  --lx-primary-200: #bfdbfe;
+  --lx-primary-300: #93c5fd;
+  --lx-primary-400: #60a5fa;
+  --lx-primary-500: #3b82f6;
+  --lx-primary-600: #2563eb;
+  --lx-primary-700: #1d4ed8;
+  --lx-primary-800: #1e40af;
+  --lx-primary-900: #1e3a8a;
+  --lx-accent-from: #2563eb;
+  --lx-accent-to: #2563eb;
+  --lx-info-bg: rgba(37, 99, 235, 0.08);
+
+  --lx-success: #16a34a;
+  --lx-success-bg: rgba(22, 163, 74, 0.08);
+  --lx-success-light: #f0fdf4;
+  --lx-success-text: #15803d;
+  --lx-danger: #dc2626;
+  --lx-danger-hover: #b91c1c;
+  --lx-danger-active: #991b1b;
+  --lx-danger-bg: rgba(220, 38, 38, 0.08);
+  --lx-danger-light: #fef2f2;
+  --lx-danger-text: #b91c1c;
+  --lx-warning: #d97706;
+  --lx-warning-bg: rgba(217, 119, 6, 0.08);
+  --lx-warning-light: #fffbeb;
+  --lx-warning-text: #b45309;
+
+  --lx-text-1: #1f2329;
+  --lx-text-2: #4e5969;
+  --lx-text-3: #86909c;
+  --lx-text-4: #a9aeb8;
+
+  --lx-bg-page: #f5f6f8;
+  --lx-bg-card: #ffffff;
+  --lx-bg-hover: #f7f8fa;
+  --lx-bg-active: rgba(37, 99, 235, 0.06);
+  --lx-bg-secondary: #fafafa;
+  --lx-bg-tertiary: #f2f3f5;
+  --lx-bg-soft: #fbfbfc;
+  --lx-border-1: #e5e7eb;
+  --lx-border-2: #eef0f2;
+  --lx-border-3: #d9dde3;
+
+  --lx-sider-bg: #ffffff;
+  --lx-sider-bg-hover: #f5f6f8;
+  --lx-sider-bg-active: #eff4ff;
+  --lx-sider-text: #4e5969;
+  --lx-sider-text-hover: #1f2329;
+  --lx-sider-text-active: #1d4ed8;
+  --lx-sider-border: #eef0f2;
+  --lx-sider-group-text: #86909c;
+  --lx-sider-gradient: #ffffff;
+  --lx-header-bg: #ffffff;
+  --lx-tabs-bg: #ffffff;
+
+  /* 快捷入口统一品牌蓝，减少工作台彩虹色噪音 */
+  --lx-quick-1: #2563eb;
+  --lx-quick-2: #2563eb;
+  --lx-quick-3: #2563eb;
+  --lx-quick-4: #2563eb;
+  --lx-quick-5: #2563eb;
+  --lx-quick-6: #2563eb;
+
+  --lx-radius-2xs: 2px;
+  --lx-radius-xs: 4px;
+  --lx-radius-sm: 6px;
+  --lx-radius-md: 8px;
+  --lx-radius-lg: 8px;
+  --lx-radius-xl: 10px;
+
+  --lx-header-height: 56px;
+  --lx-tabs-height: 38px;
+  --lx-header-padding-x: 20px;
+  --lx-content-padding: 20px 24px;
+  --lx-shadow-dropdown: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --lx-shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+[data-theme='dark']:not([data-accent]),
+[data-theme='dark'][data-accent='teal'] {
+  --lx-primary: #2563eb;
+  --lx-primary-hover: #1d4ed8;
+  --lx-primary-active: #1e40af;
+  --lx-primary-50: #0d1a33;
+  --lx-primary-100: #12264d;
+  --lx-primary-200: #1a3a73;
+  --lx-primary-300: #1e4fa3;
+  --lx-primary-400: #2563eb;
+  --lx-primary-500: #3b82f6;
+  --lx-primary-600: #60a5fa;
+  --lx-primary-700: #93c5fd;
+  --lx-primary-800: #bfdbfe;
+  --lx-primary-900: #dbeafe;
+  --lx-primary-light: #14243d;
+  --lx-primary-bg: rgba(59, 130, 246, 0.16);
+  --lx-primary-bg-hover: rgba(59, 130, 246, 0.22);
+  --lx-primary-weak: rgba(59, 130, 246, 0.28);
+  --lx-accent-from: #2563eb;
+  --lx-accent-to: #2563eb;
+  --lx-text-1: #f5f5f5;
+  --lx-text-2: #d9d9d9;
+  --lx-text-3: #a6a6a6;
+  --lx-text-4: #737373;
+  --lx-bg-page: #141414;
+  --lx-bg-card: #1f1f1f;
+  --lx-bg-hover: #262626;
+  --lx-bg-secondary: #1a1a1a;
+  --lx-bg-tertiary: #262626;
+  --lx-bg-soft: #181818;
+  --lx-border-1: #303030;
+  --lx-border-2: #2a2a2a;
+  --lx-border-3: #424242;
+  --lx-sider-bg: #141414;
+  --lx-sider-bg-hover: #1f1f1f;
+  --lx-sider-bg-active: rgba(59, 130, 246, 0.18);
+  --lx-sider-text: #d9d9d9;
+  --lx-sider-text-hover: #ffffff;
+  --lx-sider-text-active: #93c5fd;
+  --lx-sider-border: #303030;
+  --lx-sider-gradient: #141414;
+  --lx-header-bg: #141414;
+  --lx-tabs-bg: #141414;
+  --lx-shadow-dropdown: 0 2px 10px rgba(0, 0, 0, 0.45);
+  --lx-shadow-modal: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* 页面标题：去掉左侧装饰条，回归简洁标题 */
+.page-header {
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.page-title {
+  padding-left: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--lx-text-1);
+}
+
+.page-title::before {
+  display: none;
+}
+
+.page-subtitle {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--lx-text-3);
+}
+
+/* 工作台与业务面板：去掉装饰竖条，靠标题字重区分 */
+.dsh-overview .dsh-hero::before,
+.dsh-panel-title::before,
+.punch-section-bar {
+  display: none;
+}
+
+.dsh-panel-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dsh-hero-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dsh-panel {
+  padding: 16px 18px;
+}
+
+.dsh-side .dsh-panel {
+  padding: 14px 16px;
+}
+
+.dsh-stat {
+  padding: 16px 18px;
+}
+
+.dsh-stat-value {
+  font-size: 28px;
+}
+
+/* 外壳：纯白顶栏与页签栏，中性分隔线 */
+.app-header {
+  background: var(--lx-header-bg);
+  border-bottom: 1px solid var(--lx-border-1);
+}
+
+.page-tabs {
+  background: var(--lx-tabs-bg);
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+.app-sider {
+  background: var(--lx-sider-bg);
+  border-right: 1px solid var(--lx-sider-border);
+}
+
+.side-logo {
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+/* 表格：Ant Design Pro 白底 + 浅灰表头，去掉品牌下划线与斑马纹 */
+.arco-table-th {
+  background: var(--lx-bg-secondary);
+  color: var(--lx-text-2);
+  font-weight: 500;
+  font-size: 13px !important;
+  border-bottom: 1px solid var(--lx-border-1) !important;
+  box-shadow: none !important;
+  padding: 11px 16px;
+}
+
+.arco-table-th:hover {
+  background: var(--lx-bg-tertiary);
+}
+
+.arco-table-td {
+  padding: 11px 16px;
+  font-size: 13px !important;
+  color: var(--lx-text-1);
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+.arco-table-body tr:nth-child(even) .arco-table-td {
+  background: transparent;
+}
+
+.arco-table-body tr:hover .arco-table-td {
+  background: var(--lx-bg-hover) !important;
+}
+
+.arco-table-body tr.arco-table-row-checked .arco-table-td {
+  background: var(--lx-primary-bg) !important;
+}
+
+.arco-table-container {
+  border-radius: var(--lx-radius-md);
+}
+
+/* 卡片与列表头：降低装饰感 */
+.arco-card {
+  border-radius: var(--lx-radius-lg);
+  border-color: var(--lx-border-1);
+}
+
+.arco-card .arco-card-header {
+  padding: 14px 18px 0;
+}
+
+.arco-card-header .arco-card-header-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--lx-text-1);
+}
+
+.pro-card {
+  border-radius: var(--lx-radius-lg);
+}
+
+.pro-header {
+  padding: 12px 16px;
+  gap: 8px 12px;
+}
+
+.pro-card--tabs {
+  padding: 2px 18px 18px;
+}
+
+/* 输入 / 选择控件：白底细灰边，聚焦才出现品牌色 */
+.arco-input-inner-wrapper,
+.arco-textarea-wrapper,
+.arco-select-view,
+.arco-picker,
+.arco-input-tag,
+.arco-mentions {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-border-3);
+  border-radius: var(--lx-radius-sm);
+}
+
+.arco-input-inner-wrapper:hover,
+.arco-textarea-wrapper:hover,
+.arco-select-view:hover,
+.arco-picker:hover,
+.arco-input-tag:hover,
+.arco-mentions:hover {
+  border-color: var(--lx-primary);
+  background: var(--lx-bg-card);
+}
+
+/* 按钮高度与 Ant Pro 默认一致 */
+.arco-btn-size-default {
+  height: 32px;
+  padding: 0 15px;
+}
+
+/* 工作台快捷入口统一为品牌蓝图标，低饱和不抢眼 */
+.dsh-quick-grid.is-side .dsh-quick-ic {
+  color: var(--lx-primary);
+  background: var(--lx-primary-bg);
+}
+
+.dsh-quick-item[data-tone] {
+  --quick-color: var(--lx-primary);
+}
+
+/* 部门列表：名称列左对齐并限制在列宽内，长部门名省略显示，避免溢出压到负责人列 */
+.department-list .arco-table-th:first-child,
+.department-list .arco-table-td:first-child {
+  text-align: left;
+  padding-left: 24px;
+}
+
+.department-list .arco-table-td:first-child .arco-table-cell {
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ============================================================
+   左侧导航 Ant Design Pro 风格整理（2026-12-21）
+   - 宽度、图标、行高、缩进统一到中后台导航密度
+   - 业务域头作为一级分组，页面项以浅色底 + 品牌文字表示选中
+   - 去掉左侧装饰竖条与多余分隔，保持安静
+   ============================================================ */
+:root:not([data-accent]),
+[data-accent='teal'] {
+  --lx-sider-width: 232px;
+  --lx-sider-collapsed-width: 64px;
+}
+
+[data-theme='dark']:not([data-accent]),
+[data-theme='dark'][data-accent='teal'] {
+  --lx-sider-width: 232px;
+  --lx-sider-collapsed-width: 64px;
+}
+
+.app-sider {
+  background: var(--lx-sider-bg);
+  border-right: 1px solid var(--lx-border-2);
+}
+
+.side-logo {
+  height: var(--lx-header-height);
+  padding: 0 16px;
+  gap: 10px;
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+.side-logo-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--lx-radius-sm);
+  font-size: 14px;
+}
+
+.side-logo-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--lx-text-1);
+}
+
+/* 搜索入口做成 Ant Pro 风格的输入框轮廓，不再像一条灰底菜单项 */
+.side-search {
+  height: 32px;
+  margin: 10px 12px 6px;
+  padding: 0 10px;
+  gap: 8px;
+  border: 1px solid var(--lx-border-1);
+  border-radius: var(--lx-radius-sm);
+  background: var(--lx-bg-secondary);
+  color: var(--lx-text-3);
+  font-size: 12px;
+}
+
+.side-search:hover {
+  background: var(--lx-bg-card);
+  border-color: var(--lx-border-3);
+  color: var(--lx-text-2);
+}
+
+.side-search-kbd {
+  padding: 0 5px;
+  border-color: var(--lx-border-1);
+  background: var(--lx-bg-card);
+  color: var(--lx-text-3);
+  line-height: 16px;
+}
+
+.side-menu {
+  padding: 6px 10px 12px;
+}
+
+.side-domain + .side-domain {
+  margin-top: 4px;
+}
+
+.side-domain-head {
+  min-height: 34px;
+  padding: 6px 10px;
+  gap: 9px;
+  border-radius: var(--lx-radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--lx-text-2);
+}
+
+.side-domain-head:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-text-1);
+}
+
+.side-domain-head.open,
+.side-domain-head.in-active-domain {
+  color: var(--lx-text-1);
+}
+
+.side-domain-head.is-link.active {
+  border-radius: var(--lx-radius-sm);
+  background: var(--lx-sider-bg-active);
+  color: var(--lx-primary-700);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sd-icon {
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+  opacity: 0.9;
+}
+
+.sd-arrow {
+  color: var(--lx-text-4);
+  font-size: 10px;
+}
+
+.side-domain-body {
+  padding: 2px 0 4px;
+}
+
+.side-item {
+  min-height: 34px;
+  padding: 6px 10px 6px 35px;
+  margin: 1px 0;
+  border-radius: var(--lx-radius-sm);
+  font-size: 13px;
+  color: var(--lx-text-2);
+}
+
+.side-item:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-text-1);
+}
+
+.side-item.active {
+  background: var(--lx-sider-bg-active);
+  color: var(--lx-primary-700);
+  font-weight: 500;
+}
+
+/* 选中态交给浅品牌底，去掉左侧竖条，减少视觉噪音 */
+.side-item.active::before {
+  display: none;
+}
+
+.side-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  line-height: 16px;
+  font-size: 10px;
+  background: var(--lx-primary);
+}
+
+.side-footer {
+  padding: 10px 14px;
+  gap: 10px;
+  border-top: 1px solid var(--lx-border-2);
+  background: var(--lx-sider-bg);
+}
+
+.side-user-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.side-logout-btn {
+  padding: 6px;
+  border-radius: var(--lx-radius-sm);
+  color: var(--lx-text-3);
+}
+
+.side-logout-btn:hover {
+  color: var(--lx-danger);
+  background: var(--lx-danger-bg);
+}
+
+/* 折叠态：域图标居中，当前域用浅品牌底标识 */
+.app-sider.collapsed .side-logo {
+  padding: 0;
+  justify-content: center;
+}
+
+.app-sider.collapsed .side-domain-head {
+  justify-content: center;
+  padding: 10px 0;
+  gap: 0;
+}
+
+.app-sider.collapsed .side-domain-head.in-active-domain,
+.app-sider.collapsed .side-domain-head.is-link.active {
+  background: var(--lx-sider-bg-active);
+  color: var(--lx-primary);
+}
+
+/* 左侧导航精修：域标题/页面层级、域间分隔、缩进对齐、紧凑搜索、收藏置顶 */
+.side-search {
+  height: 30px;
+  margin: 8px 12px 4px;
+  padding: 0 9px;
+}
+
+.side-menu {
+  padding: 8px 10px 12px;
+}
+
+.side-domain + .side-domain {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--lx-border-2);
+}
+
+.side-domain-head {
+  min-height: 32px;
+  padding: 5px 10px;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--lx-text-3);
+}
+
+.side-domain-head:hover,
+.side-domain-head.open,
+.side-domain-head.in-active-domain {
+  color: var(--lx-text-1);
+}
+
+.side-domain-head.in-active-domain .sd-icon,
+.side-domain-head.is-link.active .sd-icon {
+  color: var(--lx-primary);
+}
+
+.side-domain-head.is-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lx-text-2);
+}
+
+.side-domain-head.is-link.active {
+  color: var(--lx-primary-700);
+}
+
+.side-item-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.side-item-row .side-item {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 30px 6px 34px;
+}
+
+.side-pin-btn {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--lx-radius-xs);
+  background: transparent;
+  color: var(--lx-text-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--lx-transition-fast), color var(--lx-transition-fast), background-color var(--lx-transition-fast);
+}
+
+.side-item-row:hover .side-pin-btn,
+.side-pin-btn:focus-visible,
+.side-pin-btn.pinned {
+  opacity: 1;
+}
+
+.side-pin-btn:hover {
+  color: var(--lx-primary);
+  background: var(--lx-primary-bg);
+}
+
+.side-pin-btn.pinned {
+  color: var(--lx-primary);
+}
+
+.side-favorites-title {
+  cursor: default;
+}
+
+.side-favorites-title:hover {
+  background: transparent;
+  color: var(--lx-text-3);
+}
+
+.side-favorites-title .sd-icon {
+  color: var(--lx-text-3);
+}
+
+.app-sider.collapsed .side-favorites {
+  display: none;
+}
+
+/* ============================================================
+   Ant Design Pro 对齐：顶栏/页签/侧栏顶部收敛（2026-12-21）
+   - 顶栏右侧改成无边框 32px 图标按钮，去掉胶囊搜索框
+   - 页签栏改成纯文字 + 2px 下划线选中，不再做色块胶囊
+   - 侧栏搜索收进 Logo 行右侧小图标；域分组去分隔线
+   ============================================================ */
+.menu-toggle-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--lx-radius-sm);
+  color: var(--lx-text-2);
+}
+
+.menu-toggle-btn:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-text-1);
+}
+
+.header-right {
+  gap: 2px;
+}
+
+.header-search-trigger {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  border: none;
+  border-radius: var(--lx-radius-sm);
+  background: transparent;
+}
+
+.header-search-trigger:hover {
+  background: var(--lx-bg-hover);
+  border-color: transparent;
+}
+
+.header-search-trigger:hover svg {
+  color: var(--lx-text-1) !important;
+}
+
+.header-search-text,
+.header-search-kbd {
+  display: none;
+}
+
+.user-info {
+  padding: 4px 8px;
+  border-radius: var(--lx-radius-sm);
+}
+
+.user-info:hover {
+  background: var(--lx-bg-hover);
+}
+
+.page-tabs {
+  height: var(--lx-tabs-height);
+  padding: 0 12px;
+  gap: 2px;
+}
+
+.page-tab {
+  height: 100%;
+  padding: 0 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--lx-text-2);
+}
+
+.page-tab.has-close {
+  padding-right: 26px;
+}
+
+.page-tab:hover {
+  background: transparent;
+  color: var(--lx-primary);
+}
+
+.page-tab.active {
+  background: transparent;
+  border-color: transparent;
+  color: var(--lx-primary);
+  font-weight: 500;
+  box-shadow: inset 0 -2px 0 var(--lx-primary);
+}
+
+.page-tab-dot {
+  display: none;
+}
+
+.page-tab-close {
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--lx-radius-xs);
+  color: var(--lx-text-3);
+}
+
+.page-tab-close:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-danger);
+}
+
+.side-logo {
+  justify-content: space-between;
+  padding: 0 12px 0 16px;
+  gap: 8px;
+}
+
+.side-logo-text {
+  flex: 1;
+}
+
+.side-logo-search-btn {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: none;
+  border-radius: var(--lx-radius-sm);
+  background: transparent;
+  color: var(--lx-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  cursor: pointer;
+  transition: background-color var(--lx-transition-fast), color var(--lx-transition-fast);
+}
+
+.side-logo-search-btn:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-text-1);
+}
+
+.app-sider.collapsed .side-logo {
+  padding: 0;
+}
+
+.side-domain + .side-domain {
+  margin-top: 2px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.side-domain-head {
+  min-height: 36px;
+  padding: 6px 10px;
+  gap: 8px;
+  border-radius: var(--lx-radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lx-text-2);
+}
+
+.side-domain-head.open,
+.side-domain-head.in-active-domain {
+  color: var(--lx-text-1);
+}
+
+.side-domain-head.in-active-domain .sd-icon,
+.side-domain-head.is-link.active .sd-icon {
+  color: var(--lx-primary);
+}
+
+.side-domain-head .sd-arrow {
+  color: var(--lx-text-4);
+}
+
+.side-domain-body {
+  padding: 0 0 2px;
+}
+
+.side-item-row .side-item {
+  min-height: 34px;
+  padding: 6px 30px 6px 34px;
+  border-radius: var(--lx-radius-sm);
+  font-size: 13px;
+}
+
+.side-item-row .side-item.active {
+  background: var(--lx-primary-bg);
+  color: var(--lx-primary);
+  font-weight: 500;
+}
+
+/* ============================================================
+   筛选区对齐 Ant Design Pro：字段按网格排布，查询/重置单独右对齐，
+   主操作放回工具栏左侧，避免展开筛选后按钮与字段交错
+   ============================================================ */
+.pro-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.pro-header .pro-search-section {
+  flex: none;
+  width: 100%;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--lx-border-2);
+  background: var(--lx-bg-card);
+}
+
+.pro-header .pro-toolbar {
+  width: 100%;
+  min-height: 44px;
+  margin-left: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--lx-border-2);
+  background: var(--lx-bg-card);
+  justify-content: space-between;
+}
+
+.pro-header .lx-search-form,
+.pro-header .lx-search-form-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 16px;
+  width: 100%;
+}
+
+.pro-header .lx-search-fields {
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px 16px;
+  align-items: end;
+}
+
+.pro-header .lx-search-item {
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+}
+
+.pro-header .lx-search-item:has(.lx-search-field-wrap[data-type='range']) {
+  grid-column: span 2;
+}
+
+.pro-header .lx-search-field-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pro-header .lx-search-control {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.pro-header .lx-search-actions {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-top: 0;
+  align-self: flex-end;
+  justify-content: flex-end;
+}
+
+.pro-header .lx-search-active {
+  flex: 1 0 100%;
+  margin-top: 2px;
+}
+
+@media (max-width: 760px) {
+  .pro-header .lx-search-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .pro-header .lx-search-item:has(.lx-search-field-wrap[data-type='range']) {
+    grid-column: auto;
+  }
+}
+
+/* 筛选网格修正：内联模式也要占满整行，避免 auto-fill 网格被收缩成两列 */
+.pro-header .lx-search-form .lx-search-fields,
+.pro-header .lx-search-form-inline .lx-search-fields {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px 16px;
+}
+
+@media (max-width: 760px) {
+  .pro-header .lx-search-form .lx-search-fields,
+  .pro-header .lx-search-form-inline .lx-search-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================
+   页签栏重新设计（2026-12-21）：Ant Pro 多页签风格
+   白底条 + 30px 轻量页签，选中态用浅品牌底 + 品牌文字，
+   不使用下划线/胶囊边框，保持安静且层级明确
+   ============================================================ */
+.page-tabs {
+  height: 40px;
+  padding: 0 12px;
+  gap: 6px;
+  background: var(--lx-tabs-bg);
+  border-bottom: 1px solid var(--lx-border-2);
+}
+
+.page-tabs-scroll {
+  gap: 4px;
+  align-items: center;
+}
+
+.page-tab-wrap {
+  height: 100%;
+  align-items: center;
+}
+
+.page-tab {
+  height: 30px;
+  padding: 0 12px;
+  gap: 6px;
+  border: none;
+  border-radius: var(--lx-radius-sm);
+  background: transparent;
+  color: var(--lx-text-2);
+  font-size: 13px;
+  line-height: 1;
+  box-shadow: none;
+  transition: background-color var(--lx-transition-fast), color var(--lx-transition-fast);
+}
+
+.page-tab.has-close {
+  padding-right: 28px;
+}
+
+.page-tab:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-text-1);
+}
+
+.page-tab.active {
+  background: var(--lx-primary-bg);
+  border: none;
+  color: var(--lx-primary);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.page-tab-dot {
+  display: none;
+}
+
+.page-tab-label {
+  max-width: 140px;
+}
+
+.page-tab-close {
+  right: 5px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--lx-radius-xs);
+  color: var(--lx-text-3);
+}
+
+.page-tab-close:hover {
+  background: var(--lx-primary-bg);
+  color: var(--lx-danger);
+}
+
+.page-tabs-actions {
+  height: 22px;
+  padding-left: 6px;
+  border-left: 1px solid var(--lx-border-2);
+}
+
+.page-tabs-more-btn,
+.page-tabs-nav-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--lx-radius-sm);
+  background: transparent;
+  color: var(--lx-text-3);
+}
+
+.page-tabs-more-btn:hover,
+.page-tabs-nav-btn:hover {
+  background: var(--lx-bg-hover);
+  border: none;
+  color: var(--lx-text-1);
+}
+
+/* 筛选控件撑满网格单元，避免固定宽度导致列内大片空白 */
+.pro-header .lx-search-form .lx-search-fields,
+.pro-header .lx-search-form-inline .lx-search-fields {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px 16px;
+}
+
+.pro-header .lx-search-field-wrap .lx-search-control {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.pro-header .lx-search-item {
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .pro-header .lx-search-form .lx-search-fields,
+  .pro-header .lx-search-form-inline .lx-search-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 筛选区宽度修正：固定列数 + 控件撑满，避免输入框被压窄、列间出现大块空白 */
+.pro-header .lx-search-form .lx-search-fields,
+.pro-header .lx-search-form-inline .lx-search-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 20px;
+  width: 100%;
+  flex: 1 1 100%;
+}
+
+.pro-header .lx-search-item {
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.pro-header .lx-search-item-control {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+
+.pro-header .lx-search-field-wrap {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.pro-header .lx-search-field-wrap .lx-search-control,
+.pro-header .lx-search-field-wrap[data-type='range'] .lx-search-control,
+.pro-header .lx-search-field-wrap[data-type='employee'] .lx-search-control {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.pro-header .lx-search-actions {
+  margin-left: auto;
+  padding-top: 2px;
+}
+
+@media (max-width: 1280px) {
+  .pro-header .lx-search-form .lx-search-fields,
+  .pro-header .lx-search-form-inline .lx-search-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .pro-header .lx-search-form .lx-search-fields,
+  .pro-header .lx-search-form-inline .lx-search-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pro-header .lx-search-form .lx-search-fields,
+  .pro-header .lx-search-form-inline .lx-search-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .pro-header .lx-search-item:has(.lx-search-field-wrap[data-type='range']) {
+    grid-column: auto;
+  }
 }

@@ -1,7 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
+import { DistributedLockService } from '../common/distributed-lock.service';
+import { runWithCronLock } from '../common/cron-lock';
 
 /**
  * 审批事件补偿服务（事务外事件最终一致性保障）
@@ -21,20 +23,23 @@ export class ApprovalReconcilerService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly lockService?: DistributedLockService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES)
   async handleCron() {
-    try {
-      const count = await this.reconcileRecent(1);
-      if (count > 0) {
-        this.logger.log(`[reconciler] 重发 ${count} 个终态审批事件`);
+    await runWithCronLock(this.lockService, 'cron:approval-reconciler', this.logger, async () => {
+      try {
+        const count = await this.reconcileRecent(1);
+        if (count > 0) {
+          this.logger.log(`[reconciler] 重发 ${count} 个终态审批事件`);
+        }
+      } catch (err) {
+        this.logger.error(
+          `[reconciler] 补偿任务失败: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
-    } catch (err) {
-      this.logger.error(
-        `[reconciler] 补偿任务失败: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    });
   }
 
   /**

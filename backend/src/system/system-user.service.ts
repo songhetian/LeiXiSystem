@@ -530,10 +530,15 @@ export class SystemUserService {
   }
 
   async listPositions() {
-    return this.prisma.position.findMany({
+    const rows = await this.prisma.position.findMany({
       orderBy: { id: 'asc' },
-      select: { id: true, name: true },
+      select: { id: true, name: true, _count: { select: { employees: true } } },
     });
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      employeeCount: row._count.employees,
+    }));
   }
 
   async createPosition(dto: { name: string }) {

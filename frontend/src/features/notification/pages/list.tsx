@@ -1,7 +1,7 @@
 'use client';
 
 import { notifyError } from '@/lib/request';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Message,
@@ -14,6 +14,7 @@ import {
   Input,
   Select,
   Radio,
+  Pagination,
 } from '@arco-design/web-react';
 import { IconRight } from '@arco-design/web-react/icon';
 import PageContainer from '@/components/PageContainer';
@@ -25,7 +26,13 @@ import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { fetchAllPages } from '@/lib/fetch-all';
 import { formatDateTime } from '@/lib/format';
-import { notificationTypeMeta, notificationTargetPath } from '@/lib/notification-meta';
+import {
+  notificationTypeMeta,
+  notificationTargetPath,
+  NOTIFICATION_REFRESH_EVENT,
+  notifyNotificationChanged,
+  type NotificationRefreshSource,
+} from '@/lib/notification-meta';
 
 const EMPTY_NOTIFICATIONS: Notification[] = [];
 
@@ -45,15 +52,17 @@ export default function NotificationsPage() {
   const { departments } = useDepartments();
   const [users, setUsers] = useState<SysUser[]>([]);
   const [sendForm] = Form.useForm();
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
 
   // 通知列表
   const { data: listRes, loading, error: listError, revalidate: listRevalidate } = useCachedData<{
     code: number;
     data?: { list: Notification[]; total: number };
   }>(
-    'notification:list:1:50',
+    `notification:list:${page}:${pageSize}`,
     async () => {
-      const res = await notificationApi.list({ page: 1, pageSize: 50 });
+      const res = await notificationApi.list({ page, pageSize });
       return { code: res.code, data: res.data ?? undefined };
     },
     { staleTime: 30_000 },
@@ -78,7 +87,21 @@ export default function NotificationsPage() {
   const refresh = () => {
     void listRevalidate();
     void unreadRevalidate();
+    // 通知中心与顶栏铃铛共用同一份未读状态：本页标记已读/发送后广播刷新
+    notifyNotificationChanged('page');
   };
+
+  // 顶栏下拉或其他入口标记已读后，本页列表与未读数同步刷新
+  useEffect(() => {
+    const onRefresh = (e: Event) => {
+      const source = (e as CustomEvent<{ source?: NotificationRefreshSource }>).detail?.source;
+      if (source === 'page') return;
+      void listRevalidate();
+      void unreadRevalidate();
+    };
+    window.addEventListener(NOTIFICATION_REFRESH_EVENT, onRefresh);
+    return () => window.removeEventListener(NOTIFICATION_REFRESH_EVENT, onRefresh);
+  }, [listRevalidate, unreadRevalidate]);
 
   const openSend = async () => {
     setSendVisible(true);
@@ -98,9 +121,11 @@ export default function NotificationsPage() {
   };
 
   const handleSend = async () => {
+    // 表单校验失败时 Arco 会 reject；不能把它当接口失败再弹一个「发送失败」
+    const values = await sendForm.validate().catch(() => null);
+    if (!values) return;
+    setSendLoading(true);
     try {
-      const values = await sendForm.validate();
-      setSendLoading(true);
       const params: any = {
         title: values.title,
         content: values.content,
@@ -113,12 +138,13 @@ export default function NotificationsPage() {
       if (res.code === 0) {
         Message.success('发送成功');
         setSendVisible(false);
+        setPage(1);
         refresh();
       } else {
         notifyError(res, '发送失败');
       }
     } catch (e) {
-      Message.error('发送失败');
+      notifyError(e, '发送失败');
     } finally {
       setSendLoading(false);
     }
@@ -134,7 +160,7 @@ export default function NotificationsPage() {
         notifyError(res, '操作失败');
       }
     } catch (e) {
-      Message.error('操作失败');
+      notifyError(e, '操作失败');
     }
   };
 
@@ -220,6 +246,17 @@ export default function NotificationsPage() {
             })}
           </div>
         </DataState>
+        {total > pageSize && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+            <Pagination
+              current={page}
+              pageSize={pageSize}
+              total={total}
+              showTotal
+              onChange={(p) => setPage(p)}
+            />
+          </div>
+        )}
       </Card>
 
       {/* 发送通知弹窗 */}

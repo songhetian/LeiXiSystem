@@ -8,6 +8,7 @@ import {
   IconHome,
   IconSafe,
   IconSettings,
+  IconTool,
   IconUser,
 } from '@arco-design/web-react/icon';
 
@@ -37,7 +38,7 @@ import {
  * ## 层级口径
  *
  * - 一级 = 业务域（工作台 / 审批 / 人事 / 考勤 / 报销 / 系统）：小字标题 + 单色图标，
- *   默认全展开、可整域收起；工作台是单项域，标题即直达链接；
+ *   默认只展开当前页面所在域，其余域收起，可手动展开并记住偏好；工作台是单项域，标题即直达链接；
  * - 二级 = 页面（唯一可跳转的节点）。页内 Tab 不再进侧栏，只出现在页面顶部。
  *
  * 合并入口的 `tabs` 同时承担三件事：入口可见性（任一 Tab 有权限即显示）、
@@ -121,17 +122,18 @@ export const NAV_DOMAINS: NavDomain[] = [
     label: '人事',
     icon: <IconUser />,
     items: [
+      { key: 'employee-list', label: '员工列表', path: '/employees', permission: 'employee:view', keywords: '员工 人员 staff' },
       {
         key: 'system-organization',
         label: '组织与岗位',
         path: '/system/organization',
-        keywords: '部门 组织架构 岗位 department position',
+        keywords: '部门 组织架构 岗位 员工标签 标签 department position tag',
         tabs: [
           { key: 'departments', label: '部门管理', permission: 'department:manage' },
           { key: 'positions', label: '岗位管理', permission: 'position:manage' },
+          { key: 'tags', label: '员工标签', permission: 'employee:view' },
         ],
       },
-      { key: 'employee-list', label: '员工列表', path: '/employees', permission: 'employee:view', keywords: '员工 人员 staff' },
       {
         key: 'employee-movements',
         label: '人事异动',
@@ -144,7 +146,13 @@ export const NAV_DOMAINS: NavDomain[] = [
           { key: 'change-logs', label: '变动流水', permission: 'employee:view' },
         ],
       },
-      { key: 'employee-tags', label: '员工标签', path: '/employees/tags', permission: 'employee:view', keywords: '标签 tag' },
+    ],
+  },
+  {
+    key: 'payroll',
+    label: '薪酬绩效',
+    icon: <IconFile />,
+    items: [
       {
         key: 'payroll-manage',
         label: '薪资管理',
@@ -169,29 +177,12 @@ export const NAV_DOMAINS: NavDomain[] = [
         key: 'attendance-mine',
         label: '我的考勤',
         path: '/attendance/mine',
-        keywords: '打卡 签到 排班 补卡 clock schedule makeup',
+        keywords: '打卡 签到 排班 补卡 外勤 外出 出差 clock schedule makeup field work outing trip',
         tabs: [
           { key: 'punch', label: '打卡', permission: 'attendance:view' },
           { key: 'my-schedule', label: '我的排班', permission: 'attendance:view' },
           { key: 'punch-makeup', label: '补卡申请', permission: 'attendance:view' },
-        ],
-      },
-      {
-        key: 'attendance-field-work',
-        label: '外勤申请',
-        path: '/attendance/field-work',
-        permission: 'attendance:view',
-        keywords: '外勤 外出 出差 审批 field work outing trip',
-      },
-      {
-        key: 'attendance-vacation',
-        label: '我的休假',
-        path: '/attendance/vacation',
-        keywords: '休假 额度 年假 请假 加班 balance leave overtime',
-        tabs: [
-          { key: 'balance', label: '休假额度', permission: 'attendance:view' },
-          { key: 'leave', label: '请假记录', permission: 'attendance:view' },
-          { key: 'overtime', label: '加班记录', permission: 'attendance:view' },
+          { key: 'field-work', label: '外勤申请', permission: 'attendance:view' },
         ],
       },
       {
@@ -218,6 +209,24 @@ export const NAV_DOMAINS: NavDomain[] = [
           { key: 'groups', label: '考勤组', permission: 'attendance:manage' },
         ],
       },
+      {
+        key: 'attendance-vacation',
+        label: '我的休假',
+        path: '/attendance/vacation',
+        keywords: '休假 额度 年假 请假 加班 balance leave overtime',
+        tabs: [
+          { key: 'balance', label: '休假额度', permission: 'attendance:view' },
+          { key: 'leave', label: '请假记录', permission: 'attendance:view' },
+          { key: 'overtime', label: '加班记录', permission: 'attendance:view' },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'attendance-config',
+    label: '考勤设置',
+    icon: <IconTool />,
+    items: [
       {
         key: 'attendance-rules',
         label: '考勤规则',
@@ -634,3 +643,4 @@ export const NAV_KEYWORDS: Record<string, string> = (() => {
 
 /** 侧栏「收起了哪些域」的持久化 key（默认全展开，只记例外） */
 export const SIDER_DOMAINS_STORAGE_KEY = 'lx_side_closed_domains';
+export const SIDER_FAVORITES_STORAGE_KEY = 'lx_side_favorites';

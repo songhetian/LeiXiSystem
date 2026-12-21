@@ -296,28 +296,32 @@ export default function ProTable({
   ) : null;
 
   return (
-    <div className="bg-surface border border-border-1 rounded-md overflow-hidden shadow-card">
-      {showSearch && (
-        <div className="pro-search-section">
-          <SearchForm
-            fields={searchFields!}
-            onSearch={onSearch || (() => {})}
-            onReset={onReset}
-            initialValues={searchInitialValues}
-            column={searchColumn}
-            variant="bare"
-            inlineActions={searchInlineActions}
-            debounceMs={searchDebounceMs}
-          />
-        </div>
-      )}
+    <div className="pro-card">
+      {(showSearch || showToolbarRow) && (
+        <div className="pro-header">
+          {showSearch && (
+            <div className="pro-search-section">
+              <SearchForm
+                fields={searchFields!}
+                onSearch={onSearch || (() => {})}
+                onReset={onReset}
+                initialValues={searchInitialValues}
+                column={searchColumn}
+                variant="bare"
+                inlineActions={searchInlineActions}
+                debounceMs={searchDebounceMs}
+              />
+            </div>
+          )}
 
-      {showToolbarRow && (
-        <div className="pro-toolbar">
-          {toolbarActions}
-          {/* 主操作缺失时左占位，保证工具组始终贴右 */}
-          {!hasToolbarActions && <div className="flex-1 min-w-0" />}
-          {utilities}
+          {showToolbarRow && (
+            <div className="pro-toolbar">
+              {toolbarActions}
+              {/* 主操作缺失时左占位，保证工具组始终贴右 */}
+              {!hasToolbarActions && <div className="flex-1 min-w-0" />}
+              {utilities}
+            </div>
+          )}
         </div>
       )}
 

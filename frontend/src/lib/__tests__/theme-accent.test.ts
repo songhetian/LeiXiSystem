@@ -16,7 +16,7 @@ describe('主题色板口径', () => {
       expect(preset.dark).toMatch(/^#[0-9a-f]{6}$/i);
     }
     // 默认色必须与 globals.css 的 --lx-primary 一致，否则「默认态」与「选中态」不同色
-    expect(accentPreset('teal').light.toLowerCase()).toBe('#2e6f8e');
+    expect(accentPreset('teal').light.toLowerCase()).toBe('#2563eb');
   });
 
   it('色板 id 互不重复（Select 以 id 为 value，重复会让选中态错乱）', () => {

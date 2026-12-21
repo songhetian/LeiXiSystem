@@ -1,8 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { OperationLogService } from './operation-log.service';
+import { DistributedLockService } from '../common/distributed-lock.service';
+import { runWithCronLock } from '../common/cron-lock';
 
 export interface CleanupResult {
   operationLogs: number;
@@ -28,22 +30,25 @@ export class DataCleanupService {
     private prisma: PrismaService,
     private settingsService: SettingsService,
     private operationLogService: OperationLogService,
+    @Optional() private readonly lockService?: DistributedLockService,
   ) {}
 
   // 低峰期清理：按北京时间 02:00 触发，避免容器 TZ=UTC 时错位到北京 10:00
   @Cron('0 2 * * *', { timeZone: 'Asia/Shanghai' })
   async handleCron() {
-    this.logger.log('开始执行历史数据定期清理定时任务');
-    try {
-      const result = await this.cleanAll();
-      this.logger.log(
-        `历史数据清理完成：操作日志 ${result.operationLogs} 条，通知 ${result.notifications} 条，导出任务 ${result.exportTasks} 条`,
-      );
-    } catch (err) {
-      this.logger.error(
-        '历史数据清理执行失败：' + (err instanceof Error ? err.message : String(err)),
-      );
-    }
+    await runWithCronLock(this.lockService, 'cron:data-cleanup', this.logger, async () => {
+      this.logger.log('开始执行历史数据定期清理定时任务');
+      try {
+        const result = await this.cleanAll();
+        this.logger.log(
+          `历史数据清理完成：操作日志 ${result.operationLogs} 条，通知 ${result.notifications} 条，导出任务 ${result.exportTasks} 条`,
+        );
+      } catch (err) {
+        this.logger.error(
+          '历史数据清理执行失败：' + (err instanceof Error ? err.message : String(err)),
+        );
+      }
+    });
   }
 
   async cleanAll(): Promise<CleanupResult> {

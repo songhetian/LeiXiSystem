@@ -25,7 +25,7 @@ export interface AccentPreset {
 }
 
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'teal', name: '青蓝', light: '#2e6f8e', dark: '#6ba0b5' },
+  { id: 'teal', name: '青蓝', light: '#2563eb', dark: '#60a5fa' },
   { id: 'indigo', name: '靛蓝', light: '#4f46e5', dark: '#818cf8' },
   { id: 'green', name: '墨绿', light: '#15803d', dark: '#4ade80' },
   { id: 'amber', name: '赭橙', light: '#b45309', dark: '#fbbf24' },

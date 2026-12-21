@@ -108,6 +108,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \
 # 仅拷贝运行所需源码及配置（不含测试、导出文件、前端、legacy 等）
 COPY --from=builder /app/backend/src ./backend/src
 COPY --from=builder /app/backend/prisma ./backend/prisma
+# 公司真实考勤数据导入脚本（生产一次性初始化用，不包含在运行主链路中）
+COPY --from=builder /app/backend/scripts/company-attendance ./backend/scripts/company-attendance
 COPY --from=builder /app/backend/tsconfig.json ./backend/tsconfig.json
 # Prisma 配置（seed 命令已从 package.json#prisma 迁到这里）。运行期
 # entrypoint.sh 的 migrate deploy 会读取它；不带进镜像虽然也能跑（schema 走默认路径），

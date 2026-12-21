@@ -7,7 +7,13 @@ import { IconNotification } from '@arco-design/web-react/icon';
 import { useRouter } from 'next/navigation';
 import { useThrottle } from '@/hooks/use-throttle';
 import { notificationApi, Notification } from '@/services/notification';
-import { notificationTypeMeta, notificationTargetPath } from '@/lib/notification-meta';
+import {
+  notificationTypeMeta,
+  notificationTargetPath,
+  NOTIFICATION_REFRESH_EVENT,
+  notifyNotificationChanged,
+  type NotificationRefreshSource,
+} from '@/lib/notification-meta';
 import LoaderDots from '@/components/LoaderDots';
 import { useCachedData } from '@/hooks/use-cached-data';
 
@@ -78,7 +84,13 @@ export function NotificationDropdown() {
       fetchUnread();
       void revalidateList();
     };
+    const onExternalRefresh = (e: Event) => {
+      const source = (e as CustomEvent<{ source?: NotificationRefreshSource }>).detail?.source;
+      if (source === 'dropdown') return;
+      handler();
+    };
     window.addEventListener('socket-notification', handler);
+    window.addEventListener(NOTIFICATION_REFRESH_EVENT, onExternalRefresh);
     // 轮询兜底：线上若反向代理没转发 WebSocket upgrade，socket 会一直连不上，
     // 此时没有这条兜底角标就永远停在旧数字（用户会以为"通知没实现"）。
     // 页面不可见时不打接口，回来后立即补一次。
@@ -91,6 +103,7 @@ export function NotificationDropdown() {
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.removeEventListener('socket-notification', handler);
+      window.removeEventListener(NOTIFICATION_REFRESH_EVENT, onExternalRefresh);
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -148,10 +161,13 @@ export function NotificationDropdown() {
     const target = notificationTargetPath(item);
     if (!item.read) {
       try {
-        await notificationApi.markRead(item.id);
-        setUnread((prev) => Math.max(0, prev - 1));
-        // 已读状态变化后让共享缓存重新拉取，避免本地副本与列表页不一致
-        void revalidateList();
+        const res = await notificationApi.markRead(item.id);
+        if (res.code === 0) {
+          setUnread((prev) => Math.max(0, prev - 1));
+          // 已读状态变化后让共享缓存重新拉取，避免本地副本与列表页不一致
+          void revalidateList();
+          notifyNotificationChanged('dropdown');
+        }
       } catch {
         // 忽略
       }
@@ -164,9 +180,11 @@ export function NotificationDropdown() {
 
   const handleMarkAllRead = async () => {
     try {
-      await notificationApi.markAllRead();
+      const res = await notificationApi.markAllRead();
+      if (res.code !== 0) return;
       setUnread(0);
       void revalidateList();
+      notifyNotificationChanged('dropdown');
     } catch {
       // 忽略
     }

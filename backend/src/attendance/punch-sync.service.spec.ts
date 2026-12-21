@@ -27,6 +27,9 @@ describe('PunchSyncService 在职口径', () => {
 
   beforeEach(() => {
     prisma = createMockPrisma();
+    prisma.punchDevice.findMany.mockResolvedValue([
+      { deviceNo: 'DEV001', ipAddress: '192.168.1.10', port: 80, apiKey: null },
+    ]);
     service = new PunchSyncService(prisma, createMockLock() as never);
   });
 
@@ -45,6 +48,34 @@ describe('PunchSyncService 在职口径', () => {
         where: expect.objectContaining({ status: { in: ['active', 'probation'] } }),
       }),
     );
+  });
+
+  it('未启用打卡机同步时，定时增量与每日校验任务都直接跳过，不再产生连接失败日志', async () => {
+    const old = process.env.PUNCH_SYNC_ENABLED;
+    process.env.PUNCH_SYNC_ENABLED = 'false';
+    const syncSpy = jest.spyOn(service, 'syncNow');
+    try {
+      await service.handleScheduledSync();
+      await service.handleDailyFullSync();
+      expect(syncSpy).not.toHaveBeenCalled();
+    } finally {
+      if (old === undefined) delete process.env.PUNCH_SYNC_ENABLED;
+      else process.env.PUNCH_SYNC_ENABLED = old;
+    }
+  });
+
+  it('没有任何启用的打卡设备时，手动同步返回明确的业务错误，不再拼出 http://:80', async () => {
+    prisma.punchDevice.findMany.mockResolvedValue([]);
+    const fetchSpy = jest.spyOn(service, 'fetchFromDevice');
+    try {
+      await service.syncNow();
+      throw new Error('预期抛出异常');
+    } catch (e: any) {
+      const payload = e.getResponse?.() ?? e.response ?? e;
+      expect(payload.code).toBe(2006);
+      expect(payload.message).toContain('未配置启用的打卡设备');
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('不在花名册中的工号仍被丢弃', async () => {

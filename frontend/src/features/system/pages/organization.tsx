@@ -3,6 +3,7 @@
 import MergedTabs, { type MergedTab } from '@/components/MergedTabs';
 import DepartmentsPage from './departments';
 import PositionsPage from './positions';
+import TagsPage from '@/features/employee/pages/tags';
 
 /**
  * 组织与岗位 = 部门管理 / 岗位管理。
@@ -12,6 +13,7 @@ import PositionsPage from './positions';
 const TABS: MergedTab[] = [
   { key: 'departments', label: '部门管理', permission: 'department:manage', render: () => <DepartmentsPage /> },
   { key: 'positions', label: '岗位管理', permission: 'position:manage', render: () => <PositionsPage /> },
+  { key: 'tags', label: '员工标签', permission: 'employee:view', render: () => <TagsPage /> },
 ];
 
 export default function OrganizationPage() {

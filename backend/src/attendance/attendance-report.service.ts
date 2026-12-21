@@ -19,6 +19,9 @@ import { loadHolidayCalendar } from './holiday-calendar';
 import { Prisma } from '@prisma/client';
 
 const DAY_MS = 86_400_000;
+
+/** 单次公司考勤报表最大导出天数，防止整年导出占满内存 */
+const MAX_COMPANY_EXPORT_DAYS = 92;
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 
 const DAILY_STATUS_TEXT: Record<string, string> = {
@@ -163,6 +166,13 @@ export class AttendanceReportService {
       throw new BadRequestException({
         code: ERROR_CODES.PARAM_INVALID,
         message: '开始日期不能晚于结束日期',
+      });
+    }
+    const exportDays = Math.floor((rangeEnd.getTime() - rangeStart.getTime()) / DAY_MS) + 1;
+    if (exportDays > MAX_COMPANY_EXPORT_DAYS) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: `导出时间跨度不能超过 ${MAX_COMPANY_EXPORT_DAYS} 天，请分段导出`,
       });
     }
 

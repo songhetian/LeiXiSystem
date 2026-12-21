@@ -12,6 +12,47 @@
 
 ---
 
+## 0.1 开发环境 vs 生产环境速查
+
+| 项目 | 本地开发环境 | 生产环境 |
+| --- | --- | --- |
+| 环境变量文件 | 根目录 `.env` | 根目录 `.env.production`（人工上传，不入库） |
+| 编排文件 | `docker-compose.yml`（可选） | `docker-compose.prod.yml`（人工上传，不入库） |
+| 模板文件 | `.env.example` | `.env.production.example` |
+| 启动方式 | `npm run dev`（前端 4000 / 后端 4001） | `npm run prod:up` 或文档步骤 5 的 compose 命令 |
+| 数据库 | 本地 MySQL | 阿里云 RDS MySQL |
+| 文件存储 | `local` | `oss` |
+| 种子数据 | 可开启 `SEED_DEMO` | `SEED_DEMO=false`，首次初始化后 `SEED_ON_BOOT=false` |
+| 真实公司数据 | 本地一次性导入 | 首次上线用 `npm run prod:import-company` 导入，不入 Git |
+
+> **开发环境常用命令**
+>
+> ```bash
+> cd /path/to/LeiXiSystem
+> npm run dev                 # 同时启动后端 4001 与前端 4000
+> npm run dev:backend         # 只启动后端
+> npm run dev:frontend        # 只启动前端
+> ```
+>
+> ⚠️ 不要在 `next dev` 运行期间执行 `npm run build`（会重建 `.next`，导致正在运行的开发服务 hydration 异常、登录页无法点击）。如误执行，停掉 4000 端口进程、删除 `frontend/.next` 后重新 `npm run dev`。
+
+> **生产环境常用命令**（在服务器项目根目录执行，先确认 `.env.production` 与 `docker-compose.prod.yml` 已上传）
+>
+> ```bash
+> npm run prod:ps             # 查看容器状态
+> npm run prod:build          # 串行构建后端、前端镜像
+> npm run prod:up             # 启动/更新应用栈（自动 migrate deploy）
+> npm run prod:deploy         # pull + 串行构建 + up -d 一条龙
+> npm run prod:logs           # 跟踪后端日志
+> npm run prod:health         # 健康检查（宿主机 8088 端口）
+> npm run prod:import-company # 首次上线导入真实公司考勤数据
+> npm run prod:down           # 停止应用栈
+> ```
+>
+> 服务器没有 pnpm/npm 时，直接使用第 6 章的 `docker compose -f docker-compose.prod.yml --env-file .env.production ...` 原始命令。
+
+---
+
 ## 0. 从 `git clone` 到上线 · 完整操作步骤
 
 > 按顺序做，每一步都有可复制的命令。细节原理见后续章节。  
@@ -173,6 +214,42 @@ docker compose -f docker-compose.prod.yml --env-file .env.production up -d
 > `docker restart` / 1Panel 里点「重启」只是重启进程，**环境变量仍是旧值**——这是最常踩的坑。  
 > 只想改这一个变量时，也可以只重建后端：  
 > `docker compose -f docker-compose.prod.yml --env-file .env.production up -d --force-recreate backend`
+
+### 步骤 6.1 · 导入公司真实考勤数据（首次上线，可选）
+
+> 真实数据包含员工姓名、部门、排班、考勤明细，**不要提交 Git**；只通过安全通道上传 JSON 到服务器。
+> 该步骤会清空并重建业务表（保留 admin、角色权限、系统设置、审批流程模板），**只适合首次初始化**；
+> 已有正式业务数据后不要重复执行。
+
+1. 先完成 RDS 备份/快照，并确认已按步骤 5 完成迁移和基础种子（已有 admin 账号）。
+2. 本地从公司 Excel 生成导入 JSON：
+   ```bash
+   cd /path/to/LeiXiSystem
+   python3 backend/scripts/company-attendance/extract-company-excel.py \
+     /path/to/考勤报表.xlsx ./company_attendance_data.json
+   ```
+3. 上传 JSON 到服务器项目根目录（如 `/opt/leixi/company_attendance_data.json`）：
+   ```bash
+   scp company_attendance_data.json root@<服务器IP>:/opt/leixi/
+   ```
+4. 服务器执行一次性导入（会自动把 JSON 复制进 backend 容器并运行脚本）：
+   ```bash
+   cd /opt/leixi
+   npm run prod:import-company
+   ```
+   等价原始命令：
+   ```bash
+   docker compose -f docker-compose.prod.yml --env-file .env.production \
+     cp ./company_attendance_data.json backend:/tmp/company_attendance_data.json
+   docker compose -f docker-compose.prod.yml --env-file .env.production \
+     exec backend node scripts/company-attendance/import-company-data.js /tmp/company_attendance_data.json
+   ```
+5. 导入后核对数量（按实际 Excel 统计为准）：员工 150、日报 2700、月报 150、排班 2022、
+   打卡约 3029、班次 34、考勤组 14、假期类型 10；随后登录后台检查员工、排班、考勤报表。
+6. 删除服务器上的临时 JSON，避免真实员工数据长期留在服务器临时目录。
+
+> 生产镜像必须使用包含 `scripts/company-attendance` 的新版 `backend/Dockerfile` 构建；如果镜像构建于本次改动之前，先执行 `npm run prod:build:backend && npm run prod:up`。
+> 若导入脚本因 RDS 账号权限不足无法 TRUNCATE/建表，请给数据库账号补充权限，或改用导出 SQL 的方式人工执行。
 
 ### 步骤 7 · 1Panel 建反代站点 + SSL
 
@@ -929,3 +1006,61 @@ curl -I http://127.0.0.1:8088/
 - `.env.production.example` —— 变量模板（真实值只在服务器 `.env.production`）
 - `docs/adr/0017-migration-baseline-and-boot-chain.md` —— 迁移基线与回滚约定
 - `docs/adr/0020-workflow-business-binding.md` —— 审批流程业务绑定
+- `backend/scripts/company-attendance/` —— 公司考勤 Excel 抽取与一次性导入脚本
+- `backend/scripts/run-e2e.js` / `backend/tests/e2e-global-setup.js` —— e2e 独立测试库运行与防误连守卫（禁止在生产库运行 e2e）
+
+---
+
+## 11. 上线前预检与运维保障
+
+### 11.1 生产上线预检
+
+在服务器项目根目录执行（不连接数据库、不输出密钥明文）：
+
+```bash
+npm run prod:preflight
+```
+
+会检查：
+- `.env.production` 是否存在，`NODE_ENV=production`
+- `JWT_SECRET` / `PREVIEW_SECRET` 是否至少 32 位且不是占位值
+- `DATABASE_URL` 是否为 `mysql://` 且不指向 `localhost`
+- `REDIS_PASSWORD` 是否已配置且至少 8 位
+- `SEED_DEMO=false`（禁止生产注入演示数据）
+- `SEED_ON_BOOT=true` 会给出提醒：仅首次空库初始化可临时开启，初始化后必须改回 `false`
+- `FILE_STORAGE=oss` 时 OSS 五项配置是否齐全
+- `CORS_ORIGIN` 是否为正式域名
+- `docker-compose.prod.yml` 是否已上传
+
+存在阻塞项时退出码为 1，修复后再执行部署。
+
+### 11.2 健康检查与监控指标
+
+后端已提供：
+- `GET /api/v1/live`：进程存活
+- `GET /api/v1/ready` / `GET /api/v1/health`：数据库与 Redis 连通性，异常时返回 503
+- `GET /api/v1/metrics`：Prometheus 指标（HTTP 请求量/耗时、分布式锁获取、缓存命中、Node 进程指标）
+
+建议：
+- Nginx 只允许内网/监控系统访问 `/api/v1/metrics`，不要直接暴露公网
+- 监控系统对 `/api/v1/ready` 做 30 秒探活，连续失败告警
+- 至少配置：接口 5xx 比例、P95 响应时间、MySQL/Redis 连接失败、磁盘使用率、证书到期提醒
+
+### 11.3 定时任务多实例防重入
+
+所有定时任务（考勤日报重算、打卡同步、假期额度初始化/结转、数据清理、审批补偿、审批超时提醒）均已接入 Redis 分布式锁：
+
+- 同一任务同一时刻只允许一个实例执行
+- 拿不到锁的实例直接跳过本次，不排队、不堆积
+- 单实例或 Redis 不可用时退化为进程内执行
+
+### 11.4 导出保护
+
+公司考勤报表导出单次最大时间跨度为 **92 天**，超出会返回参数错误，请分段导出，避免整年导出占用过多内存。
+
+### 11.5 备份与恢复建议
+
+- RDS：开启自动备份 + binlog，保留至少 7 天；上线前手动创建一次快照
+- OSS：开启版本控制或跨区域备份
+- Redis：生产开启 AOF/RDB 持久化；Redis 仅作缓存与锁，不作为唯一数据源
+- 每次发布前记录当前镜像版本，保留可回滚的上一个版本

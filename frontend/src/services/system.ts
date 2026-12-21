@@ -116,6 +116,7 @@ export interface SysDepartment {
 export interface SysPosition {
   id: number;
   name: string;
+  employeeCount?: number;
 }
 
 // ========== 操作日志 ==========

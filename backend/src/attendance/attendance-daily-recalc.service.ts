@@ -1,9 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Cron } from '@nestjs/schedule';
 import { AttendanceDailyService } from './attendance-daily.service';
 import { beijingBusinessDate } from '../common/date.util';
 import { errorMessage } from '../common/error.util';
+import { DistributedLockService } from '../common/distributed-lock.service';
+import { runWithCronLock } from '../common/cron-lock';
 
 @Injectable()
 export class AttendanceDailyRecalcService {
@@ -12,18 +14,21 @@ export class AttendanceDailyRecalcService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly dailyService: AttendanceDailyService,
+    @Optional() private readonly lockService?: DistributedLockService,
   ) {}
 
   // 显式指定 Asia/Shanghai：容器 TZ 未设置时按 UTC 触发，凌晨 2 点会错位到北京 10 点。
   @Cron('0 0 2 * * *', { timeZone: 'Asia/Shanghai' })
   async handleDailyRecalc() {
-    this.logger.log('开始执行每日考勤日报定时重算');
-    const result = await this.runDailyRecalc();
-    if (result.success) {
-      this.logger.log(`每日重算完成，处理 ${result.recordCount} 条记录，耗时 ${result.durationMs}ms`);
-    } else {
-      this.logger.error(`每日重算失败: ${result.error}`);
-    }
+    await runWithCronLock(this.lockService, 'cron:attendance-daily-recalc', this.logger, async () => {
+      this.logger.log('开始执行每日考勤日报定时重算');
+      const result = await this.runDailyRecalc();
+      if (result.success) {
+        this.logger.log(`每日重算完成，处理 ${result.recordCount} 条记录，耗时 ${result.durationMs}ms`);
+      } else {
+        this.logger.error(`每日重算失败: ${result.error}`);
+      }
+    });
   }
 
   async runDailyRecalc() {

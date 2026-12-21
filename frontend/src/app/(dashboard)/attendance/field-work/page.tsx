@@ -1,10 +1,6 @@
-import { Suspense } from 'react';
-import FieldWorkPage from '@/features/attendance/pages/field-work';
+import { redirect } from 'next/navigation';
 
+/** 旧入口兼容：外勤申请已并入「我的考勤」页内 Tab */
 export default function Page() {
-  return (
-    <Suspense fallback={null}>
-      <FieldWorkPage />
-    </Suspense>
-  );
+  redirect('/attendance/mine?tab=field-work');
 }

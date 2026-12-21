@@ -350,7 +350,7 @@ export default function HomePage() {
       {/* 参考 Arco Design Pro Workplace：主区承载概览与待办，右列 280px 放快捷入口 / 公告 / 通知 / 部门分布 */}
       <div className="dsh-layout">
         <div className="dsh-main">
-          {/* 概览大卡：欢迎横幅 + 指标 + 出勤趋势合并为同一张卡，划分两个分区 */}
+          {/* 欢迎横幅：只承载标题、说明与日期元信息，保持轻量克制 */}
           <section className="dsh-overview">
             <div className="dsh-hero">
               <div>
@@ -367,33 +367,30 @@ export default function HomePage() {
                 )}
               </div>
             </div>
-
-            <div className="dsh-overview-body">
-              {/* KPI 指标卡：加载中不摆出 0，失败展示错误态 + 重试，不再把 0 当真实数据 */}
-              <DataState loading={loading} loadingVariant="skeleton" skeletonRows={1} error={error} onRetry={refreshStats}>
-                <div className="dsh-kpi-grid">
-                  {metrics.map((m) => (
-                    <StatCard
-                      key={m.label}
-                      label={m.label}
-                      value={m.value}
-                      suffix={m.suffix}
-                      hint={m.hint}
-                      tone={m.tone}
-                      accent={m.accent}
-                      onClick={m.onClick}
-                    />
-                  ))}
-                </div>
-              </DataState>
-
-              {/* 近 30 日出勤趋势：与欢迎区、指标同卡分区呈现，
-                  有考勤查看权才请求（接口按 attendance:view 收口） */}
-              {can('attendance:view') && (
-                <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
-              )}
-            </div>
           </section>
+
+          {/* KPI 指标卡：独立成排，加载中不摆出 0，失败展示错误态 + 重试 */}
+          <DataState loading={loading} loadingVariant="skeleton" skeletonRows={1} error={error} onRetry={refreshStats}>
+            <div className="dsh-kpi-grid dsh-kpi-row">
+              {metrics.map((m) => (
+                <StatCard
+                  key={m.label}
+                  label={m.label}
+                  value={m.value}
+                  suffix={m.suffix}
+                  hint={m.hint}
+                  tone={m.tone}
+                  accent={m.accent}
+                  onClick={m.onClick}
+                />
+              ))}
+            </div>
+          </DataState>
+
+          {/* 近 30 日出勤趋势：独立图表卡片，有考勤查看权才请求 */}
+          {can('attendance:view') && (
+            <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
+          )}
 
           {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
           <TodayStatus />
@@ -1063,7 +1060,7 @@ function AttendanceTrendPanel({
       : '';
 
   return (
-    <div className="dsh-overview-section">
+    <div className="dsh-panel dsh-trend-panel">
       <div className="dsh-panel-head">
         <h3 className="dsh-panel-title" style={panelTone('/attendance/reports')}>近 30 日出勤趋势</h3>
         <div className="dsh-panel-meta">

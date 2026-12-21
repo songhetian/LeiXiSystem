@@ -234,4 +234,26 @@ describe('KeepAliveHost', () => {
       window.dispatchEvent(new CustomEvent('lx-keep-alive-refresh', { detail: { path: '/a' } }));
     }).not.toThrow();
   });
+  it('保活页签超过 maxAlive 时按 LRU 淘汰最久未用的隐藏页，当前页不受影响', () => {
+    const { rerender } = render(
+      <KeepAliveHost activePath="/a" alivePaths={['/a', '/b', '/c']} maxAlive={2}>
+        <div data-testid="p-a">Page A</div>
+      </KeepAliveHost>,
+    );
+    rerender(
+      <KeepAliveHost activePath="/b" alivePaths={['/a', '/b', '/c']} maxAlive={2}>
+        <div data-testid="p-b">Page B</div>
+      </KeepAliveHost>,
+    );
+    rerender(
+      <KeepAliveHost activePath="/c" alivePaths={['/a', '/b', '/c']} maxAlive={2}>
+        <div data-testid="p-c">Page C</div>
+      </KeepAliveHost>,
+    );
+
+    expect(screen.queryByTestId('p-a')).not.toBeInTheDocument();
+    expect(screen.getByTestId('p-b')).toBeInTheDocument();
+    expect(screen.getByTestId('p-c')).toBeInTheDocument();
+  });
+
 });

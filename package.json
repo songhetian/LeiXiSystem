@@ -45,7 +45,9 @@
     "prod:logs:frontend": "docker compose -f docker-compose.prod.yml --env-file .env.production logs -f frontend",
     "prod:ps": "docker compose -f docker-compose.prod.yml --env-file .env.production ps",
     "prod:health": "curl -fsS http://127.0.0.1:8088/api/v1/health",
-    "prod:down": "docker compose -f docker-compose.prod.yml --env-file .env.production down"
+    "prod:down": "docker compose -f docker-compose.prod.yml --env-file .env.production down",
+    "prod:import-company": "docker compose -f docker-compose.prod.yml --env-file .env.production cp ./company_attendance_data.json backend:/tmp/company_attendance_data.json && docker compose -f docker-compose.prod.yml --env-file .env.production exec backend node scripts/company-attendance/import-company-data.js /tmp/company_attendance_data.json",
+    "prod:preflight": "node scripts/preflight-prod.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.0",

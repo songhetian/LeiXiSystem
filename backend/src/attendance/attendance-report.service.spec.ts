@@ -395,4 +395,10 @@ describe('AttendanceReportService - 公司考勤报表导出', () => {
       service.exportCompanyAttendance({ startDate: '2026-12-19', endDate: '2026-12-18', userId: 9 }),
     ).rejects.toMatchObject({ response: { code: 4000 } });
   });
+  it('导出时间跨度过大时拒绝，避免一次导出占满内存', async () => {
+    await expect(
+      service.exportCompanyAttendance({ startDate: '2026-01-01', endDate: '2026-12-31', userId: 9 }),
+    ).rejects.toThrow(/不能超过 92 天/);
+  });
+
 });

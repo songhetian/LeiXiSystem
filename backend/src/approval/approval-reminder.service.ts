@@ -1,9 +1,11 @@
-import { Injectable, Logger, Inject } from '@nestjs/common';
+import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationClientInterface } from '../notification/notification-client.interface';
 import { SettingsService } from '../settings/settings.service';
 import { beijingNow, beijingDateRangeFilter } from '../common/date.util';
+import { DistributedLockService } from '../common/distributed-lock.service';
+import { runWithCronLock } from '../common/cron-lock';
 
 @Injectable()
 export class ApprovalReminderService {
@@ -16,22 +18,25 @@ export class ApprovalReminderService {
     private prisma: PrismaService,
     @Inject('NOTIFICATION_CLIENT') private notificationService: NotificationClientInterface,
     private settingsService: SettingsService,
+    @Optional() private readonly lockService?: DistributedLockService,
   ) {}
 
   // 提醒语义是「上班后不久」：按北京时间 09:00 触发，避免容器 TZ=UTC 时错位到北京 17:00
   @Cron('0 9 * * *', { timeZone: 'Asia/Shanghai' })
   async handleCron() {
-    this.logger.log('开始执行审批超时提醒定时任务');
-    try {
-      const result = await this.checkOverdueAndNotify();
-      this.logger.log(
-        '审批超时提醒执行完成：共 ' + result.instanceCount + ' 条超时审批，提醒了 ' + result.remindedCount + ' 位审批人',
-      );
-    } catch (err) {
-      this.logger.error(
-        '审批超时提醒执行失败：' + (err instanceof Error ? err.message : String(err)),
-      );
-    }
+    await runWithCronLock(this.lockService, 'cron:approval-reminder', this.logger, async () => {
+      this.logger.log('开始执行审批超时提醒定时任务');
+      try {
+        const result = await this.checkOverdueAndNotify();
+        this.logger.log(
+          '审批超时提醒执行完成：共 ' + result.instanceCount + ' 条超时审批，提醒了 ' + result.remindedCount + ' 位审批人',
+        );
+      } catch (err) {
+        this.logger.error(
+          '审批超时提醒执行失败：' + (err instanceof Error ? err.message : String(err)),
+        );
+      }
+    });
   }
 
   async checkOverdueAndNotify(): Promise<{

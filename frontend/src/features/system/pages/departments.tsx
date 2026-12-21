@@ -43,6 +43,8 @@ export default function SystemDepartmentsPage() {
 function DepartmentManager() {
   const { can } = usePermission();
   const [showDeleted, setShowDeleted] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const [createVisible, setCreateVisible] = useState(false);
   const [editVisible, setEditVisible] = useState(false);
@@ -111,6 +113,13 @@ function DepartmentManager() {
 
   const activeList = (list || []).filter((d) => !d.deletedAt);
   const recycleList = (list || []).filter((d) => d.deletedAt);
+  const sourceList = showDeleted ? recycleList : activeList;
+  const pagedList = sourceList.slice((page - 1) * pageSize, page * pageSize);
+
+  const handleShowDeletedChange = (checked: boolean) => {
+    setShowDeleted(checked);
+    setPage(1);
+  };
 
   const openCreate = () => {
     setIsEdit(false);
@@ -260,7 +269,23 @@ function DepartmentManager() {
     {
       title: '部门名称',
       dataIndex: 'name',
-      width: 160,
+      width: 220,
+      ellipsis: true,
+      // 部门名称可能很长（如「客服部-红旗 双立人 珐宝-…」），单行省略并保留完整 title，
+      // 避免文字溢出当前列与「负责人」列重叠
+      render: (v: string) => (
+        <span
+          title={v}
+          style={{
+            display: 'block',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {v}
+        </span>
+      ),
     },
     {
       title: '负责人',
@@ -350,13 +375,13 @@ function DepartmentManager() {
   ];
 
   return (
-    <div>
+    <div className="department-list">
       <div className="pro-toolbar pro-toolbar-wrap pro-toolbar-rounded mb-3">
         <div className="flex items-center gap-6 text-sm text-text-1">
           <span>
             活跃部门：<span className="text-text-1 font-medium">{activeList.length}</span>
           </span>
-          <Checkbox checked={showDeleted} onChange={setShowDeleted}>
+          <Checkbox checked={showDeleted} onChange={handleShowDeletedChange}>
             显示回收站（已删除）
           </Checkbox>
         </div>
@@ -365,12 +390,16 @@ function DepartmentManager() {
       {/* 列表统一 ProTable：loading/error 内聚；「新增部门」挪入表格工具栏；回收站空态走 emptyElement */}
       <ProTable
         columns={columns}
-        data={showDeleted ? recycleList : activeList}
+        data={pagedList}
         rowKey="id"
         loading={loading}
         error={error}
         onRetry={revalidate}
-        pagination={false}
+        pagination={{ current: page, pageSize, total: sourceList.length }}
+        onPageChange={(nextPage, nextPageSize) => {
+          setPage(nextPage);
+          setPageSize(nextPageSize);
+        }}
         toolbar={
           can('department:manage')
             ? [{ key: 'create-department', label: '新增部门', onClick: openCreate }]

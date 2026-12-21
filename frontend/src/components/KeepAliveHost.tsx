@@ -10,6 +10,8 @@ export interface KeepAliveHostProps {
   children: React.ReactNode;
   /** 需要保持挂载的路径集合；不在其中的历史路径将被卸载以释放资源 */
   alivePaths?: string[];
+  /** 最多同时保活的页签数量，超出后按最近最少使用淘汰隐藏页，避免长期使用内存膨胀 */
+  maxAlive?: number;
 }
 
 /**
@@ -31,9 +33,13 @@ export default function KeepAliveHost({
   activePath,
   children,
   alivePaths,
+  maxAlive = 10,
 }: KeepAliveHostProps) {
   const cacheRef = useRef<Map<string, React.ReactNode>>(new Map());
   const cache = cacheRef.current;
+  // 记录每个路径最近一次成为活跃页的顺序，用于超出上限时淘汰最久未用的隐藏页
+  const accessSeqRef = useRef<Map<string, number>>(new Map());
+  const seqRef = useRef(0);
   // 已播放过入场的路径：Keep-Alive 的语义是「切回原地」，每次切回都重播淡入+位移
   // 会让用户以为页面被重新加载（表格/图表尤其明显），因此入场动画只在首次打开时播一次。
   const enteredRef = useRef<Set<string>>(new Set());
@@ -54,8 +60,9 @@ export default function KeepAliveHost({
     return () => window.removeEventListener('lx-keep-alive-refresh', onRefresh);
   }, []);
 
-  // 始终以最新子树覆盖当前活跃路径
+  // 始终以最新子树覆盖当前活跃路径，并刷新其最近使用顺序
   cache.set(activePath, children);
+  accessSeqRef.current.set(activePath, ++seqRef.current);
 
   // 清理已关闭页签对应的缓存子树（触发卸载）
   if (alivePaths) {
@@ -64,11 +71,32 @@ export default function KeepAliveHost({
     for (const path of Array.from(cache.keys())) {
       if (!keep.has(path)) {
         cache.delete(path);
+        accessSeqRef.current.delete(path);
         // 关闭的页签重新打开应视作新页面：清掉入场/刷新记录，避免重开时不再播入场动画
         enteredRef.current.delete(path);
         refreshCountsRef.current.delete(path);
       }
     }
+  }
+
+  // 保活页签过多时按 LRU 淘汰最久未使用的隐藏页；当前页永不淘汰
+  const limit = Math.max(1, maxAlive);
+  while (cache.size > limit) {
+    let oldestPath: string | null = null;
+    let oldestSeq = Number.POSITIVE_INFINITY;
+    for (const path of cache.keys()) {
+      if (path === activePath) continue;
+      const seq = accessSeqRef.current.get(path) ?? 0;
+      if (seq < oldestSeq) {
+        oldestSeq = seq;
+        oldestPath = path;
+      }
+    }
+    if (!oldestPath) break;
+    cache.delete(oldestPath);
+    accessSeqRef.current.delete(oldestPath);
+    enteredRef.current.delete(oldestPath);
+    refreshCountsRef.current.delete(oldestPath);
   }
 
   return (

@@ -31,6 +31,12 @@ jest.mock('@arco-design/web-react', () => {
 
   const Avatar = ({ children, size, style }: any) => <div data-testid="avatar" style={style}>{children}</div>;
 
+  const Tooltip = ({ children, content }: any) => (
+    <div data-testid="tooltip" data-content={typeof content === 'string' ? content : undefined}>
+      {children}
+    </div>
+  );
+
   const Dropdown = ({ children, droplist, position }: any) => (
     <div data-testid="dropdown">{children}</div>
   );
@@ -66,7 +72,7 @@ jest.mock('@arco-design/web-react', () => {
     <button type="button" onClick={onClick}>{children}</button>
   );
 
-  return { Layout, Menu, Avatar, Dropdown, Popover, Typography, Badge, Result, Button };
+  return { Layout, Menu, Avatar, Tooltip, Dropdown, Popover, Typography, Badge, Result, Button };
 });
 
 // 侧边栏/命令面板使用大量图标。为避免固定 mock 遗漏新图标导致渲染崩溃，
@@ -166,29 +172,34 @@ describe('AppSider — 业务域 + 页面两层', () => {
    * 默认全展开、可整域收起）；二级 = 页面（唯一可跳转节点）。
    * 合并后的多页面入口内部用 Tab 切换，Tab 不进侧栏。
    */
-  it('渲染六个业务域，默认全部展开（页面直接可见）', () => {
-    render(<AppSider activeKey="dashboard" />);
+  it('渲染六个业务域，默认只展开当前页面所在域，其余域收起', () => {
+    render(<AppSider activeKey="attendance-reports" />);
 
     // 工作台是单项域：域头即导航链接（支持 Cmd/Ctrl+点击新标签）
     expect(screen.getByRole('link', { name: '工作台' })).toBeInTheDocument();
-    // 其余五个域是折叠按钮
-    for (const domain of ['审批', '人事', '考勤', '报销', '系统']) {
+    // 其余七个域是折叠按钮
+    for (const domain of ['审批', '人事', '考勤', '考勤设置', '薪酬绩效', '报销', '系统']) {
       expect(screen.getByRole('button', { name: domain })).toBeInTheDocument();
     }
     expect(screen.queryByText('考核')).not.toBeInTheDocument();
 
-    // 默认展开：不点域头也能看到页面
+    // 只展开当前所在域：考勤页面直接可见，其他域收起，减少一屏入口数量
+    expect(screen.getByRole('button', { name: '考勤' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: '人事' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByText('考勤报表')).toBeInTheDocument();
     expect(screen.getByText('我的考勤')).toBeInTheDocument();
+    expect(screen.queryByText('员工列表')).not.toBeInTheDocument();
     // 分组小标题这一层已随页面合并删除
     expect(document.querySelector('.side-section-title')).not.toBeInTheDocument();
     expect(document.querySelector('.side-domain')).toBeInTheDocument();
   });
 
-  it('合并后侧栏入口共 23 个（原 46 个页面，新增外勤申请）', () => {
+  it('合并后侧栏入口共 21 个（工作台 + 20 个页面入口）', () => {
+    localStorage.setItem('lx_side_closed_domains', JSON.stringify([]));
     render(<AppSider activeKey="dashboard" />);
-    // 工作台是单项域（域头即入口），其余五个域合计 22 个页面项（含外勤申请）
-    expect(document.querySelectorAll('.side-item')).toHaveLength(22);
+    // 工作台是单项域（域头即入口），其余五个域合计 20 个页面项
+    // （员工标签已并入组织与岗位，外勤申请已并入我的考勤）
+    expect(document.querySelectorAll('.side-item')).toHaveLength(20);
     expect(screen.getByRole('link', { name: '工作台' })).toHaveClass('is-link');
   });
 
@@ -197,24 +208,38 @@ describe('AppSider — 业务域 + 页面两层', () => {
     expect(screen.getByRole('link', { name: '工作台' })).toHaveAttribute('href', '/');
   });
 
-  it('点域头收起该域，再次点击展开（aria-expanded 同步）', async () => {
+  it('点域头展开/收起该域（aria-expanded 同步）', async () => {
     const user = userEvent.setup();
     render(<AppSider activeKey="dashboard" />);
 
     const head = screen.getByRole('button', { name: '考勤' });
-    expect(head).toHaveAttribute('aria-expanded', 'true');
-
-    await user.click(head);
     expect(head).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText('考勤报表')).not.toBeInTheDocument();
 
     await user.click(head);
     expect(head).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('考勤报表')).toBeInTheDocument();
+
+    await user.click(head);
+    expect(head).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('考勤报表')).not.toBeInTheDocument();
   });
 
-  it('用户收起的域记在本机（localStorage），刷新后仍是这个状态', async () => {
+  it('当前页面所在的一级导航也可以手动收起，不再强制展开', async () => {
     const user = userEvent.setup();
+    render(<AppSider activeKey="attendance-reports" />);
+
+    const head = screen.getByRole('button', { name: '考勤' });
+    expect(head).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('考勤报表')).toBeInTheDocument();
+
+    await user.click(head);
+    expect(head).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('考勤报表')).not.toBeInTheDocument();
+  });
+
+  it('用户手动展开/收起的域记在本机（localStorage），刷新后仍是这个状态', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem('lx_side_closed_domains', JSON.stringify([]));
     render(<AppSider activeKey="dashboard" />);
 
     await user.click(screen.getByRole('button', { name: '考勤' }));
@@ -232,7 +257,7 @@ describe('AppSider — 业务域 + 页面两层', () => {
   it('点击页面触发 onMenuClick（key 为合并后的入口 key），且该行是真实链接', async () => {
     const user = userEvent.setup();
     const onMenuClick = jest.fn();
-    render(<AppSider activeKey="dashboard" onMenuClick={onMenuClick} />);
+    render(<AppSider activeKey="attendance-reports" onMenuClick={onMenuClick} />);
 
     const link = screen.getByRole('link', { name: '考勤报表' });
     expect(link).toHaveAttribute('href', '/attendance/reports');
@@ -242,7 +267,7 @@ describe('AppSider — 业务域 + 页面两层', () => {
   });
 
   it('按权限裁剪：无权限的页面不渲染，整域为空时连域头也不出现', () => {
-    render(<AppSider permissions={['employee:view', 'attendance:view']} activeKey="dashboard" />);
+    render(<AppSider permissions={['employee:view', 'attendance:view']} activeKey="attendance-reports" />);
 
     expect(screen.getByRole('button', { name: '人事' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '考勤' })).toBeInTheDocument();
@@ -256,7 +281,7 @@ describe('AppSider — 业务域 + 页面两层', () => {
   });
 
   it('带 Tab 的入口：只要有一个 Tab 有权限就显示（用户与权限）', () => {
-    render(<AppSider permissions={['system:role:view']} activeKey="dashboard" />);
+    render(<AppSider permissions={['system:role:view']} activeKey="system-access" />);
     expect(screen.getByText('用户与权限')).toBeInTheDocument();
   });
 
@@ -292,6 +317,35 @@ describe('AppSider — 业务域 + 页面两层', () => {
     expect(mockPush).toHaveBeenCalledWith('/attendance/mine');
   });
 });
+
+  it('支持把页面置顶到「常用」并记住本机偏好，再次点击可取消', async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem('lx_side_favorites');
+    render(<AppSider activeKey="attendance-reports" />);
+
+    const pin = screen.getByRole('button', { name: '置顶 考勤报表' });
+    await user.click(pin);
+
+    const favorites = document.querySelector('.side-favorites');
+    expect(favorites).toBeInTheDocument();
+    expect(favorites).toHaveTextContent('常用');
+    expect(favorites?.querySelector('.side-item')).toHaveTextContent('考勤报表');
+    expect(JSON.parse(localStorage.getItem('lx_side_favorites') as string)).toContain('attendance-reports');
+
+    const unpin = favorites!.querySelector('.side-pin-btn') as HTMLElement;
+    await user.click(unpin);
+    expect(document.querySelector('.side-favorites')).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('lx_side_favorites') as string)).not.toContain('attendance-reports');
+  });
+
+  it('折叠态域图标提供包含首个页面名称的 Tooltip 提示', () => {
+    render(<AppSider collapsed activeKey="dashboard" />);
+    const tips = Array.from(document.querySelectorAll('[data-testid="tooltip"]')).map((el) =>
+      el.getAttribute('data-content'),
+    );
+    expect(tips).toContain('考勤 · 我的考勤');
+    expect(tips).toContain('工作台');
+  });
 
 describe('AppHeader', () => {
   it('renders breadcrumb from current pathname', () => {
@@ -460,7 +514,7 @@ describe('AppLayout', () => {
 
   it('侧栏「考勤报表」是链接，href 指向合并入口 /attendance/reports', () => {
     render(
-      <AppLayout>
+      <AppLayout activeMenu="attendance-reports">
         <div>Content</div>
       </AppLayout>,
     );

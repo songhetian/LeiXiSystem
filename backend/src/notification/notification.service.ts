@@ -30,7 +30,7 @@ export class NotificationService implements NotificationClientInterface {
       this.prisma.notification.count({ where }),
       this.prisma.notification.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -47,6 +47,12 @@ export class NotificationService implements NotificationClientInterface {
   }
 
   async markRead(id: number, userId: number) {
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '参数校验失败',
+      });
+    }
     const notification = await this.prisma.notification.findUnique({
       where: { id },
     });
@@ -118,7 +124,9 @@ export class NotificationService implements NotificationClientInterface {
     relatedType?: string;
     channels?: NotificationChannel[];
   }) {
-    if (users.length === 0) return { count: 0 };
+    // 同一用户只保留一条：部门/角色叠加、调用方重复传 id 时不能给同一个人发多条
+    const targetUsers = Array.from(new Set(users));
+    if (targetUsers.length === 0) return { count: 0 };
 
     const { channels: channelList = [NotificationChannel.IN_APP], ...restParams } = params;
 
@@ -142,7 +150,7 @@ export class NotificationService implements NotificationClientInterface {
     // 通知行 channels 永远停在 pending）
     const channelsByUser = new Map<number, NotificationChannels>();
     if (externalChannels.length > 0) {
-      await this.forEachWithConcurrency(users, 5, async (userId) => {
+      await this.forEachWithConcurrency(targetUsers, 5, async (userId) => {
         const statuses = await this.sendToChannels(externalChannels, {
           userId,
           ...restParams,
@@ -154,8 +162,8 @@ export class NotificationService implements NotificationClientInterface {
     // 分批落库，避免全员公告在单条 INSERT 中插入上千行而超数据库包大小上限
     const BATCH_SIZE = 500;
     let totalCreated = 0;
-    for (let i = 0; i < users.length; i += BATCH_SIZE) {
-      const batchUsers = users.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < targetUsers.length; i += BATCH_SIZE) {
+      const batchUsers = targetUsers.slice(i, i + BATCH_SIZE);
       const data = batchUsers.map((userId) => ({
         userId,
         ...restParams,
@@ -166,7 +174,7 @@ export class NotificationService implements NotificationClientInterface {
     }
 
     // 实时推送事件（逐用户），携带最终渠道状态
-    for (const userId of users) {
+    for (const userId of targetUsers) {
       this.eventEmitter.emit('notification.created', {
         userId,
         ...restParams,
@@ -231,6 +239,13 @@ export class NotificationService implements NotificationClientInterface {
       throw new BadRequestException({
         code: ERROR_CODES.NOTIFICATION_TITLE_REQUIRED,
         message: '通知标题不能为空',
+      });
+    }
+
+    if (!['all', 'department', 'user'].includes(targetType)) {
+      throw new BadRequestException({
+        code: ERROR_CODES.NOTIFICATION_TARGET_INVALID,
+        message: '接收范围无效',
       });
     }
 
