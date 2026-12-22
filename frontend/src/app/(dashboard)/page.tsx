@@ -207,13 +207,22 @@ export default function HomePage() {
     ? deptOptions.find((o) => o.value === departmentId)?.label ?? '所选部门'
     : null;
 
-  // hero 描述数据化：有待办时直说数字，不再用寒暄句填充
-  const pendingApprovals = stats?.pendingApprovals ?? null;
-  const heroDesc = pendingApprovals != null && pendingApprovals > 0
-    ? <>今日有 <b className="dsh-hero-em">{pendingApprovals}</b> 项审批待处理</>
-    : '今日暂无待审批';
-
   const isAdmin = can('system:user:view');
+  // hero 只放业务摘要：今天应到/已到/异常/待办，不再写寒暄句
+  const pendingApprovals = stats?.pendingApprovals ?? null;
+  const heroDesc = stats
+    ? isAdmin
+      ? `应到 ${stats.employeeCount ?? 0} 人 · 已打卡 ${stats.attendanceCount ?? 0} 人${
+          stats.todayLateCount > 0 ? ` · 迟到 ${stats.todayLateCount} 人` : ''
+        } · 待办 ${stats.pendingApprovals ?? 0} 项`
+      : stats.myWeek
+        ? `本周出勤 ${stats.myWeek.workDays} 天${
+            stats.myWeek.lateDays > 0 ? ` · 迟到 ${stats.myWeek.lateDays} 天` : ''
+          } · 待办 ${stats.pendingApprovals ?? 0} 项`
+        : '本周暂无考勤记录'
+    : pendingApprovals != null && pendingApprovals > 0
+      ? `今日有 ${pendingApprovals} 项审批待处理`
+      : '今日暂无待审批';
 
   // 出勤率 = 今日出勤 / 在职员工，只在有分母时才算（空库/全员未建档不显示）
   const attendanceRate =
@@ -387,23 +396,26 @@ export default function HomePage() {
             </div>
           </DataState>
 
-          {/* 近 30 日出勤趋势：独立图表卡片，有考勤查看权才请求 */}
-          {can('attendance:view') && (
-            <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
-          )}
-
           {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
           <TodayStatus />
 
           {/* 审批域：同一面板内用分段切换 待办 / 我的申请 / 已办（各带数量） */}
           <ApprovalFeed stats={stats} loading={loading} error={error} onRetry={refreshStats} />
+
+          {/* 数据概览下沉：趋势图不再抢占今日考勤与待办的首屏位置 */}
+          {can('attendance:view') && (
+            <section className="dsh-data-section" aria-label="数据概览">
+              <h3 className="dsh-section-title">数据概览</h3>
+              <AttendanceTrendPanel departmentId={departmentId} departmentName={departmentName} />
+            </section>
+          )}
         </div>
 
         <aside className="dsh-side">
-          {/* 快捷操作：右列 2 列图标块（Arco Pro Shortcuts 样式），彩色渐变图标块 */}
+          {/* 常用功能：紧凑文字列表，不再用彩色图标宫格占满右列 */}
           <div className="dsh-panel dsh-side-block">
             <div className="dsh-panel-head">
-              <h3 className="dsh-panel-title" style={panelTone('/')}>快捷操作</h3>
+              <h3 className="dsh-panel-title" style={panelTone('/')}>常用功能</h3>
               <button
                 type="button"
                 className="dsh-panel-more"
@@ -412,20 +424,18 @@ export default function HomePage() {
                 管理 <IconRight style={{ fontSize: 12 }} />
               </button>
             </div>
-            <div className="dsh-quick-grid is-side">
-              {quick.visible.map((a, index) => {
+            <div className="dsh-quick-list">
+              {quick.visible.map((a) => {
                 const Icon = quickIconOf(a);
                 return (
                   <button
                     key={a.key}
                     type="button"
-                    className="dsh-quick-item"
-                    /* 六色轮转（CSS 侧 data-tone 决定渐变），相邻入口不撞色 */
-                    data-tone={index % 6}
+                    className="dsh-quick-list-item"
                     onClick={() => router.push(a.path)}
                     title={a.label}
                   >
-                    <span className="dsh-quick-ic">
+                    <span className="dsh-quick-list-ic" aria-hidden="true">
                       <Icon />
                     </span>
                     <span className="dsh-quick-label">{a.label}</span>
@@ -455,6 +465,8 @@ export default function HomePage() {
               onRetry={refreshStats}
               isEmpty={(stats?.notificationTop ?? []).length === 0}
               emptyText="暂无通知"
+              emptyActionLabel="查看通知中心"
+              onEmptyAction={() => router.push('/notifications')}
             >
               {(stats?.notificationTop ?? []).map((item) => (
                 <button type="button" className="dsh-feed-item" key={item.id} onClick={() => router.push('/notifications')}>
@@ -820,6 +832,8 @@ function BroadcastPanel() {
         onRetry={revalidate}
         isEmpty={list.length === 0}
         emptyText="暂无公告"
+        emptyActionLabel="查看公告中心"
+        onEmptyAction={() => router.push('/broadcasts')}
       >
         {list.map((item) => (
           <button
@@ -1107,6 +1121,9 @@ function DeptPanel({ departmentId }: { departmentId: number | null }) {
 
   const deptList = depts ?? [];
   const total = deptList.reduce((sum, d) => sum + d.count, 0);
+  const useDonut = deptList.length <= 6;
+  const sortedDepts = [...deptList].sort((a, b) => b.count - a.count);
+  const barMax = Math.max(1, ...deptList.map((d) => d.count));
   // 环形分段配色：复用工作台六组色相，超过 6 个部门时循环；颜色只在图例小圆点上出现
   const DONUT_COLORS = [
     'var(--lx-quick-1)',
@@ -1137,52 +1154,73 @@ function DeptPanel({ departmentId }: { departmentId: number | null }) {
         emptyText="暂无部门数据"
         onRetry={revalidateDepts}
       >
-        <div className="dsh-donut-wrap">
-          <svg
-            className="dsh-donut"
-            viewBox="0 0 120 120"
-            role="img"
-            aria-label={`部门人数分布，共 ${total} 人`}
-          >
-            <circle cx="60" cy="60" r={R} fill="none" stroke="var(--lx-border-2)" strokeWidth="14" />
-            {deptList.map((d, i) => {
-              const pct = total > 0 ? d.count / total : 0;
-              const dash = pct * C;
-              const offset = -acc * C;
-              acc += pct;
-              return (
-                <circle
-                  key={d.id}
-                  cx="60"
-                  cy="60"
-                  r={R}
-                  fill="none"
-                  stroke={colorAt(i)}
-                  strokeWidth="14"
-                  strokeDasharray={`${dash} ${C - dash}`}
-                  strokeDashoffset={offset}
-                  transform="rotate(-90 60 60)"
-                />
-              );
-            })}
-          </svg>
-          <div className="dsh-donut-center">
-            <div className="dsh-donut-total">{total}</div>
-            <div className="dsh-donut-cap">在职人数</div>
-          </div>
-        </div>
-        <div className="dsh-donut-legend">
-          {deptList.map((d, i) => (
-            <div className="dsh-donut-legend-row" key={d.id}>
-              <span className="dsh-donut-dot" style={{ background: colorAt(i) }} />
-              <span className="dsh-donut-name">{d.name}</span>
-              <span className="dsh-donut-count">{d.count} 人</span>
-              <span className="dsh-donut-pct">
-                {total > 0 ? Math.round((d.count / total) * 100) : 0}%
-              </span>
+        {useDonut ? (
+          <>
+            <div className="dsh-donut-wrap">
+              <svg
+                className="dsh-donut"
+                viewBox="0 0 120 120"
+                role="img"
+                aria-label={`部门人数分布，共 ${total} 人`}
+              >
+                <circle cx="60" cy="60" r={R} fill="none" stroke="var(--lx-border-2)" strokeWidth="14" />
+                {deptList.map((d, i) => {
+                  const pct = total > 0 ? d.count / total : 0;
+                  const dash = pct * C;
+                  const offset = -acc * C;
+                  acc += pct;
+                  return (
+                    <circle
+                      key={d.id}
+                      cx="60"
+                      cy="60"
+                      r={R}
+                      fill="none"
+                      stroke={colorAt(i)}
+                      strokeWidth="14"
+                      strokeDasharray={`${dash} ${C - dash}`}
+                      strokeDashoffset={offset}
+                      transform="rotate(-90 60 60)"
+                    />
+                  );
+                })}
+              </svg>
+              <div className="dsh-donut-center">
+                <div className="dsh-donut-total">{total}</div>
+                <div className="dsh-donut-cap">在职人数</div>
+              </div>
             </div>
-          ))}
-        </div>
+            <div className="dsh-donut-legend">
+              {deptList.map((d, i) => (
+                <div className="dsh-donut-legend-row" key={d.id}>
+                  <span className="dsh-donut-dot" style={{ background: colorAt(i) }} />
+                  <span className="dsh-donut-name">{d.name}</span>
+                  <span className="dsh-donut-count">{d.count} 人</span>
+                  <span className="dsh-donut-pct">
+                    {total > 0 ? Math.round((d.count / total) * 100) : 0}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="dsh-dept-bars" role="list" aria-label={`部门人数分布，共 ${total} 人`}>
+            {sortedDepts.slice(0, 8).map((d) => (
+              <div className="dsh-dept-bar-row" role="listitem" key={d.id}>
+                <span className="dsh-dept-bar-name" title={d.name}>{d.name}</span>
+                <span className="dsh-dept-bar-track">
+                  <i style={{ width: `${Math.max(4, Math.round((d.count / barMax) * 100))}%` }} />
+                </span>
+                <span className="dsh-dept-bar-count">{d.count} 人</span>
+              </div>
+            ))}
+            {sortedDepts.length > 8 && (
+              <div className="dsh-dept-bar-more">
+                其余 {sortedDepts.length - 8} 个部门共 {total - sortedDepts.slice(0, 8).reduce((sum, d) => sum + d.count, 0)} 人
+              </div>
+            )}
+          </div>
+        )}
       </DataState>
     </div>
   );

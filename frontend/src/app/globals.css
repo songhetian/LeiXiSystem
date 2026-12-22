@@ -5674,3 +5674,15 @@ body.arco-theme-dark .lx-salary-badge--income {
     padding: 10px 12px 8px;
   }
 }
+
+
+/* 状态标签小圆点：弱化纯色块，保持文字可读 */
+.lx-status-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.9;
+  flex: none;
+}

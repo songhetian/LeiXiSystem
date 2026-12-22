@@ -82,9 +82,10 @@ export default function StatusTag({ status, statusMap, ...props }: StatusTagProp
     <span
       data-testid="status-tag"
       data-color={color}
-      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-normal leading-[1.8] whitespace-nowrap border-none ${colorClass}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-normal leading-[1.8] whitespace-nowrap border-none ${colorClass}`}
       {...props}
     >
+      <i className="lx-status-dot" aria-hidden="true" />
       {label}
     </span>
   );

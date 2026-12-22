@@ -5363,3 +5363,151 @@ body.arco-theme-dark {
     grid-column: auto;
   }
 }
+
+/* ============================================================
+   工作台减法优化：业务摘要 / 紧凑常用功能 / 数据概览下沉 / 部门条形分布
+   ============================================================ */
+.dsh-overview .dsh-hero {
+  padding: 16px 20px;
+}
+
+.dsh-overview .dsh-hero::before,
+.dsh-panel-title::before {
+  display: none;
+}
+
+.dsh-hero-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.dsh-hero-desc {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--lx-text-2);
+}
+
+.dsh-panel-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dsh-stat:hover {
+  transform: none;
+}
+
+/* 数据概览：趋势图下沉到核心任务之后 */
+.dsh-data-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lx-text-3);
+  letter-spacing: 0;
+}
+
+/* 常用功能：紧凑文字列表，去掉彩色宫格 */
+.dsh-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dsh-quick-list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lx-text-2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.dsh-quick-list-item:hover {
+  background: var(--lx-bg-hover);
+  color: var(--lx-text-1);
+}
+
+.dsh-quick-list-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  font-size: 15px;
+  color: var(--lx-text-3);
+}
+
+.dsh-quick-list-item:hover .dsh-quick-list-ic {
+  color: var(--lx-primary);
+}
+
+.dsh-quick-list .dsh-quick-label {
+  min-width: 0;
+  font-weight: 400;
+  color: inherit;
+}
+
+/* 部门较多时用横向条形列表，避免 17 段环形图 + 长图例 */
+.dsh-dept-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dsh-dept-bar-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dsh-dept-bar-name {
+  color: var(--lx-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-dept-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--lx-bg-soft);
+  overflow: hidden;
+}
+
+.dsh-dept-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lx-primary);
+}
+
+.dsh-dept-bar-count {
+  text-align: right;
+  color: var(--lx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-dept-bar-more {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--lx-text-3);
+}

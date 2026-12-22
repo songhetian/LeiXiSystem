@@ -114,7 +114,6 @@ export default function LoginPage() {
             >
               {systemInfo.name}
             </Typography.Title>
-            <div className="text-sm text-text-3 text-center mt-1.5">考勤 · 算薪 · 员工管理</div>
           </div>
 
           {/* 会话中断原因横幅：被顶下线/过期都必须在登录页说清楚，不能只把人扔回来 */}
