@@ -5,6 +5,30 @@ import Providers from './providers';
 import TitleSync from '@/components/TitleSync';
 import type { Metadata, Viewport } from 'next';
 
+/**
+ * iOS 添加到主屏幕后的启动画面（白底 + 居中 Logo）。
+ * iOS 只认带 media 精确匹配的 link，尺寸取主流 iPhone / iPad 逻辑分辨率 × 像素比。
+ */
+const APPLE_SPLASH: Array<{ width: number; height: number; ratio: number }> = [
+  { width: 750, height: 1334, ratio: 2 },
+  { width: 828, height: 1792, ratio: 2 },
+  { width: 1125, height: 2436, ratio: 3 },
+  { width: 1170, height: 2532, ratio: 3 },
+  { width: 1179, height: 2556, ratio: 3 },
+  { width: 1206, height: 2622, ratio: 3 },
+  { width: 1242, height: 2688, ratio: 3 },
+  { width: 1284, height: 2778, ratio: 3 },
+  { width: 1290, height: 2796, ratio: 3 },
+  { width: 1536, height: 2048, ratio: 2 },
+  { width: 1668, height: 2388, ratio: 2 },
+  { width: 2048, height: 2732, ratio: 2 },
+];
+
+const appleStartupImages = APPLE_SPLASH.map(({ width, height, ratio }) => ({
+  url: `/splash/apple-splash-${width}x${height}.png`,
+  media: `(device-width: ${width / ratio}px) and (device-height: ${height / ratio}px) and (-webkit-device-pixel-ratio: ${ratio}) and (orientation: portrait)`,
+}));
+
 export const metadata: Metadata = {
   title: '雷犀管理系统',
   description: '考勤 · 算薪 · 员工管理',
@@ -14,10 +38,11 @@ export const metadata: Metadata = {
     capable: true,
     title: '雷犀系统',
     statusBarStyle: 'default',
+    startupImage: appleStartupImages,
   },
   icons: {
     icon: '/icons/icon-192x192.png',
-    apple: '/icons/icon-192x192.png',
+    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
 };
 

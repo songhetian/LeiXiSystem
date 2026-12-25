@@ -1,0 +1,1693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>雷犀管理系统 · 交付文档</title>
+<style>
+  :root {
+    --primary: #4054e8;
+    --primary-weak: #f1f3ff;
+    --text-1: #0f172a;
+    --text-2: #334155;
+    --text-3: #64748b;
+    --border: #e6e9f5;
+    --bg-page: #f4f6fc;
+    --bg-card: #ffffff;
+    --bg-soft: #f8f9fe;
+    --bg-code: #0f172a;
+    --success: #15803d;
+    --success-bg: #f0fdf4;
+    --warning: #b45309;
+    --warning-bg: #fffbeb;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    padding: 32px 16px 56px;
+    background: var(--bg-page);
+    color: var(--text-2);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-size: 15px;
+    line-height: 1.75;
+  }
+
+  .page { max-width: 980px; margin: 0 auto; }
+
+  /* 封面 */
+  .cover {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 40px 44px 32px;
+    margin-bottom: 20px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 28px;
+  }
+
+  .brand-mark {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    background: var(--primary);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .brand-name { font-size: 15px; font-weight: 600; color: var(--text-1); line-height: 1.4; }
+  .brand-sub { font-size: 12px; color: var(--text-3); }
+
+  h1 {
+    margin: 0 0 10px;
+    font-size: 30px;
+    line-height: 1.35;
+    color: var(--text-1);
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+
+  .cover-desc { margin: 0 0 24px; color: var(--text-3); font-size: 15px; }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding-top: 20px;
+    border-top: 1px solid var(--border);
+  }
+
+  .meta-item .label { font-size: 12px; color: var(--text-3); margin-bottom: 2px; }
+  .meta-item .value { font-size: 14px; color: var(--text-1); font-weight: 500; }
+
+  /* 目录 */
+  .toc {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 20px;
+  }
+
+  .toc-title { font-size: 13px; font-weight: 600; color: var(--text-3); margin-bottom: 10px; }
+
+  .toc ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+  .toc li { margin: 3px 0; }
+  .toc a { color: var(--text-2); text-decoration: none; }
+  .toc a:hover { color: var(--primary); }
+
+  /* 章节 */
+  section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 28px 32px;
+    margin-bottom: 20px;
+  }
+
+  h2 {
+    margin: 0 0 18px;
+    font-size: 20px;
+    line-height: 1.4;
+    color: var(--text-1);
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  h2 .num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: var(--primary-weak);
+    color: var(--primary);
+    font-size: 13px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  h3 {
+    margin: 24px 0 10px;
+    font-size: 16px;
+    color: var(--text-1);
+    font-weight: 600;
+  }
+
+  h4 {
+    margin: 18px 0 8px;
+    font-size: 14px;
+    color: var(--text-1);
+    font-weight: 600;
+  }
+
+  p { margin: 8px 0; }
+
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+
+  code {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 13px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: var(--text-1);
+    word-break: break-all;
+  }
+
+  pre {
+    margin: 12px 0;
+    padding: 16px 18px;
+    background: var(--bg-code);
+    color: #e2e8f0;
+    border-radius: 8px;
+    overflow-x: auto;
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  pre code {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font-size: 13px;
+    word-break: normal;
+  }
+
+  .pre-label {
+    display: inline-block;
+    margin-top: 12px;
+    padding: 2px 8px;
+    background: var(--primary-weak);
+    color: var(--primary);
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  /* 步骤 */
+  .steps { list-style: none; margin: 12px 0 0; padding: 0; counter-reset: step; }
+
+  .steps > li {
+    position: relative;
+    padding: 0 0 20px 44px;
+    counter-increment: step;
+  }
+
+  .steps > li:last-child { padding-bottom: 0; }
+
+  .steps > li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 1px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .steps > li::after {
+    content: "";
+    position: absolute;
+    left: 13.5px;
+    top: 33px;
+    bottom: 4px;
+    width: 1px;
+    background: var(--border);
+  }
+
+  .steps > li:last-child::after { display: none; }
+
+  .step-title { display: block; font-weight: 600; color: var(--text-1); margin-bottom: 2px; }
+  .step-detail { display: block; color: var(--text-2); }
+
+  /* 表格 */
+  .table-wrap { overflow-x: auto; margin: 12px 0; }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    min-width: 680px;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  th {
+    background: var(--bg-soft);
+    color: var(--text-1);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  tr:last-child td { border-bottom: none; }
+
+  /* 提示块 */
+  .callout {
+    display: flex;
+    gap: 10px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    margin: 14px 0;
+    font-size: 14px;
+  }
+
+  .callout .tag { font-weight: 600; color: var(--primary); white-space: nowrap; }
+  .callout.warn { background: var(--warning-bg); border-color: #f5e3bd; }
+  .callout.warn .tag { color: var(--warning); }
+  .callout.danger { background: var(--danger-bg); border-color: #f3c6c6; }
+  .callout.danger .tag { color: var(--danger); }
+  .callout.ok { background: var(--success-bg); border-color: #cdeed8; }
+  .callout.ok .tag { color: var(--success); }
+
+  /* 架构图 */
+  .arch {
+    margin: 16px 0;
+    padding: 22px 18px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-soft);
+    font-family: "SFMono-Regular", Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.8;
+    color: var(--text-2);
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  .arch .hl { color: var(--primary); font-weight: 600; }
+  .arch .muted { color: var(--text-3); }
+
+  /* 检查清单 */
+  .checklist { list-style: none; padding-left: 0; }
+  .checklist li { padding-left: 26px; position: relative; }
+  .checklist li::before {
+    content: "✓";
+    position: absolute;
+    left: 0;
+    top: 0;
+    color: var(--success);
+    font-weight: 700;
+  }
+
+  .footer {
+    text-align: center;
+    color: var(--text-3);
+    font-size: 12px;
+    padding-top: 8px;
+  }
+
+  @media (max-width: 680px) {
+    body { padding: 16px 10px 40px; font-size: 14px; }
+    .cover { padding: 24px 20px; }
+    section { padding: 20px 18px; }
+    h1 { font-size: 24px; }
+    h2 { font-size: 18px; }
+    .meta-grid { grid-template-columns: 1fr; gap: 10px; }
+    .toc ol { columns: 1; }
+  }
+
+  @media print {
+    @page { size: A4; margin: 14mm 12mm; }
+    body { background: #fff; padding: 0; font-size: 10.5pt; line-height: 1.6; }
+    .page { max-width: none; }
+    .cover, section {
+      border: 1px solid #d9d9d9;
+      border-radius: 0;
+      margin-bottom: 12px;
+      padding: 16px 18px;
+    }
+    .toc { display: none; }
+    h2, h3, h4 { break-after: avoid; }
+    pre, tr, .callout { break-inside: avoid; }
+    pre { background: #f3f4f6; color: #111827; border: 1px solid #d1d5db; }
+  }
+
+  /* ===== 操作手册补充样式 ===== */
+  kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    background: #fff;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text-1);
+    white-space: nowrap;
+  }
+  .path { font-weight: 600; color: var(--text-1); }
+  .faq-item { border-top: 1px solid var(--border); padding: 16px 0; }
+  .faq-item:first-of-type { border-top: none; padding-top: 0; }
+  .faq-q { font-weight: 600; color: var(--text-1); margin-bottom: 4px; }
+  .faq-a { margin: 0; }
+  .faq-a ul { margin: 6px 0 0; padding-left: 20px; }
+  .faq-a li { margin: 3px 0; }
+
+  /* ===== 合订本样式 ===== */
+  .reading-guide {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .guide-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-soft);
+    padding: 14px 16px;
+  }
+  .guide-card .guide-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-1);
+    margin-bottom: 4px;
+  }
+  .guide-card .guide-desc { font-size: 13px; color: var(--text-3); }
+  .toc-part {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-1);
+    margin: 12px 0 6px;
+  }
+  .toc-part:first-of-type { margin-top: 0; }
+  .part-divider {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 30px 32px;
+    margin-bottom: 20px;
+    border-left: 4px solid var(--primary);
+  }
+  .part-divider .part-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--primary);
+    letter-spacing: 0.04em;
+    margin-bottom: 6px;
+  }
+  .part-divider .part-title {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--text-1);
+    line-height: 1.4;
+    margin: 0 0 6px;
+  }
+  .part-divider .part-desc { margin: 0; color: var(--text-3); font-size: 14px; }
+  @media (max-width: 680px) {
+    .reading-guide { grid-template-columns: 1fr; }
+    .part-divider { padding: 22px 20px; }
+    .part-divider .part-title { font-size: 20px; }
+  }
+  @media print {
+    .part-divider { break-inside: avoid; break-before: page; border-left: 3px solid #4054e8; }
+    .part-divider:first-of-type { break-before: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="cover">
+    <div class="brand">
+      <div class="brand-mark">雷犀</div>
+      <div>
+        <div class="brand-name">雷犀管理系统</div>
+        <div class="brand-sub">考勤 · 算薪 · 员工管理</div>
+      </div>
+    </div>
+    <h1>雷犀管理系统 · 交付文档</h1>
+    <p class="cover-desc">
+      本交付文档由「员工使用操作手册」与「1Panel 服务器部署与运维指南」合并而成。
+      普通员工按第一部分操作即可完成三端安装与日常打卡；管理员与运维人员按第二部分完成服务器部署、上线验收与日常维护。
+    </p>
+    <div class="meta-grid">
+      <div class="meta-item">
+        <div class="label">文档构成</div>
+        <div class="value">第一部分 使用操作 · 第二部分 部署运维</div>
+      </div>
+      <div class="meta-item">
+        <div class="label">适用对象</div>
+        <div class="value">全体员工、系统管理员、运维人员</div>
+      </div>
+      <div class="meta-item">
+        <div class="label">文档版本</div>
+        <div class="value">v1.0 · 2026-12-25</div>
+      </div>
+    </div>
+    <div class="reading-guide">
+      <div class="guide-card">
+        <div class="guide-title">第一部分 · 员工使用操作手册</div>
+        <div class="guide-desc">电脑端、安卓、苹果三端的安装到桌面步骤，以及登录、一键打卡、常见问题与安全提醒。</div>
+      </div>
+      <div class="guide-card">
+        <div class="guide-title">第二部分 · 1Panel 服务器部署详细指南</div>
+        <div class="guide-desc">服务器准备、环境变量、镜像构建、首次上线、反向代理与 HTTPS、验收、发版、备份与故障排查。</div>
+      </div>
+    </div>
+  </header>
+
+  <nav class="toc">
+    <div class="toc-title">目录</div>
+    <div class="toc-part">第一部分 · 员工使用操作手册</div>
+    <ol>
+        <li><a href="#p1-prepare">1 安装前准备</a></li>
+        <li><a href="#p1-overview">2 三端方式速览</a></li>
+        <li><a href="#p1-desktop">3 电脑端操作步骤（Windows / macOS）</a></li>
+        <li><a href="#p1-android">4 安卓手机操作步骤</a></li>
+        <li><a href="#p1-ios">5 苹果手机操作步骤（iPhone / iPad）</a></li>
+        <li><a href="#p1-login-punch">6 登录与一键打卡</a></li>
+        <li><a href="#p1-faq">7 常见问题</a></li>
+        <li><a href="#p1-security">8 安全提醒</a></li>
+    </ol>
+    <div class="toc-part">第二部分 · 1Panel 服务器部署详细指南</div>
+    <ol>
+        <li><a href="#p2-arch">1 部署架构与端口</a></li>
+        <li><a href="#p2-prepare">2 部署前准备</a></li>
+        <li><a href="#p2-server">3 服务器与 1Panel 初始化</a></li>
+        <li><a href="#p2-code">4 获取代码与上传配置文件</a></li>
+        <li><a href="#p2-env">5 配置环境变量</a></li>
+        <li><a href="#p2-build">6 首次构建与启动</a></li>
+        <li><a href="#p2-proxy">71 Panel 反向代理与 HTTPS</a></li>
+        <li><a href="#p2-verify">8 上线验收清单</a></li>
+        <li><a href="#p2-ops">9 日常发版与运维</a></li>
+        <li><a href="#p2-trouble">10 故障排查</a></li>
+        <li><a href="#p2-security">11 安全基线</a></li>
+        <li><a href="#p2-appendix">12 附录：常用命令速查</a></li>
+    </ol>
+  </nav>
+
+  <div class="part-divider">
+    <div class="part-label">PART 01</div>
+    <h2 class="part-title">第一部分 · 员工使用操作手册</h2>
+    <p class="part-desc">面向全体员工：电脑端、安卓、苹果三端安装到桌面，登录与一键打卡，常见问题与安全提醒。</p>
+  </div>
+
+<section id="p1-prepare">
+    <h2><span class="num">1</span>安装前准备</h2>
+    <p>开始安装前，请确认以下三项：</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>准备项</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>系统访问地址</td>
+            <td>由管理员提供的正式地址，需以 <strong>https://</strong> 开头。使用 <code>http://</code> 地址时，手机端通常只能生成普通网页快捷方式，无法获得独立窗口和启动画面。</td>
+          </tr>
+          <tr>
+            <td>登录账号</td>
+            <td>本人姓名（重名时会带数字后缀）或工号，以及初始密码。首次登录后按提示修改密码。</td>
+          </tr>
+          <tr>
+            <td>推荐浏览器</td>
+            <td>
+              电脑端：Chrome 或 Edge；<br />
+              安卓：Chrome 或 Edge（避免使用微信内置浏览器）；<br />
+              苹果：Safari。
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout warn">
+      <span class="tag">重要</span>
+      <span>手机端安装请勿在微信聊天窗口里直接操作，请先选择「在浏览器打开」，否则无法添加到主屏幕。</span>
+    </div>
+  </section>
+<section id="p1-overview">
+    <h2><span class="num">2</span>三端方式速览</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>平台</th>
+            <th>推荐浏览器</th>
+            <th>安装方式</th>
+            <th>安装后效果</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>电脑端</strong><br />Windows / macOS</td>
+            <td>Chrome / Edge</td>
+            <td>首页「安装到桌面」按钮，或浏览器菜单安装应用</td>
+            <td>桌面独立窗口图标，可固定到任务栏 / 程序坞</td>
+          </tr>
+          <tr>
+            <td><strong>安卓</strong></td>
+            <td>Chrome / Edge</td>
+            <td>页面「安装到桌面」提示，或浏览器右上角菜单「添加到主屏幕 / 安装应用」</td>
+            <td>主屏幕图标，独立窗口运行，长按图标可出现「打卡」快捷方式</td>
+          </tr>
+          <tr>
+            <td><strong>苹果</strong><br />iPhone / iPad</td>
+            <td>Safari</td>
+            <td>底部「分享」按钮 →「添加到主屏幕」</td>
+            <td>主屏幕图标，全屏独立运行，启动时显示白底 Logo 启动画面</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+<section id="p1-desktop">
+    <h2><span class="num">3</span>电脑端操作步骤（Windows / macOS）</h2>
+
+    <h3>3.1 使用 Chrome 或 Edge 打开系统</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">打开浏览器并访问系统地址</span>
+        <span class="step-detail">推荐使用 Chrome 或 Edge 最新版本。首次打开需使用账号密码登录。</span>
+      </li>
+      <li>
+        <span class="step-title">安装到桌面</span>
+        <span class="step-detail">方式一：登录后首页顶部会出现「安装到桌面」提示条，点击 <span class="path">安装到桌面</span> 按钮，在弹窗中确认安装。</span>
+        <span class="step-detail">方式二：点击地址栏右侧的安装图标（显示器带向下箭头样式）。</span>
+        <span class="step-detail">方式三（手动）：Chrome 右上角 <kbd>⋮</kbd> →「投放、保存和分享」→「创建快捷方式」；或 Edge 右上角 <kbd>…</kbd> →「应用」→「将此站点作为应用安装」。</span>
+      </li>
+      <li>
+        <span class="step-title">从桌面图标打开</span>
+        <span class="step-detail">安装完成后，桌面或启动台会出现「雷犀系统」图标。双击即可打开独立窗口，不再显示浏览器地址栏。</span>
+      </li>
+      <li>
+        <span class="step-title">固定到任务栏或程序坞（可选）</span>
+        <span class="step-detail">Windows：打开独立窗口后，右键任务栏图标 →「固定到任务栏」。</span>
+        <span class="step-detail">macOS：打开独立窗口后，右键程序坞图标 →「选项」→「在程序坞中保留」。</span>
+      </li>
+      <li>
+        <span class="step-title">快速打卡</span>
+        <span class="step-detail">登录时默认勾选保持登录 30 天，下次打开桌面图标无需重新登录，在首页直接点击「上班打卡 / 下班打卡」即可。</span>
+      </li>
+    </ol>
+
+    <div class="callout">
+      <span class="tag">提示</span>
+      <span>如果首页没有出现「安装到桌面」提示，通常是系统已被安装过、或当前浏览器不支持自动安装。此时直接使用方式三的手动菜单即可。</span>
+    </div>
+  </section>
+<section id="p1-android">
+    <h2><span class="num">4</span>安卓手机操作步骤</h2>
+
+    <h3>4.1 在 Chrome / Edge 中安装</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">用 Chrome 或 Edge 打开系统地址</span>
+        <span class="step-detail">首次打开需要登录。若链接来自微信，请先点右上角 <kbd>…</kbd> →「在浏览器打开」。</span>
+      </li>
+      <li>
+        <span class="step-title">安装到主屏幕</span>
+        <span class="step-detail">方式一：页面出现「安装到桌面」提示条时，直接点击 <span class="path">安装到桌面</span>。</span>
+        <span class="step-detail">方式二：点击浏览器右上角 <kbd>⋮</kbd> →「添加到主屏幕」或「安装应用」，按提示确认。</span>
+      </li>
+      <li>
+        <span class="step-title">允许定位权限</span>
+        <span class="step-detail">首次打开打卡页面时，浏览器会请求位置权限，请选择「允许」，否则无法完成定位打卡。</span>
+      </li>
+      <li>
+        <span class="step-title">从主屏幕打开并打卡</span>
+        <span class="step-detail">回到手机桌面，点击「雷犀系统」图标，将以独立窗口全屏打开。底部导航栏点击「打卡」即可进入打卡页。</span>
+      </li>
+      <li>
+        <span class="step-title">使用快捷打卡入口（部分机型支持）</span>
+        <span class="step-detail">长按桌面上的「雷犀系统」图标，在弹出菜单中选择「打卡」，可直接进入打卡页面。</span>
+      </li>
+    </ol>
+
+    <div class="callout">
+      <span class="tag">提示</span>
+      <span>小米、华为、OPPO、vivo 等系统自带浏览器也提供「添加到桌面」入口，但独立窗口和快捷方式支持程度不一，建议优先使用 Chrome 或 Edge。</span>
+    </div>
+
+    <h3>4.2 在微信内打开时</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">点击右上角 <kbd>…</kbd></span>
+        <span class="step-detail">在微信内置浏览器中无法直接安装到主屏幕，页面也会提示先在浏览器打开。</span>
+      </li>
+      <li>
+        <span class="step-title">选择「在浏览器打开」</span>
+        <span class="step-detail">选择手机上的 Chrome 或 Edge 打开后，再按 4.1 的步骤安装。</span>
+      </li>
+    </ol>
+  </section>
+<section id="p1-ios">
+    <h2><span class="num">5</span>苹果手机操作步骤（iPhone / iPad）</h2>
+
+    <h3>5.1 使用 Safari 添加到主屏幕</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">使用 Safari 打开系统地址</span>
+        <span class="step-detail">必须是 Safari 浏览器。若当前在微信中，请点右上角 <kbd>…</kbd> →「在浏览器打开」，再选择 Safari。</span>
+      </li>
+      <li>
+        <span class="step-title">登录账号</span>
+        <span class="step-detail">使用本人姓名 / 工号和密码登录。页面会显示一条引导提示：「点击 Safari 底部分享按钮，选择添加到主屏幕」。</span>
+      </li>
+      <li>
+        <span class="step-title">点击底部「分享」按钮</span>
+        <span class="step-detail">在 Safari 底部工具栏点击「分享」图标（一个方框加向上箭头，iOS 17 及以上可能在 <kbd>…</kbd> 菜单里）。</span>
+      </li>
+      <li>
+        <span class="step-title">选择「添加到主屏幕」</span>
+        <span class="step-detail">在分享面板中向下滑动，找到并点击「添加到主屏幕」，确认名称为「雷犀系统」后点击右上角「添加」。</span>
+      </li>
+      <li>
+        <span class="step-title">从主屏幕打开</span>
+        <span class="step-detail">主屏幕会出现「雷犀系统」图标。点击后以全屏独立窗口运行，启动时会显示白底 Logo 启动画面。</span>
+      </li>
+      <li>
+        <span class="step-title">允许定位权限</span>
+        <span class="step-detail">首次进入打卡页时，选择允许获取位置信息。</span>
+      </li>
+    </ol>
+
+    <div class="callout warn">
+      <span class="tag">注意</span>
+      <span>iOS 不支持网页自动弹出安装提示，必须通过 Safari 的「分享 → 添加到主屏幕」手动完成；在微信、QQ 等应用内无法直接添加。</span>
+    </div>
+
+    <h3>5.2 在微信内打开时</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">点击右上角 <kbd>…</kbd></span>
+        <span class="step-detail">页面会提示「当前在微信内打开，请选择在浏览器打开」。</span>
+      </li>
+      <li>
+        <span class="step-title">选择「在浏览器打开」</span>
+        <span class="step-detail">系统会跳转到 Safari，之后按 5.1 的步骤添加到主屏幕。</span>
+      </li>
+    </ol>
+  </section>
+<section id="p1-login-punch">
+    <h2><span class="num">6</span>登录与一键打卡</h2>
+
+    <h3>6.1 首次登录</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">输入账号和密码</span>
+        <span class="step-detail">登录名为本人姓名（重名时带数字后缀）或工号。初始密码由管理员提供。</span>
+      </li>
+      <li>
+        <span class="step-title">修改初始密码</span>
+        <span class="step-detail">首次登录会要求修改密码，修改后其他已登录设备会自动下线。</span>
+      </li>
+      <li>
+        <span class="step-title">保持登录</span>
+        <span class="step-detail">登录页默认勾选保持登录，有效期 30 天。在本人设备上无需每次重新登录。</span>
+      </li>
+    </ol>
+
+    <h3>6.2 日常打卡</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">电脑端</span>
+        <span class="step-detail">双击桌面「雷犀系统」图标 → 首页点击「上班打卡 / 下班打卡」。</span>
+      </li>
+      <li>
+        <span class="step-title">手机端</span>
+        <span class="step-detail">点击主屏幕图标 → 底部导航栏点击「打卡」→ 点击打卡按钮。安卓长按桌面图标可直接选择「打卡」。</span>
+      </li>
+      <li>
+        <span class="step-title">定位异常时</span>
+        <span class="step-detail">请确认已允许浏览器定位权限，并在打卡地点附近重试；若仍失败，可联系管理员或按系统提示提交补卡 / 定位异常审核。</span>
+      </li>
+    </ol>
+
+    <div class="callout ok">
+      <span class="tag">手机端底部导航</span>
+      <span>工作台、打卡、考勤、审批、我的五个入口，按账号权限自动显示。打卡在「打卡」，排班和考勤记录在「考勤」。</span>
+    </div>
+  </section>
+<section id="p1-faq">
+    <h2><span class="num">7</span>常见问题</h2>
+
+    <div class="faq-item">
+      <div class="faq-q">Q1：为什么页面没有出现「安装到桌面」提示？</div>
+      <p class="faq-a">可能原因及处理：</p>
+      <ul class="faq-a">
+        <li>系统已安装过，或当前已经是从桌面图标打开的独立窗口，不会重复提示。</li>
+        <li>浏览器不是 Chrome / Edge，或访问地址不是 HTTPS。请改用推荐浏览器，或联系管理员确认正式地址。</li>
+        <li>之前点过「暂不 / 知道了」。可通过浏览器菜单手动安装（电脑：菜单 → 安装应用 / 创建快捷方式；安卓：⋮ → 添加到主屏幕；苹果：分享 → 添加到主屏幕）。</li>
+      </ul>
+    </div>
+
+    <div class="faq-item">
+      <div class="faq-q">Q2：在微信里点开链接，无法安装到主屏幕怎么办？</div>
+      <p class="faq-a">微信内置浏览器不支持安装。点击右上角 <kbd>…</kbd> →「在浏览器打开」，安卓选择 Chrome / Edge，苹果选择 Safari，再按对应章节操作。</p>
+    </div>
+
+    <div class="faq-item">
+      <div class="faq-q">Q3：从桌面图标打开后，仍然带着浏览器地址栏？</div>
+      <p class="faq-a">说明生成的是普通网页快捷方式，而不是独立应用窗口。常见于使用 HTTP 地址、或使用了不支持 PWA 的浏览器。请确认使用 HTTPS 地址和推荐浏览器重新安装；电脑端可卸载旧的快捷方式后重新安装。</p>
+    </div>
+
+    <div class="faq-item">
+      <div class="faq-q">Q4：打卡时提示无法定位 / 定位失败？</div>
+      <p class="faq-a">请检查：浏览器或系统的定位权限是否允许；手机是否开启定位服务；是否在打卡点有效范围内。居家 / 异地办公授权期间，系统会按授权规则放行。</p>
+    </div>
+
+    <div class="faq-item">
+      <div class="faq-q">Q5：忘记密码或更换手机怎么办？</div>
+      <p class="faq-a">联系管理员重置密码。重置或修改密码后，所有旧设备会自动下线，新设备重新登录即可。也可以在「我的 → 设备管理」查看并下线其他设备。</p>
+    </div>
+
+    <div class="faq-item">
+      <div class="faq-q">Q6：如何卸载桌面图标？</div>
+      <p class="faq-a">
+        电脑端：Windows 在开始菜单找到「雷犀系统」右键卸载，或删除桌面快捷方式；macOS 将应用程序 / 启动台中的「雷犀系统」拖入废纸篓。<br />
+        手机端：长按主屏幕图标 → 选择「移除 / 卸载」即可，不影响账号数据。
+      </p>
+    </div>
+
+    <div class="faq-item">
+      <div class="faq-q">Q7：更新系统后，桌面图标需要重新安装吗？</div>
+      <p class="faq-a">不需要。桌面图标会继续使用最新版本，首次打开时可能需要刷新一两次以加载新资源。</p>
+    </div>
+  </section>
+<section id="p1-security">
+    <h2><span class="num">8</span>安全提醒</h2>
+    <ul>
+      <li>请勿在公共电脑或他人手机上勾选保持登录；使用后请退出登录。</li>
+      <li>修改密码、管理员重置密码或账号停用后，所有已登录设备会立即下线，需重新登录。</li>
+      <li>可在「我的 → 设备管理」查看当前在线的电脑和手机，发现陌生设备请及时下线并修改密码。</li>
+      <li>系统支持电脑与手机同时在线，不需要互相挤下线；但请勿将账号借给他人使用。</li>
+    </ul>
+  </section>
+
+  <div class="part-divider">
+    <div class="part-label">PART 02</div>
+    <h2 class="part-title">第二部分 · 1Panel 服务器部署详细指南</h2>
+    <p class="part-desc">面向管理员与运维：从服务器准备到 1Panel 反向代理、HTTPS、上线验收、日常发版与备份的完整操作流程。</p>
+  </div>
+
+<section id="p2-arch">
+    <h2><span class="num">1</span>部署架构与端口</h2>
+    <p>
+      本项目采用「内层 nginx 按路径分发 + 1Panel OpenResty 做外层入口」的双层结构：
+      1Panel 负责域名、HTTPS 证书、防火墙与面板运维；应用栈内部由 nginx 容器把 API、WebSocket 和前端页面分发给对应服务。
+    </p>
+    <div class="arch">浏览器 <span class="hl">https://&lt;你的域名&gt;</span>
+        │ 443（HTTPS）
+        ▼
+<span class="hl">1Panel OpenResty</span>（外层：SSL 终止 / 域名分流 / 证书自动续期）
+        │ http://&lt;宿主机内网IP 或 docker0 网关&gt;:8088
+        ▼
+<span class="hl">leixi-nginx</span>（内层：按路径转发，仅监听 8088）
+   ├─ /api/v1/     → leixi-backend:4001 ──→ MySQL（RDS / 1Panel）+ Redis + OSS
+   ├─ /socket.io/  → leixi-backend:4001 ──→ 实时通知 WebSocket
+   └─ /            → leixi-frontend:4000 ──→ Next.js 页面</div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>组件</th>
+            <th>容器 / 来源</th>
+            <th>端口</th>
+            <th>是否对公网开放</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1Panel OpenResty</td>
+            <td>1Panel 应用商店安装</td>
+            <td>80 / 443</td>
+            <td>是</td>
+            <td>外层反向代理、SSL 证书、强制 HTTPS</td>
+          </tr>
+          <tr>
+            <td>内层 nginx</td>
+            <td><code>leixi-nginx</code></td>
+            <td>8088（宿主机）→ 80（容器）</td>
+            <td>否（仅 1Panel 访问）</td>
+            <td>挂载 <code>docker/nginx.local.conf</code></td>
+          </tr>
+          <tr>
+            <td>前端</td>
+            <td><code>leixi-frontend</code></td>
+            <td>4000（仅容器网络）</td>
+            <td>否</td>
+            <td>Next.js <code>next start</code>，镜像内已构建</td>
+          </tr>
+          <tr>
+            <td>后端</td>
+            <td><code>leixi-backend</code></td>
+            <td>4001（仅容器网络）</td>
+            <td>否</td>
+            <td>启动时自动执行数据库迁移</td>
+          </tr>
+          <tr>
+            <td>Redis</td>
+            <td><code>leixi-redis</code></td>
+            <td>6379（仅容器网络）</td>
+            <td>否</td>
+            <td>会话、缓存、分布式锁，密码认证</td>
+          </tr>
+          <tr>
+            <td>MySQL</td>
+            <td>阿里云 RDS 或 1Panel 应用商店 MySQL</td>
+            <td>3306</td>
+            <td>否</td>
+            <td>业务主库，库名示例 <code>leixin_v2</code>，字符集 utf8mb4</td>
+          </tr>
+          <tr>
+            <td>OSS</td>
+            <td>阿里云对象存储</td>
+            <td>443</td>
+            <td>外部服务</td>
+            <td>附件、Logo 等文件存储；也可改为本地磁盘</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <span class="tag">说明</span>
+      <span>
+        生产编排文件为仓库根目录的 <code>docker-compose.prod.yml</code>，环境变量文件为 <code>.env.production</code>。
+        两者按部署约定由人工上传到服务器，已被 <code>.gitignore</code> 排除，<strong>不要提交到 Git</strong>。
+      </span>
+    </div>
+  </section>
+<section id="p2-prepare">
+    <h2><span class="num">2</span>部署前准备</h2>
+
+    <h3>2.1 服务器要求</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>项目</th><th>最低建议</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>CPU / 内存</td>
+            <td>2 核 4G 起</td>
+            <td>4G 及以下必须配置 4G swap，否则前端 <code>next build</code> 可能被 OOM 杀掉（exit code 137）</td>
+          </tr>
+          <tr>
+            <td>磁盘</td>
+            <td>40G+</td>
+            <td>需存放源码、Docker 镜像、日志和本地附件（若使用 OSS 可省空间）</td>
+          </tr>
+          <tr>
+            <td>系统</td>
+            <td>Ubuntu 22.04 / Debian 11+ / CentOS 7+</td>
+            <td>需支持 Docker CE 与 Docker Compose v2</td>
+          </tr>
+          <tr>
+            <td>网络</td>
+            <td>公网 IP + 已解析域名</td>
+            <td>中国大陆服务器 80/443 需完成 ICP 备案</td>
+          </tr>
+          <tr>
+            <td>软件</td>
+            <td>1Panel、Docker、Compose v2、Git</td>
+            <td>宿主机<strong>不需要</strong>安装 Node.js / npm / pnpm</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.2 外部资源准备</h3>
+    <ul class="checklist">
+      <li><strong>域名</strong>：A 记录指向服务器公网 IP；如需裸域和 www 同时访问，两条记录都要配置。</li>
+      <li><strong>云安全组</strong>：放行 TCP 80、443（以及 1Panel 面板端口，仅建议对管理员 IP 放行）；不要放行 8088、6379、3306。</li>
+      <li><strong>MySQL</strong>：推荐阿里云 RDS MySQL 8.0；库名示例 <code>leixin_v2</code>，字符集 <code>utf8mb4</code>，排序规则 <code>utf8mb4_unicode_ci</code>。RDS 白名单需加入服务器公网或内网 IP。</li>
+      <li><strong>OSS</strong>：创建 Bucket，创建仅有该 Bucket <code>PutObject / GetObject</code> 权限的 RAM 子账号，记录 AccessKey、Secret、Endpoint、Region。</li>
+      <li><strong>可选服务</strong>：高德地图 Web 服务 Key + JS API Key（打卡地点搜索与地址解析）、SMTP 邮箱（通知邮件）、企业微信/钉钉机器人 Webhook（错误告警）。</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="tag">重要</span>
+      <span>
+        正式上线必须通过 <strong>HTTPS 域名</strong>访问。生产模式下登录 Cookie 带 <code>Secure</code> 属性，
+        用 <code>http://IP:8088</code> 访问会出现「登录没反应 / 反复回到登录页」；同时手机端添加到主屏幕、定位打卡也都要求 HTTPS。
+      </span>
+    </div>
+  </section>
+<section id="p2-server">
+    <h2><span class="num">3</span>服务器与 1Panel 初始化</h2>
+
+    <h3>3.1 确认基础软件</h3>
+    <pre><code>docker --version                 # Docker CE
+docker compose version           # 必须是 v2.x
+docker buildx version            # Dockerfile 使用了 BuildKit cache 挂载
+git --version
+free -h                          # 重点看 Mem 和 Swap
+df -h /</code></pre>
+    <p>
+      如果提示 Docker 未安装，可在 1Panel「应用商店」安装 Docker，或按 Docker 官方文档安装 Docker CE 与 Compose 插件。
+      如果还没有 1Panel，请先按 1Panel 官网最新安装命令安装面板，并在「应用商店」安装 <strong>OpenResty</strong> 并确保其状态为运行中。
+    </p>
+
+    <h3>3.2 4G 及以下内存先加 Swap（必做）</h3>
+    <p>
+      <code>next build</code> 类型检查阶段内存峰值约 2.3～2.5G，再叠加 1Panel、Docker、OpenResty 等进程，4G 机器容易触发 OOM。
+      先确认，再加 swap：
+    </p>
+    <pre><code>free -h
+dmesg -T | grep -i 'killed process' | tail -3
+# 若看到类似：Out of memory: Killed process ... (node) anon-rss:2445300kB
+
+fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' &gt;&gt; /etc/fstab
+free -h                          # Swap 行应显示 4.0Gi</code></pre>
+
+    <h3>3.3 1Panel 防火墙</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">放行必要端口</span>
+        <span class="step-detail">1Panel 左侧「主机 → 防火墙」：放行 TCP 80、443；面板端口保持仅管理员访问。</span>
+      </li>
+      <li>
+        <span class="step-title">同步配置云厂商安全组</span>
+        <span class="step-detail">阿里云/腾讯云控制台安全组同样只放行 80、443 和面板端口；<strong>不要放行 8088、6379、3306</strong>。</span>
+      </li>
+      <li>
+        <span class="step-title">确认 OpenResty 已安装</span>
+        <span class="step-detail">1Panel「应用商店 → 已安装」中 OpenResty 状态为运行中，否则第 7 章无法创建反向代理站点。</span>
+      </li>
+    </ol>
+  </section>
+<section id="p2-code">
+    <h2><span class="num">4</span>获取代码与上传配置文件</h2>
+
+    <h3>4.1 拉取代码</h3>
+    <p>以下以 <code>/opt/leixi</code> 为部署目录示例，可替换为实际目录（例如 <code>/root/LeiXiSystem</code>）。</p>
+    <pre><code>sudo mkdir -p /opt/leixi
+sudo chown -R "$USER" /opt/leixi
+cd /opt/leixi
+git clone &lt;你的仓库地址&gt; .</code></pre>
+
+    <h3>4.2 补齐两个不入库的文件</h3>
+    <p>
+      <code>docker-compose.prod.yml</code> 与 <code>.env.production</code> 不在 Git 仓库中。
+      可通过 1Panel「主机 → 文件」上传，或在本机使用 <code>scp</code> 上传到服务器部署目录。
+    </p>
+    <pre><code># 本机执行（替换为实际服务器地址与目录）
+scp docker-compose.prod.yml .env.production root@&lt;服务器IP&gt;:/opt/leixi/
+
+# 服务器上执行
+cd /opt/leixi
+chmod 600 .env.production        # 含密钥，必须收紧权限
+chmod 644 docker-compose.prod.yml</code></pre>
+
+    <h3>4.3 检查关键文件齐全</h3>
+    <pre><code>cd /opt/leixi
+for f in docker-compose.prod.yml .env.production docker/nginx.local.conf \
+         backend/entrypoint.sh backend/Dockerfile frontend/Dockerfile \
+         pnpm-workspace.yaml pnpm-lock.yaml \
+         backend/prisma/migrations/0_init/migration.sql; do
+  test -f "$f" &amp;&amp; echo "OK  $f" || echo "缺失  $f"
+done</code></pre>
+
+    <div class="callout warn">
+      <span class="tag">注意</span>
+      <span>
+        不要在服务器上执行 <code>npm install</code> 或 <code>pnpm install</code>。依赖安装由两个 Dockerfile 在镜像构建阶段完成；
+        宿主机安装依赖只会生成冲突锁文件、污染源码目录，对容器没有任何作用。
+      </span>
+    </div>
+  </section>
+<section id="p2-env">
+    <h2><span class="num">5</span>配置环境变量</h2>
+    <p>
+      编辑 <code>.env.production</code>（可用 1Panel「主机 → 文件」打开，或 <code>vi .env.production</code>）。
+      以下为关键变量说明，完整模板见仓库 <code>.env.production.example</code>。
+    </p>
+
+    <h3>5.1 生成随机密钥</h3>
+    <pre><code>openssl rand -hex 32     # 用于 JWT_SECRET
+openssl rand -hex 16     # 用于 PREVIEW_SECRET
+openssl rand -hex 16     # 用于 REDIS_PASSWORD</code></pre>
+
+    <h3>5.2 核心变量说明</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>变量</th><th>示例 / 说明</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>STACK_NAME</code></td>
+            <td>实例标识，默认 <code>leixi</code>；同机部署多套时必须每套不同</td>
+          </tr>
+          <tr>
+            <td><code>WEB_PORT</code></td>
+            <td>内层 nginx 宿主机端口，默认 <code>8088</code>；仅 1Panel 访问，不对外开放</td>
+          </tr>
+          <tr>
+            <td><code>SEED_ON_BOOT</code></td>
+            <td>首次空库初始化临时设为 <code>true</code>，初始化完成后必须改回 <code>false</code></td>
+          </tr>
+          <tr>
+            <td><code>SEED_DEMO</code></td>
+            <td>生产必须为 <code>false</code>，只灌权限、角色、admin、默认流程等基础数据</td>
+          </tr>
+          <tr>
+            <td><code>DATABASE_URL</code></td>
+            <td><code>mysql://用户:密码@数据库地址:3306/leixin_v2</code>；密码中的 <code>%</code> 必须写成 <code>%25</code></td>
+          </tr>
+          <tr>
+            <td><code>JWT_SECRET</code></td>
+            <td>64 位随机字符串，禁止使用默认值</td>
+          </tr>
+          <tr>
+            <td><code>PREVIEW_SECRET</code></td>
+            <td>16 位以上随机字符串，禁止使用默认值</td>
+          </tr>
+          <tr>
+            <td><code>CORS_ORIGIN</code></td>
+            <td>生产域名，如 <code>https://your-domain.com</code>，需与浏览器访问地址一致</td>
+          </tr>
+          <tr>
+            <td><code>REDIS_PASSWORD</code></td>
+            <td>Redis 密码，编排会同时注入 Redis 容器与后端 <code>REDIS_URL</code></td>
+          </tr>
+          <tr>
+            <td><code>REDIS_KEY_PREFIX</code></td>
+            <td>建议 <code>leixi-prod:</code>，多实例部署时必须不同</td>
+          </tr>
+          <tr>
+            <td><code>FILE_STORAGE</code></td>
+            <td><code>oss</code>（生产推荐）或 <code>local</code>（本地磁盘 <code>uploads</code> 卷）</td>
+          </tr>
+          <tr>
+            <td><code>OSS_*</code></td>
+            <td><code>OSS_REGION</code>、<code>OSS_BUCKET</code>、<code>OSS_ACCESS_KEY</code>、<code>OSS_ACCESS_SECRET</code>、<code>OSS_ENDPOINT</code></td>
+          </tr>
+          <tr>
+            <td><code>PUNCH_SYNC_ENABLED</code></td>
+            <td>未配置打卡机时保持 <code>false</code>；配置好设备后再改 <code>true</code></td>
+          </tr>
+          <tr>
+            <td><code>AMAP_WEB_API_KEY</code></td>
+            <td>可选，高德 Web 服务 Key；不配置则只记录经纬度</td>
+          </tr>
+          <tr>
+            <td><code>NEXT_PUBLIC_AMAP_JS_KEY</code></td>
+            <td>可选，高德 JS API Key（前端地图选点）；需在构建前端镜像前配置并生效</td>
+          </tr>
+          <tr>
+            <td><code>ALERT_WEBHOOK_URL</code></td>
+            <td>可选，企业微信/钉钉机器人 Webhook，用于错误告警</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>5.3 数据库与存储的两种方案</h3>
+
+    <h4>方案 A：阿里云 RDS + OSS（推荐，当前生产编排默认）</h4>
+    <ul>
+      <li>在 RDS 控制台创建数据库 <code>leixin_v2</code>，将服务器 IP 加入白名单，创建具备该库读写权限的账号。</li>
+      <li><code>DATABASE_URL</code> 填 RDS 地址（同 VPC 优先用内网地址）。</li>
+      <li><code>FILE_STORAGE=oss</code>，并填好 <code>OSS_*</code> 各项。</li>
+      <li>注意 <code>DATABASE_URL</code> 中的密码需做 URL 编码，例如密码 <code>Abc%100</code> 写成 <code>Abc%25100</code>。</li>
+    </ul>
+
+    <h4>方案 B：使用 1Panel 应用商店的 MySQL / Redis</h4>
+    <ul>
+      <li>
+        在 1Panel「应用商店」安装 MySQL，创建数据库 <code>leixin_v2</code> 和业务用户，确认 MySQL 在宿主机上的端口映射（默认 3306，如冲突可能是 3307）。
+      </li>
+      <li>
+        <code>DATABASE_URL</code> 使用 <strong>宿主机内网 IP + 映射端口</strong>，例如
+        <code>mysql://leixi:密码@172.18.0.1:3306/leixin_v2</code>（内网 IP 可用 <code>hostname -I</code> 查看）。
+        <strong>不要写 <code>127.0.0.1</code></strong>，因为后端容器内的 127.0.0.1 指向后端容器自己。
+      </li>
+      <li>Redis 可继续使用 <code>docker-compose.prod.yml</code> 自带的 <code>leixi-redis</code>（推荐，已配置密码与内存上限）；如改用 1Panel Redis，需要同步修改编排中 backend 的 <code>REDIS_URL</code> 并移除内置 redis 服务。</li>
+      <li>自建 MySQL 的 3306 端口不要对公网开放，安全组与 1Panel 防火墙均只允许本机访问。</li>
+    </ul>
+
+    <h3>5.4 配置后核对</h3>
+    <pre><code>cd /opt/leixi
+grep -E '^(STACK_NAME|WEB_PORT|SEED_ON_BOOT|SEED_DEMO|FILE_STORAGE|OSS_BUCKET|OSS_ENDPOINT|CORS_ORIGIN|PUNCH_SYNC_ENABLED)=' .env.production
+docker compose -f docker-compose.prod.yml --env-file .env.production config --quiet &amp;&amp; echo "compose 配置解析通过"</code></pre>
+  </section>
+<section id="p2-build">
+    <h2><span class="num">6</span>首次构建与启动</h2>
+
+    <div class="callout danger">
+      <span class="tag">不要这样</span>
+      <span>
+        首次启动不要使用 <code>up -d --build</code>：Compose 会并行构建后端和前端，两个 Node 编译进程同时运行，
+        4G 机器大概率 OOM。必须按下面顺序<strong>串行</strong>构建。
+      </span>
+    </div>
+
+    <ol class="steps">
+      <li>
+        <span class="step-title">先构建后端镜像</span>
+        <pre><code>cd /opt/leixi
+docker compose -f docker-compose.prod.yml --env-file .env.production build backend</code></pre>
+      </li>
+      <li>
+        <span class="step-title">再构建前端镜像</span>
+        <pre><code>docker compose -f docker-compose.prod.yml --env-file .env.production build frontend</code></pre>
+        <span class="step-detail">前端构建包含 <code>next build</code>，是内存峰值所在；首次构建约需数分钟到十几分钟。</span>
+      </li>
+      <li>
+        <span class="step-title">启动应用栈</span>
+        <pre><code>docker compose -f docker-compose.prod.yml --env-file .env.production up -d</code></pre>
+        <span class="step-detail">backend 启动时会自动执行 <code>prisma migrate deploy</code>；首次空库且 <code>SEED_ON_BOOT=true</code> 时会执行基础种子数据。</span>
+      </li>
+      <li>
+        <span class="step-title">查看启动日志与容器状态</span>
+        <pre><code>docker compose -f docker-compose.prod.yml --env-file .env.production logs -f backend
+# 看到「数据库迁移完成」「启动后端服务」后按 Ctrl+C 退出跟踪
+
+docker compose -f docker-compose.prod.yml --env-file .env.production ps
+curl -fsS http://127.0.0.1:8088/api/v1/health</code></pre>
+        <span class="step-detail">期望 4 个容器（nginx、frontend、backend、redis）均为 healthy，健康检查返回成功。</span>
+      </li>
+      <li>
+        <span class="step-title">关闭种子开关（首次初始化后必做）</span>
+        <pre><code>sed -i 's/^SEED_ON_BOOT=true/SEED_ON_BOOT=false/' .env.production
+grep '^SEED_ON_BOOT=' .env.production
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d</code></pre>
+        <span class="step-detail">
+          环境变量变更后必须通过 <code>up -d</code> 重建 backend 容器才会生效；在 1Panel 里点「重启」或执行 <code>docker restart</code> 不会重新加载环境变量。
+          只想重建后端时可加 <code>--force-recreate backend</code>。
+        </span>
+      </li>
+      <li>
+        <span class="step-title">首次登录</span>
+        <span class="step-detail">
+          通过第 7 章配置的 HTTPS 域名打开系统，使用初始管理员账号登录，并<strong>立即修改密码</strong>。
+          默认密码以种子配置为准，修改密码后其他设备会全部下线。
+        </span>
+      </li>
+    </ol>
+
+    <h3>6.1 在 1Panel 界面中管理编排（可选）</h3>
+    <p>
+      推荐用上面的命令行构建和启动，1Panel 负责反代、证书、防火墙、监控与备份。
+      如果希望完全在 1Panel 面板操作，可进入「容器 → 编排 → 创建编排」：
+    </p>
+    <ul>
+      <li>名称填 <code>leixi</code>（多实例时对应 <code>STACK_NAME</code>）；</li>
+      <li>粘贴 <code>docker-compose.prod.yml</code> 内容，并填入环境变量，或把 <code>.env.production</code> 放到编排目录下命名为 <code>.env</code>；</li>
+      <li><strong>源码目录必须在编排目录中</strong>，否则 <code>build.context: .</code> 找不到 Dockerfile；</li>
+      <li>面板会管理 <code>docker-compose.yml</code>，后续修改配置要注意同步，不要只改磁盘文件。</li>
+    </ul>
+
+    <h3>6.2 首次导入真实公司数据（可选）</h3>
+    <div class="callout warn">
+      <span class="tag">仅首次</span>
+      <span>
+        导入脚本会清空并重建业务表（保留 admin、角色权限、系统设置、审批流程模板），
+        只适合首次上线初始化。已有正式业务数据后禁止重复执行；执行前必须先做数据库备份或快照。
+      </span>
+    </div>
+    <pre><code># 1. 本机从考勤 Excel 生成导入 JSON（不要提交 Git）
+python3 backend/scripts/company-attendance/extract-company-excel.py \
+  /path/to/考勤报表.xlsx ./company_attendance_data.json
+
+# 2. 上传到服务器部署目录
+scp company_attendance_data.json root@&lt;服务器IP&gt;:/opt/leixi/
+
+# 3. 服务器执行一次性导入
+cd /opt/leixi
+docker compose -f docker-compose.prod.yml --env-file .env.production \
+  cp ./company_attendance_data.json backend:/tmp/company_attendance_data.json
+docker compose -f docker-compose.prod.yml --env-file .env.production \
+  exec backend node scripts/company-attendance/import-company-data.js /tmp/company_attendance_data.json
+
+# 4. 核对数据无误后删除服务器上的临时 JSON
+rm -f /opt/leixi/company_attendance_data.json</code></pre>
+  </section>
+<section id="p2-proxy">
+    <h2><span class="num">7</span>1Panel 反向代理与 HTTPS</h2>
+
+    <h3>7.1 创建反向代理站点</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">确认域名与端口</span>
+        <span class="step-detail">
+          <code>ping &lt;你的域名&gt;</code> 应解析到服务器公网 IP；<code>curl -I http://&lt;你的域名&gt;</code> 能收到响应（Let's Encrypt 需要 80 端口可达）。
+          中国大陆服务器还需确认域名已完成 ICP 备案。
+        </span>
+      </li>
+      <li>
+        <span class="step-title">在 1Panel 创建网站</span>
+        <span class="step-detail">
+          左侧「网站 → 创建网站」→ 类型选择「反向代理」→ 填写主域名（如需要裸域也一并添加）→ 代理地址填第 3 步验证可用的地址 → 端口 80，暂不开启 HTTPS。
+        </span>
+      </li>
+      <li>
+        <span class="step-title">确认代理目标地址</span>
+        <span class="step-detail">
+          OpenResty 自身运行在 Docker 容器中，容器里的 <code>127.0.0.1</code> 指向它自己而不是宿主机，填 <code>127.0.0.1:8088</code> 会 502。
+          优先使用<strong>宿主机内网 IP</strong>（<code>hostname -I</code> 查看），或 Docker 默认网关 <code>172.17.0.1</code>。
+        </span>
+        <pre><code># 在服务器上验证（必须从 OpenResty 容器内部测）
+docker ps | grep -i openresty
+docker exec &lt;openresty容器名&gt; sh -c "wget -qO- http://&lt;候选地址&gt;:8088/api/v1/health"</code></pre>
+      </li>
+      <li>
+        <span class="step-title">修改站点反向代理配置</span>
+        <span class="step-detail">
+          在 1Panel「网站 → 你的站点 → 配置文件」中编辑 <code>location ^~ /</code> 块（磁盘路径通常为
+          <code>/opt/1panel/www/sites/&lt;域名&gt;/proxy/root.conf</code>），参考下方配置补齐 WebSocket、上传大小限制与敏感路径收口。
+        </span>
+        <pre><code>location ^~ / {
+    proxy_pass http://&lt;宿主机内网IP或172.17.0.1&gt;:8088;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header REMOTE-HOST $remote_addr;
+
+    # Socket.IO 实时推送：必须支持 WebSocket 升级，路径是 /socket.io/
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    # 与内层 nginx 保持一致，避免大附件上传 413
+    client_max_body_size 20m;
+}
+
+# 指标端点禁止公网访问（内层白名单会把 OpenResty 容器 IP 误判为内网）
+location = /metrics {
+    deny all;
+}
+
+# 考勤机 Push 端点：无考勤机直接拒绝；有考勤机则只放行对应网段
+location ^~ /iclock/ {
+    # allow 192.168.1.0/24;
+    deny all;
+}</code></pre>
+      </li>
+      <li>
+        <span class="step-title">保存并重载 OpenResty</span>
+        <span class="step-detail">保存站点配置后，在 1Panel 中重载 OpenResty 使配置生效。</span>
+      </li>
+    </ol>
+
+    <h3>7.2 申请 SSL 证书并开启强制 HTTPS</h3>
+    <ol class="steps">
+      <li>
+        <span class="step-title">申请 Let's Encrypt 证书</span>
+        <span class="step-detail">站点 →「HTTPS」→「Let's Encrypt」→ 选择 HTTP 验证 → 申请证书。</span>
+      </li>
+      <li>
+        <span class="step-title">开启强制 HTTPS</span>
+        <span class="step-detail">证书签发后打开「强制 HTTPS」开关。证书由 1Panel 自动续期。</span>
+      </li>
+      <li>
+        <span class="step-title">确认 CORS_ORIGIN 与访问域名一致</span>
+        <span class="step-detail">
+          如果 <code>.env.production</code> 中的 <code>CORS_ORIGIN</code> 与实际访问的协议/域名不一致，
+          修改后执行 <code>docker compose ... up -d --force-recreate backend</code> 使配置生效。
+        </span>
+      </li>
+    </ol>
+
+    <div class="callout">
+      <span class="tag">为什么必须 HTTPS</span>
+      <span>
+        生产模式下登录 Cookie 带 <code>Secure</code>，HTTP 下浏览器不会回传，表现为无法登录；
+        同时手机端添加到主屏幕（PWA）、浏览器定位打卡也要求 HTTPS。
+      </span>
+    </div>
+  </section>
+<section id="p2-verify">
+    <h2><span class="num">8</span>上线验收清单</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>#</th><th>检查项</th><th>操作方式</th><th>通过标准</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1</td>
+            <td>内层健康检查</td>
+            <td><code>curl -fsS http://127.0.0.1:8088/api/v1/health</code></td>
+            <td>返回健康 JSON；<code>ps</code> 中 4 个容器均 healthy</td>
+          </tr>
+          <tr>
+            <td>2</td>
+            <td>域名解析</td>
+            <td><code>ping &lt;你的域名&gt;</code></td>
+            <td>解析到服务器公网 IP</td>
+          </tr>
+          <tr>
+            <td>3</td>
+            <td>外层反代</td>
+            <td><code>curl -I http://&lt;你的域名&gt;</code></td>
+            <td>返回 200 / 301 / 302，不是 502</td>
+          </tr>
+          <tr>
+            <td>4</td>
+            <td>HTTPS 访问</td>
+            <td>浏览器打开 <code>https://&lt;你的域名&gt;</code></td>
+            <td>登录页正常，证书有效，地址栏为锁标志</td>
+          </tr>
+          <tr>
+            <td>5</td>
+            <td>登录与改密</td>
+            <td>使用初始管理员账号登录</td>
+            <td>进入首页；立即修改默认密码</td>
+          </tr>
+          <tr>
+            <td>6</td>
+            <td>Cookie 属性</td>
+            <td>F12 → Application → Cookies</td>
+            <td><code>access_token</code> 带 HttpOnly、Secure、SameSite=Lax</td>
+          </tr>
+          <tr>
+            <td>7</td>
+            <td>WebSocket 实时通知</td>
+            <td>F12 → Network 查看 <code>/socket.io/</code></td>
+            <td>存在 <code>transport=websocket</code> 且状态 101；审批提醒无需刷新即可弹出</td>
+          </tr>
+          <tr>
+            <td>8</td>
+            <td>文件上传</td>
+            <td>上传一张报销附件 / 系统 Logo</td>
+            <td>OSS 出现新文件（或本地 uploads 写入），前端可预览下载</td>
+          </tr>
+          <tr>
+            <td>9</td>
+            <td>大文件上传</td>
+            <td>上传约 15MB 文件</td>
+            <td>不返回 413</td>
+          </tr>
+          <tr>
+            <td>10</td>
+            <td>敏感路径收口</td>
+            <td>外网访问 <code>https://域名/metrics</code>、<code>/iclock/</code></td>
+            <td>返回 403 / 拒绝访问</td>
+          </tr>
+          <tr>
+            <td>11</td>
+            <td>内层端口未暴露</td>
+            <td>外网执行 <code>curl -m 5 -I http://&lt;公网IP&gt;:8088/</code></td>
+            <td>超时（说明 8088 未对公网开放）</td>
+          </tr>
+          <tr>
+            <td>12</td>
+            <td>手机端 PWA</td>
+            <td>手机浏览器打开 HTTPS 域名</td>
+            <td>可添加到主屏幕，独立窗口运行；定位打卡可获取位置</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+<section id="p2-ops">
+    <h2><span class="num">9</span>日常发版与运维</h2>
+
+    <h3>9.1 查看状态与日志</h3>
+    <pre><code>cd /opt/leixi
+C="docker compose -f docker-compose.prod.yml --env-file .env.production"
+
+$C ps
+$C logs -f backend
+$C logs -f frontend
+$C logs --tail=100 nginx
+curl -fsS http://127.0.0.1:8088/api/v1/health</code></pre>
+    <p>也可以在 1Panel「容器」页面查看容器状态、日志和资源占用。</p>
+
+    <h3>9.2 发版流程</h3>
+    <pre><code>cd /opt/leixi
+git pull --ff-only
+
+# 串行构建，避免两个 Node 编译进程并发占满内存
+docker compose -f docker-compose.prod.yml --env-file .env.production build backend
+docker compose -f docker-compose.prod.yml --env-file .env.production build frontend
+
+# 用新镜像重建并启动；后端启动时自动执行数据库迁移
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+
+# 查看启动日志确认迁移完成
+docker compose -f docker-compose.prod.yml --env-file .env.production logs -f backend</code></pre>
+    <div class="callout">
+      <span class="tag">提示</span>
+      <span>
+        只重建配置未变的 redis 容器不会被重建，在线会话不会丢失；如果修改了 <code>docker/nginx.local.conf</code>，
+        执行 <code>docker compose ... restart nginx</code> 或 <code>up -d --force-recreate nginx</code>。
+        若前端环境变量（如 <code>NEXT_PUBLIC_AMAP_JS_KEY</code>）发生变化，需要重新构建前端镜像。
+      </span>
+    </div>
+
+    <h3>9.3 修改环境变量</h3>
+    <pre><code>vi .env.production
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --force-recreate backend</code></pre>
+    <p>只修改了 <code>.env.production</code> 但没有重建容器时，新值不会生效。</p>
+
+    <h3>9.4 回滚</h3>
+    <ol>
+      <li>代码回滚：<code>git checkout &lt;上一个稳定提交或标签&gt;</code>，然后重新串行构建并 <code>up -d</code>。</li>
+      <li>
+        数据库回滚：迁移脚本没有自动 down，<strong>重大变更前必须先做数据库备份或 RDS 快照</strong>；
+        出现问题时按备份恢复，而不是指望回滚脚本。
+      </li>
+      <li>镜像回滚：如已使用镜像仓库，可将编排中的 <code>build:</code> 替换为指定 tag 的 <code>image:</code> 后 <code>up -d</code>。</li>
+    </ol>
+
+    <h3>9.5 备份策略</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>对象</th><th>建议方式</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>MySQL 业务数据</td>
+            <td>RDS 自动备份保留 ≥7 天；重大操作前手动快照或 <code>mysqldump</code> 备份。使用 1Panel MySQL 时开启 1Panel 数据库备份计划任务。</td>
+          </tr>
+          <tr>
+            <td>OSS 附件</td>
+            <td>开启 Bucket 版本控制；重要客户可配置跨区域复制。</td>
+          </tr>
+          <tr>
+            <td>部署配置</td>
+            <td>用 1Panel「计划任务」定期打包备份 <code>docker-compose.prod.yml</code>、<code>.env.production</code>、1Panel 站点配置与 nginx 配置到异地存储。</td>
+          </tr>
+          <tr>
+            <td>服务器</td>
+            <td>云盘定期快照；本地 uploads 卷（若使用 <code>FILE_STORAGE=local</code>）一并备份。</td>
+          </tr>
+          <tr>
+            <td>Redis</td>
+            <td>仅存放会话、缓存、限流计数等可重建数据，无需单独备份。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>9.6 监控与告警</h3>
+    <ul>
+      <li>在 <code>.env.production</code> 配置 <code>ALERT_WEBHOOK_URL</code>（企业微信或钉钉群机器人），配置后重建 backend 生效。</li>
+      <li>1Panel 可配置容器状态、CPU、内存、磁盘告警；云厂商可配置 ECS/RDS 监控告警。</li>
+      <li>建议定期检查 <code>/api/v1/health</code> 与 <code>/metrics</code>（仅内网访问）。</li>
+    </ul>
+  </section>
+<section id="p2-trouble">
+    <h2><span class="num">10</span>故障排查</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>现象</th><th>可能原因</th><th>处理方式</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1Panel 反代后 502</td>
+            <td>代理地址填了 <code>127.0.0.1:8088</code>（OpenResty 容器内指向自己），或内层栈未启动</td>
+            <td>改为宿主机内网 IP 或 <code>172.17.0.1:8088</code>；从 OpenResty 容器内用 <code>wget</code> 验证健康接口</td>
+          </tr>
+          <tr>
+            <td>能打开登录页，但登录后回到登录页</td>
+            <td>使用 HTTP 访问，Secure Cookie 未回传；或 <code>CORS_ORIGIN</code> 与访问域名不一致</td>
+            <td>强制 HTTPS 访问；核对并修改 <code>CORS_ORIGIN</code> 后重建 backend</td>
+          </tr>
+          <tr>
+            <td>页面能开但实时通知收不到</td>
+            <td>外层反代未配置 WebSocket 升级头</td>
+            <td>按 7.1 配置 <code>/socket.io/</code> 所需的 <code>Upgrade</code> / <code>Connection</code> 头，重载 OpenResty</td>
+          </tr>
+          <tr>
+            <td>上传附件返回 413</td>
+            <td>外层或内层 nginx 的 <code>client_max_body_size</code> 过小</td>
+            <td>两处都调整为所需大小（默认 20m），重载 nginx 与 OpenResty</td>
+          </tr>
+          <tr>
+            <td>构建日志末尾 <code>Killed</code>，exit code 137</td>
+            <td>内存不足触发 OOM</td>
+            <td>确认已加 4G swap；确保后端、前端分开串行构建；必要时升级内存或改用镜像仓库预构建</td>
+          </tr>
+          <tr>
+            <td>构建报 <code>--mount=type=cache</code> 错误</td>
+            <td>Docker Compose 为旧版 v1 或 BuildKit 未启用</td>
+            <td>升级 Docker CE 与 Compose v2，确认 <code>docker buildx version</code> 可用</td>
+          </tr>
+          <tr>
+            <td>后端健康检查一直不通过</td>
+            <td>数据库连接失败、迁移失败、端口不是 4001</td>
+            <td>查看 <code>logs backend</code>；核对 <code>DATABASE_URL</code>、RDS 白名单、密码 URL 编码和 <code>PORT=4001</code></td>
+          </tr>
+          <tr>
+            <td>数据库迁移报 P3005</td>
+            <td>数据库非空但无迁移历史</td>
+            <td>启动脚本会自动尝试基线标记 <code>0_init</code> 后重试；如仍失败查看日志并按数据库实际状态处理</td>
+          </tr>
+          <tr>
+            <td>外网可直接访问 <code>IP:8088</code></td>
+            <td>排查时临时在安全组/防火墙放行了 8088</td>
+            <td>立即收回 8088、6379、3306 的公网放行，仅保留 80/443；用外网 <code>curl</code> 验证超时</td>
+          </tr>
+          <tr>
+            <td>文件上传失败或无法预览</td>
+            <td>OSS 配置错误、RAM 权限不足、Endpoint/Region 不匹配</td>
+            <td>检查 <code>OSS_*</code> 配置与 RAM 的 PutObject/GetObject 权限；必要时临时用 <code>FILE_STORAGE=local</code> 验证</td>
+          </tr>
+          <tr>
+            <td>HTTPS 证书申请失败</td>
+            <td>域名解析未生效、80 端口未放行、未备案</td>
+            <td>逐项检查 A 记录、1Panel 防火墙、云安全组 80 端口与备案状态</td>
+          </tr>
+          <tr>
+            <td>修改 env 后不生效</td>
+            <td>只重启了容器，没有重建</td>
+            <td>执行 <code>up -d --force-recreate backend</code>（前端环境变量需重新 build）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+<section id="p2-security">
+    <h2><span class="num">11</span>安全基线</h2>
+    <ul class="checklist">
+      <li><code>.env.production</code> 权限为 <code>600</code>，仅部署账号可读；禁止提交到 Git 或发送到公开群聊。</li>
+      <li><code>JWT_SECRET</code>、<code>PREVIEW_SECRET</code>、<code>REDIS_PASSWORD</code>、数据库密码均使用强随机值，不使用示例值。</li>
+      <li>首次登录后立即修改默认管理员密码，并检查是否仍存在测试账号。</li>
+      <li>公网只开放 80 / 443（以及限制来源 IP 的面板端口）；8088、6379、3306 不对公网开放。</li>
+      <li>开启强制 HTTPS，定期确认证书自动续期正常。</li>
+      <li>生产 <code>SEED_ON_BOOT=false</code>、<code>SEED_DEMO=false</code>，避免重启重复写入种子数据。</li>
+      <li>真实员工、考勤、薪资数据不入 Git；导入 JSON 使用后及时删除。</li>
+      <li>外网 <code>/metrics</code> 与 <code>/iclock/</code> 已收口；如接考勤机只放行对应网段。</li>
+      <li>配置数据库备份与告警 Webhook，重大变更前先备份。</li>
+      <li>建议配置 SMTP 与登录失败限制相关配置，确保异常可通知、账号可审计。</li>
+    </ul>
+  </section>
+<section id="p2-appendix">
+    <h2><span class="num">12</span>附录：常用命令速查</h2>
+    <pre><code># 进入部署目录
+cd /opt/leixi
+
+# 容器状态
+docker compose -f docker-compose.prod.yml --env-file .env.production ps
+
+# 串行构建后端、前端
+docker compose -f docker-compose.prod.yml --env-file .env.production build backend
+docker compose -f docker-compose.prod.yml --env-file .env.production build frontend
+
+# 启动 / 更新（自动迁移）
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+
+# 重建单个后端（改了 env 后）
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --force-recreate backend
+
+# 日志
+docker compose -f docker-compose.prod.yml --env-file .env.production logs -f backend
+docker compose -f docker-compose.prod.yml --env-file .env.production logs -f frontend
+
+# 健康检查
+curl -fsS http://127.0.0.1:8088/api/v1/health
+
+# 停止（保留数据卷）
+docker compose -f docker-compose.prod.yml --env-file .env.production down
+
+# 重启内层 nginx（修改 nginx.local.conf 后）
+docker compose -f docker-compose.prod.yml --env-file .env.production restart nginx</code></pre>
+
+    <h3>12.1 关键文件与路径</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>路径</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>docker-compose.prod.yml</code></td><td>生产编排（人工上传，不入 Git）</td></tr>
+          <tr><td><code>.env.production</code></td><td>生产环境变量与密钥（人工上传，不入 Git，权限 600）</td></tr>
+          <tr><td><code>.env.production.example</code></td><td>环境变量模板</td></tr>
+          <tr><td><code>docker/nginx.local.conf</code></td><td>内层 nginx 配置，按路径分发 API / Socket.IO / 前端</td></tr>
+          <tr><td><code>backend/entrypoint.sh</code></td><td>后端启动脚本：迁移 → 可选种子 → 启动服务</td></tr>
+          <tr><td><code>backend/Dockerfile</code></td><td>后端镜像构建</td></tr>
+          <tr><td><code>frontend/Dockerfile</code></td><td>前端镜像构建</td></tr>
+          <tr><td><code>/opt/1panel/www/sites/&lt;域名&gt;/proxy/root.conf</code></td><td>1Panel 反向代理站点配置</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>12.2 上线前最终确认</h3>
+    <ul class="checklist">
+      <li>服务器内存 / swap、磁盘空间、Docker 与 Compose v2 已确认。</li>
+      <li>域名已解析、已备案，安全组只放行 80 / 443 与面板端口。</li>
+      <li>MySQL 库、账号、白名单、OSS 权限已准备好。</li>
+      <li><code>.env.production</code> 已填真实值且权限 600，<code>SEED_DEMO=false</code>。</li>
+      <li>首次构建串行执行完成，4 个容器 healthy，健康检查通过。</li>
+      <li>初始化后已把 <code>SEED_ON_BOOT</code> 改回 <code>false</code> 并重建 backend。</li>
+      <li>1Panel 反向代理、WebSocket、上传大小限制、敏感路径收口已配置。</li>
+      <li>HTTPS 证书已申请并开启强制 HTTPS。</li>
+      <li>管理员密码已修改，验收清单全部通过。</li>
+      <li>数据库与配置备份、告警通知已配置。</li>
+    </ul>
+  </section>
+
+  <div class="footer">
+    雷犀管理系统 · 交付文档 · v1.0（2026-12-25）
+  </div>
+
+</div>
+</body>
+</html>
