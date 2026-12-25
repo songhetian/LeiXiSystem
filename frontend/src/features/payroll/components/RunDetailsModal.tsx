@@ -10,7 +10,7 @@ import { useCachedData } from '@/hooks/use-cached-data';
 import { usePermission } from '@/hooks/use-permission';
 import { payrollApi, PayrollRun, PayrollEmployeeDetail, SalaryItem } from '@/services/payroll';
 import MoneyText from '@/components/MoneyText';
-import { exportToExcel } from '@/lib/excel';
+import { downloadBlob } from '@/lib/download';
 
 interface RunDetailsModalProps {
   run: PayrollRun;
@@ -203,40 +203,21 @@ export default function RunDetailsModal({ run, visible = false, onCancel, onChan
   };
 
   /**
-   * 导出批次明细：按「员工 × 明细项」摊平导出，财务可在 Excel 里按项做对账。
-   * 只读操作，不受 payroll:manage 限制。
+   * 导出批次明细：由后端按「员工 × 明细项/调整项」摊平生成带导出水印的 Excel，
+   * 数据范围校验与明细接口一致。只读操作，不受 payroll:manage 限制。
    */
   const handleExportDetails = async () => {
     const employees = details?.employees ?? [];
-    const exportRows = employees.flatMap((e) => [
-      ...e.items.map((item) => ({
-        employeeNo: e.employee.employeeNo,
-        name: e.employee.name,
-        type: '工资项',
-        itemName: item.name,
-        amount: item.amount,
-      })),
-      ...e.adjustments.map((adj) => ({
-        employeeNo: e.employee.employeeNo,
-        name: e.employee.name,
-        type: '调整项',
-        itemName: adj.reason || adj.itemCode,
-        amount: adj.amount,
-      })),
-    ]);
-    const exported = await exportToExcel(
-      `算薪明细-${run.month}.xlsx`,
-      `${run.month}明细`,
-      [
-        { title: '工号', dataIndex: 'employeeNo', value: (row) => row.employeeNo },
-        { title: '姓名', dataIndex: 'name', value: (row) => row.name },
-        { title: '类型', dataIndex: 'type', value: (row) => row.type },
-        { title: '工资项', dataIndex: 'itemName', value: (row) => row.itemName },
-        { title: '金额', dataIndex: 'amount', value: (row) => row.amount },
-      ],
-      exportRows,
-    );
-    if (!exported) Message.info('该批次暂无员工明细');
+    if (!employees.length) {
+      Message.info('该批次暂无员工明细');
+      return;
+    }
+    try {
+      const blob = await payrollApi.exportPayrollRunDetails(run.id);
+      downloadBlob(blob, `算薪明细-${run.month}.xlsx`);
+    } catch (e) {
+      notifyError(e, '导出失败');
+    }
   };
 
   const columns = [

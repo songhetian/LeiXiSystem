@@ -8,8 +8,12 @@ import { SettingsService } from '../settings/settings.service';
 import { validatePasswordStrength, PasswordStrengthLevel } from '../common/password-strength.util';
 import { ERROR_CODES } from '../common/error-codes';
 import { generateAutoCode } from '../common/code-gen.util';
+import { generateUniqueEmployeeNo } from '../common/employee-no.util';
+import { randomBytes } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as bcrypt from 'bcryptjs';
+import * as ExcelJS from 'exceljs';
+import { applyExcelWatermark } from '../common/export-watermark.util';
 
 const DEPT_CACHE_KEY = 'sys:departments';
 const DEPT_CACHE_TTL = 30 * 60;
@@ -143,9 +147,13 @@ export class SystemUserService {
         },
         include: { roles: { include: { role: true } } },
       });
+      const employeeNo = await generateUniqueEmployeeNo(async (no) => {
+        const exists = await tx.employee.findUnique({ where: { employeeNo: no }, select: { id: true } });
+        return !!exists;
+      });
       await tx.employee.create({
         data: {
-          employeeNo: `U${created.id.toString().padStart(4, '0')}`,
+          employeeNo,
           name: params.name,
           departmentId: params.departmentId,
           positionId: params.positionId ?? null,
@@ -166,6 +174,242 @@ export class SystemUserService {
     };
   }
 
+  /** 随机初始密码：大小写字母 + 数字，10 位，避免弱口令 */
+  private generateInitialPassword(): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const bytes = randomBytes(10);
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+  }
+
+  /**
+   * 批量开通员工登录账号：
+   * - 登录名=员工姓名；重名自动加数字后缀（于虹玉1、于虹玉2）
+   * - 同时支持随机工号登录（AuthService 按工号反查）
+   * - 初始随机密码，首次登录强制改密
+   * - 默认绑定 staff 角色；已绑定账号的员工跳过
+   */
+  async batchCreateEmployeeAccounts(params: {
+    employeeIds?: number[];
+    roleCode?: string;
+    defaultPassword?: string;
+  }) {
+    const role = await this.prisma.role.findUnique({
+      where: { code: params.roleCode || 'staff' },
+      select: { id: true, code: true, name: true },
+    });
+    if (!role) {
+      throw new NotFoundException({ code: ERROR_CODES.SYSTEM_ROLE_NOT_FOUND, message: '默认角色不存在' });
+    }
+    const employees = await this.prisma.employee.findMany({
+      where: {
+        status: 'active',
+        ...(params.employeeIds?.length ? { id: { in: params.employeeIds } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true, employeeNo: true, userId: true, departmentId: true },
+    });
+    const pending = employees.filter((e) => !e.userId);
+    if (!pending.length) {
+      return { accounts: [], skipped: employees.length, total: 0 };
+    }
+
+    // 先统计本批次重名：重名统一加数字后缀，避免第一个人占用裸姓名导致后续冲突
+    const nameCount = new Map<string, number>();
+    for (const e of pending) nameCount.set(e.name, (nameCount.get(e.name) ?? 0) + 1);
+    const existingUsers = await this.prisma.user.findMany({ select: { username: true } });
+    const used = new Set(existingUsers.map((u) => u.username));
+    const nameSeq = new Map<string, number>();
+
+    const accounts: Array<{
+      employeeId: number;
+      name: string;
+      employeeNo: string;
+      username: string;
+      initialPassword: string;
+      role: string;
+    }> = [];
+    let skipped = employees.length - pending.length;
+
+    const prepared: Array<{
+      employeeId: number;
+      name: string;
+      employeeNo: string;
+      username: string;
+      initialPassword: string;
+    }> = [];
+    for (const emp of pending) {
+      const dup = (nameCount.get(emp.name) ?? 0) > 1;
+      let username = emp.name;
+      if (dup) {
+        const seq = (nameSeq.get(emp.name) ?? 0) + 1;
+        nameSeq.set(emp.name, seq);
+        username = `${emp.name}${seq}`;
+      }
+      // 兜底：与已有账号或其他员工撞名时追加数字
+      if (used.has(username)) {
+        let n = 1;
+        const base = username;
+        while (used.has(`${base}${n}`)) n++;
+        username = `${base}${n}`;
+      }
+      used.add(username);
+      prepared.push({
+        employeeId: emp.id,
+        name: emp.name,
+        employeeNo: emp.employeeNo,
+        username,
+        initialPassword: params.defaultPassword || this.generateInitialPassword(),
+      });
+    }
+
+    // bcrypt 是 CPU 密集操作：并发加密（限流 5），避免 150 人串行加密等待
+    const hashed = await this.mapWithConcurrency(prepared, 5, async (p) => ({
+      ...p,
+      passwordHash: await bcrypt.hash(p.initialPassword, 10),
+    }));
+    if (!hashed.length) {
+      return { accounts, skipped, total: 0 };
+    }
+
+    try {
+      const now = new Date();
+      const created = await this.prisma.$transaction(async (tx) => {
+        // 一次 createMany 批量建用户，再批量建角色关联，最后用 CASE 批量回写员工 userId
+        await tx.user.createMany({
+          data: hashed.map((p) => ({
+            username: p.username,
+            passwordHash: p.passwordHash,
+            realName: p.name,
+            status: 'active',
+            mustChangePassword: true,
+            createdAt: now,
+            updatedAt: now,
+          })),
+          skipDuplicates: true,
+        });
+        const users = await tx.user.findMany({
+          where: { username: { in: hashed.map((p) => p.username) } },
+          select: { id: true, username: true },
+        });
+        const userIdByName = new Map<string, number>(
+          (users ?? []).map((u: any) => [u.username, u.id]),
+        );
+        const linked = hashed.filter((p) => userIdByName.has(p.username));
+        if (linked.length > 0) {
+          await tx.userRole.createMany({
+            data: linked.map((p) => ({
+              userId: userIdByName.get(p.username)!,
+              roleId: role.id,
+            })),
+            skipDuplicates: true,
+          });
+          const cases = linked.map(() => 'WHEN ? THEN ?').join(' ');
+          const caseParams: any[] = [];
+          for (const p of linked) {
+            caseParams.push(p.employeeId, userIdByName.get(p.username)!);
+          }
+          const ids = linked.map((p) => p.employeeId);
+          await tx.$executeRawUnsafe(
+            `UPDATE employees SET user_id = CASE id ${cases} END, updated_at = NOW(3) WHERE id IN (${ids
+              .map(() => '?')
+              .join(',')})`,
+            ...caseParams,
+            ...ids,
+          );
+        }
+        return linked.map((p) => ({
+          employeeId: p.employeeId,
+          name: p.name,
+          employeeNo: p.employeeNo,
+          username: p.username,
+          initialPassword: p.initialPassword,
+          role: role.code,
+        }));
+      });
+      accounts.push(...created);
+      skipped += hashed.length - created.length;
+    } catch (e: any) {
+      // 批量事务失败时整批回滚：如实把本批全部计入 skipped，不静默丢账号
+      this.logger.warn(`批量开通员工账号失败（${hashed.length} 人）: ${e?.message}`);
+      skipped += hashed.length;
+    }
+    return { accounts, skipped, total: accounts.length };
+  }
+
+  /** 限流并发映射，保持结果顺序 */
+  private async mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let index = 0;
+    const run = async () => {
+      while (index < items.length) {
+        const current = index++;
+        results[current] = await worker(items[current]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
+    return results;
+  }
+
+  /**
+   * 导出批量开通的初始账号清单（Excel，带导出水印）。
+   * 初始密码仅存在于本次导出文件，不落库明文；导出动作由控制器写操作审计日志。
+   */
+  async exportEmployeeAccounts(
+    operatorId: number,
+    accounts: Array<{
+      name: string;
+      employeeNo: string;
+      username: string;
+      initialPassword: string;
+      role?: string;
+    }>,
+  ): Promise<Buffer> {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('员工账号清单');
+    sheet.columns = [
+      { header: '序号', key: 'seq', width: 8 },
+      { header: '姓名', key: 'name', width: 14 },
+      { header: '工号', key: 'employeeNo', width: 14 },
+      { header: '登录名', key: 'username', width: 16 },
+      { header: '初始密码', key: 'initialPassword', width: 18 },
+      { header: '角色', key: 'role', width: 12 },
+      { header: '首次登录需改密', key: 'mustChange', width: 16 },
+    ];
+    accounts.forEach((a, index) => {
+      sheet.addRow({
+        seq: index + 1,
+        name: a.name,
+        employeeNo: a.employeeNo,
+        username: a.username,
+        initialPassword: a.initialPassword,
+        role: a.role ?? '',
+        mustChange: '是',
+      });
+    });
+    sheet.getRow(1).font = { bold: true };
+    sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+    const exporter = await this.prisma.user.findUnique({
+      where: { id: operatorId },
+      select: {
+        realName: true,
+        username: true,
+        employees: { select: { employeeNo: true }, take: 1 },
+      },
+    });
+    applyExcelWatermark(workbook, {
+      exporterName: exporter?.realName || exporter?.username || `用户${operatorId}`,
+      exporterEmployeeNo: exporter?.employees?.[0]?.employeeNo ?? null,
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(buffer as any);
+  }
+
   async updateUser(id: number, params: {
     name?: string;
     status?: string;
@@ -179,6 +423,8 @@ export class SystemUserService {
     if (params.password) {
       await this.validatePassword(params.password, user.username);
       data.passwordHash = await bcrypt.hash(params.password, 10);
+      // 管理员重置密码后，下次登录必须修改初始密码
+      data.mustChangePassword = true;
     }
     const updated = await this.prisma.user.update({ where: { id }, data });
     // 停用/启用或改密后必须让在线会话立即重新回源校验，否则停用不生效

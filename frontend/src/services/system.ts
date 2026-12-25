@@ -164,6 +164,26 @@ export interface SimpleResult {
   data?: { success?: boolean } | SysUser | SysRole;
 }
 
+/** 批量开通员工账号返回的单条账号信息（含初始密码，仅本次返回，不落库明文） */
+export interface BatchEmployeeAccount {
+  employeeId: number;
+  name: string;
+  employeeNo: string;
+  username: string;
+  initialPassword: string;
+  role: string;
+}
+
+export interface BatchEmployeeAccountResult {
+  code: number;
+  message?: string;
+  data?: {
+    accounts: BatchEmployeeAccount[];
+    skipped: number;
+    total: number;
+  };
+}
+
 export const systemApi = {
   // ---- 用户 ----
   listUsers(params: { page?: number; pageSize?: number; keyword?: string; roleId?: number } = {}): Promise<ListResult<SysUser>> {
@@ -181,6 +201,14 @@ export const systemApi = {
   // DELETE /system/users/:id
   deleteUser(id: number): Promise<SimpleResult> {
     return request.delete(`/system/users/${id}`);
+  },
+  /** 批量开通员工登录账号（登录名=姓名，重名加数字后缀；初始密码随机，首次登录强制改密） */
+  batchCreateEmployeeAccounts(params: { employeeIds?: number[]; roleCode?: string; defaultPassword?: string } = {}): Promise<BatchEmployeeAccountResult> {
+    return request.post('/system/users/batch-employee-accounts', params);
+  },
+  /** 导出初始账号清单（后端生成带水印 Excel，并写入导出审计日志） */
+  exportEmployeeAccounts(accounts: Array<{ name: string; employeeNo: string; username: string; initialPassword: string; role?: string }>): Promise<Blob> {
+    return request.post('/system/users/employee-accounts/export', { accounts }, { responseType: 'blob' });
   },
   // ---- 角色/权限 ----
   listRoles(): Promise<RoleListResult> {

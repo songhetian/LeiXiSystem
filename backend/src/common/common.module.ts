@@ -8,6 +8,7 @@ import { MetricsService } from './metrics.service';
 import { MetricsController } from './metrics.controller';
 import { MetricsInterceptor } from './metrics.interceptor';
 import { LocalFallbackStore } from './local-fallback-store';
+import { AlertService } from './alert.service';
 
 @Global()
 @Module({
@@ -15,10 +16,11 @@ import { LocalFallbackStore } from './local-fallback-store';
   providers: [
     MetricsService,
     LocalFallbackStore,
+    AlertService,
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
     { provide: APP_INTERCEPTOR, useClass: ResponseEnvelopeInterceptor },
     { provide: APP_INTERCEPTOR, useClass: MetricsInterceptor },
   ],
-  exports: [MetricsService, LocalFallbackStore],
+  exports: [MetricsService, LocalFallbackStore, AlertService],
 })
 export class CommonModule {}

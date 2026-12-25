@@ -1,8 +1,8 @@
 'use client';
 
 import { notifyError } from '@/lib/request';
-import { useCallback, useState } from 'react';
-import { Card, Tabs, Form, Input, Button, Message, Descriptions, Avatar } from '@arco-design/web-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Card, Tabs, Form, Input, Button, Message, Descriptions, Avatar } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import { authApi } from '@/services/auth';
 import { employeeApi, Employee } from '@/services/employee';
@@ -14,7 +14,16 @@ const FormItem = Form.Item;
 export default function ProfilePage() {
   const { user, logout } = useAuth();
   const [pwdLoading, setPwdLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState('profile');
   const [form] = Form.useForm();
+
+  // 首次登录强制改密会带着 ?tab=password 跳转过来，直接定位到修改密码 Tab
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab === 'profile' || tab === 'password' || tab === 'privacy') {
+      setActiveTab(tab);
+    }
+  }, []);
 
   // ===== 二级密码（隐私密码）=====
   // 三态：loading/error 都不能当成「未设置」——否则已设过密码的用户会看到
@@ -125,7 +134,7 @@ export default function ProfilePage() {
 
   return (
       <PageContainer >
-        <Tabs defaultActiveTab="profile">
+        <Tabs activeTab={activeTab} onChange={setActiveTab}>
           <Tabs.TabPane key="profile" title="个人信息">
             <Card loading={loading}>
               <div className="flex items-center mb-6">
@@ -159,6 +168,14 @@ export default function ProfilePage() {
 
           <Tabs.TabPane key="password" title="修改密码">
             <Card>
+              {user?.mustChangePassword && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  content="您当前使用的是初始密码，请先修改密码后再使用系统。"
+                  style={{ marginBottom: 16, maxWidth: 480 }}
+                />
+              )}
               <Form form={form} layout="vertical" style={{ maxWidth: 400 }}>
                 <FormItem
                   label="原密码"

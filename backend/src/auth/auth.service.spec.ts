@@ -13,6 +13,9 @@ function createMockPrisma() {
       findUnique: jest.fn(),
       update: jest.fn(),
     },
+    employee: {
+      findFirst: jest.fn(),
+    },
   } as any;
 }
 
@@ -124,6 +127,34 @@ describe('AuthService - 单设备登录 (Q16)', () => {
       'new-token-123',
       expect.any(Number),
     );
+  });
+
+  it('login 支持使用员工随机工号登录（大小写不敏感）', async () => {
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.employee.findFirst.mockResolvedValue({ employeeNo: 'KXQP4821', user: mockUser });
+    jwt.signAsync.mockResolvedValue('emp-token');
+
+    const result = await service.login('kxqp4821', '123456');
+
+    expect(result.accessToken).toBe('emp-token');
+    expect(prisma.employee.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { employeeNo: 'KXQP4821' } }),
+    );
+  });
+
+  it('login 返回 mustChangePassword 标记，改密成功后清零', async () => {
+    prisma.user.findUnique.mockResolvedValue({ ...mockUser, mustChangePassword: true });
+    jwt.signAsync.mockResolvedValue('token');
+    const result = await service.login('admin', '123456');
+    expect(result.user.mustChangePassword).toBe(true);
+
+    prisma.user.findUnique.mockResolvedValue({ ...mockUser, mustChangePassword: true });
+    prisma.user.update.mockResolvedValue({});
+    await service.changePassword(1, '123456', 'NewPass123456');
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { passwordHash: expect.any(String), mustChangePassword: false },
+    });
   });
 
   // ----------------------------------------------------------------

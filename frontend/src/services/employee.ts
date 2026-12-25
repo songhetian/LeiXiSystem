@@ -205,6 +205,15 @@ export const employeeApi = {
     return request.get('/employees', { params });
   },
 
+  /** 在职员工轻量选项（不分页，供下拉选择/批量开通筛选） */
+  getOptions(): Promise<{
+    code: number;
+    message?: string;
+    data?: Array<{ id: number; name: string; employeeNo: string; departmentId?: number }>;
+  }> {
+    return request.get('/employees/options');
+  },
+
   getById(id: number): Promise<EmployeeDetailResult> {
     return request.get(`/employees/${id}`);
   },
@@ -441,8 +450,53 @@ export interface AttendanceLocation {
   radius: number;
   workType: string;
   enabled: boolean;
+  employeeCount?: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface AttendanceLocationEmployee {
+  id: number;
+  name: string;
+  employeeNo: string;
+  punchPolicy: string;
+  departmentId?: number;
+  departmentName?: string;
+}
+
+export interface AttendanceLocationWithEmployees extends AttendanceLocation {
+  employeeCount: number;
+  employees: AttendanceLocationEmployee[];
+}
+
+export interface AttendanceLocationStats {
+  totalLocations: number;
+  totalEmployees: number;
+  assignedCount: number;
+  unassignedCount: number;
+  locations: AttendanceLocationWithEmployees[];
+  unassignedEmployees: AttendanceLocationEmployee[];
+}
+
+export interface AttendanceLocationStatsResult {
+  code: number;
+  message?: string;
+  data?: AttendanceLocationStats;
+}
+
+export interface PlaceSearchItem {
+  name: string;
+  address: string;
+  city: string;
+  district: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface PlaceSearchResult {
+  code: number;
+  message?: string;
+  data?: PlaceSearchItem[];
 }
 
 export interface AttendanceLocationCreateDto {
@@ -481,5 +535,18 @@ export const attendanceLocationApi = {
   },
   remove(id: number): Promise<{ code: number; message?: string }> {
     return request.delete(`/attendance-locations/${id}`);
+  },
+  stats(): Promise<AttendanceLocationStatsResult> {
+    return request.get('/attendance-locations/stats');
+  },
+  assignEmployees(
+    id: number,
+    employeeIds: number[],
+    action: 'assign' | 'remove' = 'assign',
+  ): Promise<{ code: number; message?: string; data?: { success: boolean; count: number } }> {
+    return request.put(`/attendance-locations/${id}/employees`, { employeeIds, action });
+  },
+  placeSearch(keyword: string, city?: string): Promise<PlaceSearchResult> {
+    return request.get('/attendance/geo/place-search', { params: { keyword, city } });
   },
 };

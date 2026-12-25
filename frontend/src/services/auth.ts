@@ -16,6 +16,7 @@ export interface LoginResult {
       username: string;
       name: string;
       permissions: string[];
+      mustChangePassword?: boolean;
     };
   };
 }

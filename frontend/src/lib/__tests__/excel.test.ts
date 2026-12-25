@@ -78,8 +78,10 @@ describe('exportToExcel 边界与数值单元格', () => {
     );
     expect(ok).toBe(true);
     const aoa = XLSX.utils.aoa_to_sheet.mock.calls[0][0];
-    expect(aoa[0]).toEqual(['姓名', '应发', '扣款', '备注']);
-    expect(aoa[1]).toEqual(['张三', 9000, -659.67, '']);
+    // 第 0 行为导出水印说明，第 1 行表头，第 2 行起为数据
+    expect(String(aoa[0][0])).toContain('内部资料｜导出人：');
+    expect(aoa[1]).toEqual(['姓名', '应发', '扣款', '备注']);
+    expect(aoa[2]).toEqual(['张三', 9000, -659.67, '']);
   });
 
   it('文本公式注入仍前置单引号，超长文本与特殊字符原样保留', async () => {
@@ -97,10 +99,10 @@ describe('exportToExcel 边界与数值单元格', () => {
       ],
     );
     const aoa = XLSX.utils.aoa_to_sheet.mock.calls[0][0];
-    expect(aoa[1][0]).toBe('\'=cmd|"/c calc"!A1');
-    expect(aoa[1][1]).toBe("'@SUM(A1:A2)");
-    expect(aoa[2][0]).toBe('张三 "特殊", 字符\n第二行');
-    expect(aoa[2][1]).toBe(longText);
+    expect(aoa[2][0]).toBe('\'=cmd|"/c calc"!A1');
+    expect(aoa[2][1]).toBe("'@SUM(A1:A2)");
+    expect(aoa[3][0]).toBe('张三 "特殊", 字符\n第二行');
+    expect(aoa[3][1]).toBe(longText);
   });
 
   it('NaN 金额输出空串而不是 NaN 文本', async () => {
@@ -111,14 +113,15 @@ describe('exportToExcel 边界与数值单元格', () => {
       [{ amount: NaN }],
     );
     const aoa = XLSX.utils.aoa_to_sheet.mock.calls[0][0];
-    expect(aoa[1][0]).toBe('');
+    expect(aoa[2][0]).toBe('');
   });
 
-  it('空列配置时仅写表头行，不抛错', async () => {
+  it('空列配置时仅写水印与表头行，不抛错', async () => {
     const ok = await exportToExcel('a.xlsx', 'sheet', [], [{ id: 1 }]);
     expect(ok).toBe(true);
     const aoa = XLSX.utils.aoa_to_sheet.mock.calls[0][0];
-    expect(aoa).toEqual([[], []]);
+    expect(String(aoa[0][0])).toContain('内部资料｜导出人：');
+    expect(aoa.slice(1)).toEqual([[], []]);
   });
 
   it('数据行缺失列字段时该单元格为空串', async () => {
@@ -129,6 +132,6 @@ describe('exportToExcel 边界与数值单元格', () => {
       [{ name: '张三' }],
     );
     const aoa = XLSX.utils.aoa_to_sheet.mock.calls[0][0];
-    expect(aoa[1]).toEqual(['张三', '']);
+    expect(aoa[2]).toEqual(['张三', '']);
   });
 });

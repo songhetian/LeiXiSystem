@@ -824,3 +824,46 @@ describe('HomePage — 工作台 Workplace 改造', () => {
     expect(screen.getByText('33%')).toBeInTheDocument();
   });
 });
+
+
+describe('HomePage — 今日考勤异常', () => {
+  beforeEach(() => {
+    clearDataCache();
+    mockIsAdmin = true;
+    mockedGetStats.mockResolvedValue({
+      code: 0,
+      data: {
+        ...FULL_STATS,
+        todayExceptions: [
+          {
+            id: 101,
+            employeeId: 8,
+            employeeName: '张三',
+            departmentName: '客服部',
+            status: 'late',
+            lateMinutes: 15,
+            earlyMinutes: 0,
+            missingIn: true,
+            missingOut: false,
+          },
+        ],
+      },
+    });
+  });
+
+  afterEach(() => {
+    mockedGetStats.mockResolvedValue({ code: 0, data: null });
+  });
+
+  it('管理员首屏展示今日考勤异常并可直接跳转日报处理', async () => {
+    const user = userEvent.setup();
+    render(<HomePage />);
+    await waitFor(() => expect(screen.getByText('今日考勤异常')).toBeInTheDocument());
+    expect(screen.getByText('张三')).toBeInTheDocument();
+    expect(screen.getByText('上班缺卡')).toBeInTheDocument();
+    expect(screen.getByText('迟到 15 分钟')).toBeInTheDocument();
+
+    await user.click(screen.getByText('张三'));
+    expect(mockPush).toHaveBeenCalledWith('/attendance/reports?tab=daily');
+  });
+});

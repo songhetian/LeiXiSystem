@@ -43,6 +43,19 @@ export interface DashboardDepartmentScope {
   appliedIds: number[] | null;
 }
 
+/** 首页「今日考勤异常」条目（管理员首屏直接处理） */
+export interface DashboardExceptionItem {
+  id: number;
+  employeeId: number;
+  employeeName: string;
+  departmentName: string | null;
+  status: string;
+  lateMinutes: number;
+  earlyMinutes: number;
+  missingIn: boolean;
+  missingOut: boolean;
+}
+
 export interface DashboardStats {
   employeeCount: number;
   attendanceCount: number;
@@ -63,6 +76,8 @@ export interface DashboardStats {
   mySubmissionsTop?: DashboardSubmissionItem[] | null;
   /** 本周考勤概览：无员工档案为 null，无日报为全 0；旧后端无此字段 */
   myWeek?: DashboardMyWeek | null;
+  /** 今日考勤异常前 5 条；旧后端无此字段 */
+  todayExceptions?: DashboardExceptionItem[] | null;
   /** 部门筛选上下文；旧后端无此字段（按全公司处理） */
   departmentScope?: DashboardDepartmentScope | null;
 }

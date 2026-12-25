@@ -69,7 +69,7 @@ export function buildPayslipPrintHtml(
 
   const incomeItems = payslip.items.filter((item) => item.type === 'income');
   const deductionItems = payslip.items.filter((item) => item.type === 'deduction');
-  const watermarkText = `${payslip.employeeName || '工资条'} · ${payslip.employeeNo || ''} · ${payslip.month}`;
+  const watermarkText = `内部资料 · 导出人：${payslip.employeeName || '员工'}${payslip.employeeNo ? `（${payslip.employeeNo}）` : ''} · 导出时间：${generatedAt}`;
 
   /**
    * 签字区：工资条作为签收凭证，打印稿必须有签字位。

@@ -69,8 +69,14 @@ export default function LoginPage() {
           // 存储不可用不影响登录
         }
         setUser(res.data.user);
-        Message.success('登录成功');
-        router.push('/');
+        if (res.data.user.mustChangePassword) {
+          // 首次登录强制改密：直接进个人中心的修改密码 Tab
+          Message.warning('首次登录请先修改初始密码');
+          router.push('/profile?tab=password');
+        } else {
+          Message.success('登录成功');
+          router.push('/');
+        }
       } else {
         setErrorMsg(res.message || '登录失败');
         setErrorSeq((n) => n + 1);
@@ -131,10 +137,10 @@ export default function LoginPage() {
           {/* 焦点反馈只保留控件自身描边（见 globals.css 的 .lx-login-card scoped 规则）：
               整组光晕会让聚焦时多出一层覆盖整张卡片的浅蓝色块 */}
           <Form layout="vertical" onSubmit={handleSubmit}>
-            <Form.Item label="用户名">
+            <Form.Item label="姓名或工号">
               <Input
                 size="large"
-                placeholder="请输入用户名"
+                placeholder="请输入姓名或工号"
                 value={username}
                 onChange={setUsername}
                 onPressEnter={handleSubmit}

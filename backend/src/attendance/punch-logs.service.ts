@@ -189,10 +189,19 @@ export class PunchLogsService {
     return this.withModifyLock(lockKey, async () => {
       const employee = await this.prisma.employee.findUnique({
         where: { id: body.employeeId },
-        select: { id: true, employeeNo: true, name: true },
+        select: { id: true, employeeNo: true, name: true, departmentId: true },
       });
       if (!employee) {
         throw new BadRequestException({ code: ERROR_CODES.EMPLOYEE_NOT_FOUND, message: '员工不存在' });
+      }
+      // 数据范围校验：主管只能改负责部门员工的卡，员工只能改自己的卡（防止按 employeeId 越权改卡）
+      const scope = await this.dataScope.visibleScope(userId);
+      if (scope.selfEmployeeId) {
+        if (employee.id !== scope.selfEmployeeId) {
+          throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权修改该员工的打卡记录' });
+        }
+      } else if (!scope.all && !scope.ids.includes(employee.departmentId)) {
+        throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权修改该员工的打卡记录' });
       }
       const user = await this.prisma.user.findUnique({
         where: { id: userId },

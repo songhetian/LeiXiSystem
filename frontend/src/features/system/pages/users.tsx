@@ -1,19 +1,21 @@
 'use client';
 
 import { useState } from 'react';
-import { Message, Modal, Space, Button, Tag, Form, Input, Radio, Checkbox, Select, Typography, Popconfirm } from '@arco-design/web-react';
+import { Alert, Message, Modal, Space, Button, Tag, Form, Input, Radio, Checkbox, Select, Typography, Popconfirm, Table } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
 import { PermissionGate } from '@/components/PermissionGate';
 import { notifyError } from '@/lib/request';
 import ProTable, { ProTableColumn, ProTableToolbarAction } from '@/components/ProTable';
 import { SearchFieldConfig } from '@/components/SearchForm';
-import { systemApi, SysUser, SysRole } from '@/services/system';
+import { systemApi, SysUser, SysRole, BatchEmployeeAccount } from '@/services/system';
+import { employeeApi } from '@/services/employee';
 import { usePermission } from '@/hooks/use-permission';
 import { useDepartments, usePositions } from '@/hooks/use-departments';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { useUrlFilters } from '@/hooks/use-url-filters';
 import { formatDateTime } from '@/lib/format';
+import { downloadBlob } from '@/lib/download';
 
 // 启用/停用状态统一走公共 StatusTag
 const ENABLED_STATUS_MAP: Record<string, { label: string; color: string }> = {
@@ -29,6 +31,16 @@ interface UserListEnvelope {
 
 export default function SystemUsersPage() {
   const { can } = usePermission();
+  // 批量开通员工账号：范围选择弹窗 + 结果弹窗（初始密码仅本次响应返回）
+  const [batchModalVisible, setBatchModalVisible] = useState(false);
+  const [batchScope, setBatchScope] = useState<'all' | 'department' | 'employee'>('all');
+  const [batchDepartmentId, setBatchDepartmentId] = useState<number | undefined>(undefined);
+  const [batchEmployeeIds, setBatchEmployeeIds] = useState<number[]>([]);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batchVisible, setBatchVisible] = useState(false);
+  const [batchAccounts, setBatchAccounts] = useState<BatchEmployeeAccount[]>([]);
+  const [batchSkipped, setBatchSkipped] = useState(0);
+  const [batchExporting, setBatchExporting] = useState(false);
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 });
   const [searchParams, setSearchParams] = useUrlFilters<Record<string, any>>({});
   const { departments } = useDepartments();
@@ -62,6 +74,20 @@ export default function SystemUsersPage() {
     { staleTime: 60_000 },
   );
   const roles = rolesRes?.code === 0 && rolesRes.data ? rolesRes.data : [];
+
+  // 在职员工轻量选项：批量开通按部门/指定员工筛选时使用（不分页，避免 100 条上限截断）
+  const { data: batchEmployeesRes } = useCachedData<{
+    code: number;
+    message?: string;
+    data?: Array<{ id: number; name: string; employeeNo: string; departmentId?: number }>;
+  }>(
+    'system:users:batch-employees',
+    async () => {
+      return employeeApi.getOptions();
+    },
+    { staleTime: 60_000 },
+  );
+  const batchEmployees = batchEmployeesRes?.data ?? [];
 
   // 新建/编辑 Modal
   const [editVisible, setEditVisible] = useState(false);
@@ -183,6 +209,83 @@ export default function SystemUsersPage() {
     }
   };
 
+  // 批量开通员工账号：支持全部未开通/按部门/指定员工，确认后展示并导出带水印 Excel 清单
+  const openBatchCreate = () => {
+    setBatchScope('all');
+    setBatchDepartmentId(undefined);
+    setBatchEmployeeIds([]);
+    setBatchModalVisible(true);
+  };
+
+  const handleBatchSubmit = async () => {
+    let employeeIds: number[] | undefined;
+    if (batchScope === 'department') {
+      if (!batchDepartmentId) {
+        Message.warning('请选择部门');
+        return;
+      }
+      employeeIds = batchEmployees
+        .filter((e) => e.departmentId === batchDepartmentId)
+        .map((e) => e.id);
+      if (!employeeIds.length) {
+        Message.warning('所选部门下没有在职员工');
+        return;
+      }
+    } else if (batchScope === 'employee') {
+      if (!batchEmployeeIds.length) {
+        Message.warning('请选择员工');
+        return;
+      }
+      employeeIds = batchEmployeeIds;
+    }
+    setBatchSubmitting(true);
+    try {
+      const res = await systemApi.batchCreateEmployeeAccounts(employeeIds ? { employeeIds } : {});
+      if (res.code === 0 && res.data) {
+        setBatchModalVisible(false);
+        setBatchAccounts(res.data.accounts);
+        setBatchSkipped(res.data.skipped);
+        setBatchVisible(true);
+        Message.success(`已开通 ${res.data.accounts.length} 个账号`);
+        revalidate();
+      } else {
+        notifyError(res, '批量开通失败');
+      }
+    } catch (e) {
+      notifyError(e, '批量开通失败');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleDownloadAccounts = async () => {
+    if (!batchAccounts.length) return;
+    setBatchExporting(true);
+    try {
+      const blob = await systemApi.exportEmployeeAccounts(batchAccounts);
+      downloadBlob(blob, `员工账号清单_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      Message.success('已导出 Excel 账号清单（带导出水印）');
+    } catch (e) {
+      notifyError(e, '导出失败');
+    } finally {
+      setBatchExporting(false);
+    }
+  };
+
+  const handleCloseBatchResult = () => {
+    if (!batchAccounts.length) {
+      setBatchVisible(false);
+      return;
+    }
+    Modal.confirm({
+      title: '确认关闭',
+      content: '关闭后将无法再次查看初始密码，请确认已下载账号清单。',
+      okText: '确认关闭',
+      cancelText: '返回',
+      onOk: () => setBatchVisible(false),
+    });
+  };
+
   const searchFields: SearchFieldConfig[] = [
     { key: 'keyword', label: '关键词', type: 'input', placeholder: '用户名/姓名' },
   ];
@@ -232,9 +335,12 @@ export default function SystemUsersPage() {
     },
   ];
 
-  // 工具栏为配置数组，无权限时返回空数组让「新建用户」整体不渲染
+  // 工具栏为配置数组，无权限时返回空数组让写操作整体不渲染
   const toolbar: ProTableToolbarAction[] = can('system:user:manage')
-    ? [{ key: 'add', label: '新建用户', type: 'primary', onClick: openCreate }]
+    ? [
+        { key: 'add', label: '新建用户', type: 'primary', onClick: openCreate },
+        { key: 'batch', label: '批量开通员工账号', onClick: openBatchCreate },
+      ]
     : [];
 
   return (
@@ -380,6 +486,104 @@ export default function SystemUsersPage() {
             </Checkbox>
           ))}
         </Checkbox.Group>
+      </Modal>
+
+      {/* 批量开通范围选择：全部未开通 / 按部门 / 指定员工 */}
+      <Modal
+        title="批量开通员工账号"
+        visible={batchModalVisible}
+        onCancel={() => setBatchModalVisible(false)}
+        onOk={handleBatchSubmit}
+        confirmLoading={batchSubmitting}
+        okText="开始开通"
+        cancelText="取消"
+        maskClosable={false}
+        style={{ width: 520 }}
+      >
+        <Typography.Paragraph style={{ marginBottom: 12 }}>
+          将为所选范围内尚未开通账号的在职员工批量创建登录账号：登录名为员工姓名（重名自动加数字后缀），也可使用工号登录；初始密码随机生成，首次登录必须修改密码。
+        </Typography.Paragraph>
+        <Form layout="vertical">
+          <Form.Item label="开通范围" required>
+            <Radio.Group
+              value={batchScope}
+              onChange={(v) => setBatchScope(v)}
+              options={[
+                { label: '全部未开通员工', value: 'all' },
+                { label: '按部门', value: 'department' },
+                { label: '指定员工', value: 'employee' },
+              ]}
+            />
+          </Form.Item>
+          {batchScope === 'department' && (
+            <Form.Item label="部门" required>
+              <Select
+                showSearch
+                allowClear
+                placeholder="请选择部门"
+                value={batchDepartmentId}
+                options={departments.map((d) => ({ label: d.name, value: d.id }))}
+                onChange={(v) => setBatchDepartmentId(v)}
+              />
+            </Form.Item>
+          )}
+          {batchScope === 'employee' && (
+            <Form.Item label="员工" required>
+              <Select
+                mode="multiple"
+                showSearch
+                allowClear
+                placeholder="搜索并选择员工（可多选）"
+                value={batchEmployeeIds}
+                options={batchEmployees.map((e) => ({
+                  label: `${e.name}（${e.employeeNo}）`,
+                  value: e.id,
+                }))}
+                onChange={(v) => setBatchEmployeeIds(v as number[])}
+                filterOption={(input, option) =>
+                  String((option as { label?: string } | undefined)?.label ?? '').includes(input)
+                }
+              />
+            </Form.Item>
+          )}
+        </Form>
+      </Modal>
+
+      {/* 批量开通结果：展示初始账号密码，支持导出带水印 Excel 后线下发放 */}
+      <Modal
+        title="批量开通结果"
+        visible={batchVisible}
+        onCancel={handleCloseBatchResult}
+        onOk={handleDownloadAccounts}
+        okText="下载账号清单（Excel）"
+        cancelText="我已导出，关闭"
+        confirmLoading={batchExporting}
+        maskClosable={false}
+        style={{ width: 720 }}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          content="初始密码仅在本次结果中显示，关闭后将无法再次查看。请先下载账号清单（带导出水印的 Excel）并线下发放，员工首次登录须修改密码。"
+          style={{ marginBottom: 12 }}
+        />
+        <Typography.Paragraph style={{ marginBottom: 12 }}>
+          成功开通 {batchAccounts.length} 个账号
+          {batchSkipped > 0 ? `，跳过 ${batchSkipped} 人（已有账号或非在职）` : ''}。
+        </Typography.Paragraph>
+        <Table
+          rowKey="employeeId"
+          size="small"
+          pagination={false}
+          data={batchAccounts}
+          scroll={{ y: 320 }}
+          columns={[
+            { title: '姓名', dataIndex: 'name', width: 100 },
+            { title: '工号', dataIndex: 'employeeNo', width: 120 },
+            { title: '登录名', dataIndex: 'username', width: 120 },
+            { title: '初始密码', dataIndex: 'initialPassword', width: 130 },
+          ]}
+        />
       </Modal>
     </PageContainer>
   );

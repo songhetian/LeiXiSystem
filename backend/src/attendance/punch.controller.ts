@@ -1,15 +1,21 @@
-import { Controller, Post, Get, HttpCode, Req, UseGuards, Body, BadRequestException } from '@nestjs/common';
+import { Controller, Post, Get, HttpCode, Req, Query, UseGuards, Body, BadRequestException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionGuard } from '../auth/permission.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
 import { PunchService, PunchLocationPayload } from './punch.service';
+import { GeocodeService } from './geocode.service';
 import { ERROR_CODES } from '../common/error-codes';
 import type { RequestContext } from '../types/fastify';
 
 const selfScheduleSchema = z.object({
   shiftId: z.number().int().positive('班次ID必填'),
+});
+
+const supplementNoteSchema = z.object({
+  logId: z.number().int().positive('打卡记录ID必填'),
+  note: z.string().trim().min(1, '请填写补充说明').max(200, '补充说明最多 200 字'),
 });
 
 // 打卡定位入参：全部可选。浏览器拿不到定位时前端会省略这些字段，
@@ -28,7 +34,10 @@ const punchLocationSchema = z.object({
 @Controller('attendance/punch')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class PunchController {
-  constructor(private readonly punchService: PunchService) {}
+  constructor(
+    private readonly punchService: PunchService,
+    private readonly geocodeService: GeocodeService,
+  ) {}
 
   @Post('clock-in')
   @HttpCode(200)
@@ -50,6 +59,39 @@ export class PunchController {
   @RequirePermission('attendance:view')
   async today(@Req() req: RequestContext) {
     const data = await this.punchService.getToday(req.user.id);
+    return { code: 0, message: 'ok', data };
+  }
+
+  /** 逆地理编码：把定位坐标转为文字地址（打卡留证，可选） */
+  @Get('reverse-geocode')
+  @RequirePermission('attendance:view')
+  async reverseGeocode(@Query('latitude') latitude?: string, @Query('longitude') longitude?: string) {
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '坐标参数无效' });
+    }
+    const address = await this.geocodeService.reverse(lat, lng);
+    return { code: 0, message: 'ok', data: { address } };
+  }
+
+  /** 位置异常待审打卡的事后补充说明（仅本人、仅待审记录可补充） */
+  @Post('supplement-note')
+  @HttpCode(200)
+  @RequirePermission('attendance:view')
+  async supplementNote(@Req() req: RequestContext, @Body() body: unknown) {
+    const parsed = supplementNoteSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: parsed.error.issues[0]?.message ?? '参数校验失败',
+      });
+    }
+    const data = await this.punchService.supplementLocationNote(
+      req.user.id,
+      parsed.data.logId,
+      parsed.data.note,
+    );
     return { code: 0, message: 'ok', data };
   }
 

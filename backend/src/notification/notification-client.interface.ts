@@ -28,6 +28,18 @@ export interface NotificationClientInterface {
     },
   ): Promise<{ count: number }>;
 
+  /** 批量投递「每个用户标题/内容不同」的个性化通知（一次落库，替代循环逐人 create） */
+  createManyPersonalized(
+    items: Array<{
+      userId: number;
+      title: string;
+      content?: string;
+      type?: string;
+      relatedId?: number;
+      relatedType?: string;
+    }>,
+  ): Promise<{ count: number }>;
+
   /**
    * 业务撤销/回滚时清理关联通知（如「算薪批次撤回」需撤销已发布的工资条通知，
    * 且工资条已被删除，遗留通知会指向不存在的单据）。

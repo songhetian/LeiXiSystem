@@ -78,6 +78,15 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
     return () => { cancelled = true; };
   }, [checkAuth, router]);
 
+  // 首次登录强制改密：未改密前只能停留在个人中心，其余页面统一引导回修改密码
+  const mustChangePassword = user?.mustChangePassword === true;
+  const isProfilePage = (pathname || '').startsWith('/profile');
+  useEffect(() => {
+    if (isAuthenticated && mustChangePassword && !isProfilePage) {
+      router.replace('/profile?tab=password');
+    }
+  }, [isAuthenticated, mustChangePassword, isProfilePage, router]);
+
   const requiredPermissions = getRequiredPermissions(pathname || '');
   const permissions = user?.permissions ?? [];
   // 多权限点是「任一满足」：合并入口里只要有一个 Tab 能看就放行
@@ -118,6 +127,10 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   );
 
   if (!isAuthenticated) {
+    return loadingScreen;
+  }
+
+  if (mustChangePassword && !isProfilePage) {
     return loadingScreen;
   }
 

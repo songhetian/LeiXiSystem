@@ -11,8 +11,13 @@ import { maskSensitiveFields } from '../common/sensitive-mask.util';
 
 const WRITE_METHODS = ['POST', 'PUT', 'DELETE', 'PATCH'];
 
-/** 跳过 body 记录的路径（如登录、改密，body 含明文密码）。 */
-const SKIP_BODY_PATHS = ['/api/v1/auth/login', '/api/v1/auth/change-password', '/api/v1/auth/reset-password'];
+/** 跳过 body 记录的路径（如登录、改密、账号清单导出，body 含明文密码）。 */
+const SKIP_BODY_PATHS = [
+  '/api/v1/auth/login',
+  '/api/v1/auth/change-password',
+  '/api/v1/auth/reset-password',
+  '/api/v1/system/users/employee-accounts/export',
+];
 
 const LOG_MODULE_MAP: Record<string, string> = {
   'system': '系统管理',

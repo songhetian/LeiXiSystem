@@ -87,6 +87,17 @@ interface TodayPunchData {
   /** 位置策略：office 需在公司围栏内 / home 居家免检 / any 外勤免检（ADR-0027） */
   punchPolicy?: 'office' | 'home' | 'any';
   locations?: Array<{ id: number; name: string; latitude: number; longitude: number; radius: number }>;
+  /** 当前生效的居家/异地办公授权 */
+  remoteWork?: {
+    id: number;
+    type: 'home' | 'remote';
+    typeLabel: string;
+    scopeType: 'employee' | 'department';
+    startTime: string;
+    endTime: string;
+    city?: string | null;
+    address?: string | null;
+  } | null;
   clockIn?: { allowed: boolean; message: string };
   clockOut?: { allowed: boolean; message: string };
 }
@@ -149,23 +160,45 @@ export default function PunchPage() {
     },
   );
 
-  // ── 定位（ADR-0027）：位置策略为 office 且配置了打卡点时才请求 GPS ──
+  // ── 定位（ADR-0027）：位置策略为 office 且配置了打卡点、或处于居家/异地办公授权期间时请求 GPS ──
   const needsLocation =
-    todayData?.punchPolicy === 'office' && (todayData?.locations?.length ?? 0) > 0;
+    todayData?.remoteWork != null ||
+    (todayData?.punchPolicy === 'office' && (todayData?.locations?.length ?? 0) > 0);
   const [geo, setGeo] = useState<GeoResult | null>(null);
+  const [geoAddress, setGeoAddress] = useState<string | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   // 本次打卡的位置结论（距离/是否待审），打卡后在页面上留痕，不靠一闪而过的 Toast
   const [lastVerdict, setLastVerdict] = useState<PunchLocationResult | null>(null);
+  // 最近一次打卡记录 ID：位置异常待审时用于事后补充说明
+  const [lastLogId, setLastLogId] = useState<number | null>(null);
+  const [supplementVisible, setSupplementVisible] = useState(false);
+  const [supplementDraft, setSupplementDraft] = useState('');
+  const [supplementSaving, setSupplementSaving] = useState(false);
   // 围栏外打卡被外勤审批拦截时，把后端文案留在页面上并引导去提交外勤申请
   const [fieldWorkHint, setFieldWorkHint] = useState<string | null>(null);
-  // 位置异常需要补说明时，记录是哪一侧的打卡在等说明
-  const [noteModal, setNoteModal] = useState<{ kind: 'in' | 'out' } | null>(null);
+  // 位置异常/居家异地无定位时补说明：记录哪一侧打卡、说明是否必填
+  const [noteModal, setNoteModal] = useState<{ kind: 'in' | 'out'; required: boolean } | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
 
   const refreshGeo = useCallback(async () => {
     setGeoLoading(true);
     try {
-      setGeo(await getCurrentPosition());
+      const result = await getCurrentPosition();
+      setGeo(result);
+      if (result.ok) {
+        // 逆地理编码只做留证，失败不影响打卡
+        try {
+          const addrRes = await attendanceApi.reverseGeocode(
+            result.position.latitude,
+            result.position.longitude,
+          );
+          setGeoAddress(addrRes.code === 0 ? addrRes.data?.address ?? null : null);
+        } catch {
+          setGeoAddress(null);
+        }
+      } else {
+        setGeoAddress(null);
+      }
     } finally {
       setGeoLoading(false);
     }
@@ -198,6 +231,7 @@ export default function PunchPage() {
               latitude: geo.position.latitude,
               longitude: geo.position.longitude,
               accuracy: Math.round(geo.position.accuracy),
+              ...(geoAddress ? { address: geoAddress } : {}),
             }
           : {}),
         ...(note ? { locationNote: note } : {}),
@@ -208,6 +242,8 @@ export default function PunchPage() {
       if (res.code === 0 && res.data) {
         const verdict = res.data.location ?? null;
         setLastVerdict(verdict);
+        setLastLogId(res.data.logId ?? null);
+        setSupplementVisible(false);
         setFieldWorkHint(null);
         const suffix = verdict?.needsReview ? '，因打卡位置异常待人事确认' : '';
         if (kind === 'in') {
@@ -224,7 +260,7 @@ export default function PunchPage() {
       // 位置异常且没填原因：不当作失败吞掉，改为弹出说明输入后重试
       if (isLocationNoteRequired(e)) {
         setNoteDraft('');
-        setNoteModal({ kind });
+        setNoteModal({ kind, required: true });
         return;
       }
       const message = getApiErrorMessage(e, '打卡失败');
@@ -238,15 +274,45 @@ export default function PunchPage() {
     }
   };
 
-  const handleClockIn = () => runPunch('in');
-  const handleClockOut = () => runPunch('out');
+  // 居家/异地授权期间拿不到定位：允许直接打卡，但先弹选填说明框方便员工补充原因
+  const startPunch = (kind: 'in' | 'out') => {
+    if (todayData?.remoteWork && !(needsLocation && geo?.ok)) {
+      setNoteDraft('');
+      setNoteModal({ kind, required: false });
+      return;
+    }
+    void runPunch(kind);
+  };
+  const handleClockIn = () => startPunch('in');
+  const handleClockOut = () => startPunch('out');
 
   const submitNote = async () => {
     const note = noteDraft.trim();
-    if (!note || !noteModal) return;
+    if (!noteModal) return;
+    if (noteModal.required && !note) return;
     const { kind } = noteModal;
     setNoteModal(null);
-    await runPunch(kind, note);
+    await runPunch(kind, note || undefined);
+  };
+
+  const submitSupplement = async () => {
+    const note = supplementDraft.trim();
+    if (!lastLogId || !note) return;
+    setSupplementSaving(true);
+    try {
+      const res = await attendanceApi.supplementPunchNote(lastLogId, note);
+      if (res.code === 0) {
+        Message.success('补充说明已提交');
+        setSupplementVisible(false);
+        setSupplementDraft('');
+      } else {
+        notifyError(res, '提交失败');
+      }
+    } catch (e) {
+      notifyError(e, '提交失败');
+    } finally {
+      setSupplementSaving(false);
+    }
   };
 
   const openScheduleModal = async () => {
@@ -506,7 +572,7 @@ export default function PunchPage() {
                     {geoLoading || !geo
                       ? '正在获取定位…'
                       : geo.ok
-                        ? `定位已就绪（精度约 ±${Math.round(geo.position.accuracy)} 米）`
+                        ? `定位已就绪（精度约 ±${Math.round(geo.position.accuracy)} 米）${geoAddress ? ` · ${geoAddress}` : ''}`
                         : geo.message}
                   </span>
                   {!geoLoading && geo && !geo.ok && (
@@ -523,16 +589,31 @@ export default function PunchPage() {
                 </div>
               )}
 
+              {/* 居家/异地办公授权：授权期间允许围栏外打卡，正常计入出勤 */}
+              {todayData?.remoteWork && (
+                <div className="punch-alert mb-4 border-success bg-success-light">
+                  <IconLocation className="text-success" style={{ flexShrink: 0 }} />
+                  <span className="font-medium flex-1">
+                    当前生效：{todayData.remoteWork.typeLabel}
+                    {todayData.remoteWork.city ? ` · ${todayData.remoteWork.city}` : ''}
+                    {todayData.remoteWork.address ? ` ${todayData.remoteWork.address}` : ''}
+                    ，授权期间允许围栏外打卡，正常计入出勤。
+                  </span>
+                </div>
+              )}
+
               {/* 外勤打卡提示：围栏外打卡需先有已通过的外出/出差审批 */}
-              <div className="punch-alert mb-4 border-border-2 bg-bg-secondary">
-                <IconLocation style={{ flexShrink: 0 }} />
-                <span className="font-medium flex-1">
-                  在打卡范围外（围栏外）打卡需先有已通过的外出/出差审批，审批通过后有效打卡记为「外勤」。
-                </span>
-                <Button size="small" onClick={() => router.push('/attendance/field-work')}>
-                  外勤申请
-                </Button>
-              </div>
+              {!todayData?.remoteWork && (
+                <div className="punch-alert mb-4 border-border-2 bg-bg-secondary">
+                  <IconLocation style={{ flexShrink: 0 }} />
+                  <span className="font-medium flex-1">
+                    在打卡范围外（围栏外）打卡需先有已通过的外出/出差审批，审批通过后有效打卡记为「外勤」。
+                  </span>
+                  <Button size="small" onClick={() => router.push('/attendance/field-work')}>
+                    外勤申请
+                  </Button>
+                </div>
+              )}
 
               {/* 外勤审批拦截：保留后端返回的提示文案，并提供前往外勤申请的入口 */}
               {fieldWorkHint && (
@@ -555,7 +636,52 @@ export default function PunchPage() {
                   ) : (
                     <IconCheckCircleFill className="text-success" style={{ flexShrink: 0 }} />
                   )}
-                  <span className="font-medium">{lastVerdict.message}</span>
+                  <span className="font-medium flex-1">{lastVerdict.message}</span>
+                  {lastVerdict.needsReview && lastLogId != null && (
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setSupplementDraft('');
+                        setSupplementVisible(true);
+                      }}
+                    >
+                      补充说明
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {/* 位置异常待审打卡的事后补充说明 */}
+              {supplementVisible && lastLogId != null && (
+                <div className="punch-alert mb-4 border-warning bg-warning-light" style={{ alignItems: 'flex-start' }}>
+                  <IconExclamationCircle className="text-warning" style={{ flexShrink: 0, marginTop: 2 }} />
+                  <div className="flex-1">
+                    <div className="mb-2 text-xs text-text-4">
+                      本次打卡因定位异常待人事确认，可补充说明原因（例如「手机定位服务异常」「外出拜访客户已报备」）。
+                    </div>
+                    <Input.TextArea
+                      value={supplementDraft}
+                      onChange={setSupplementDraft}
+                      placeholder="请填写补充说明（最多 200 字）"
+                      maxLength={200}
+                      showWordLimit
+                      autoSize={{ minRows: 2, maxRows: 4 }}
+                    />
+                    <div className="mt-2 flex justify-end gap-2">
+                      <Button size="small" onClick={() => setSupplementVisible(false)}>
+                        取消
+                      </Button>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={supplementSaving}
+                        disabled={!supplementDraft.trim()}
+                        onClick={submitSupplement}
+                      >
+                        提交补充说明
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -641,7 +767,7 @@ export default function PunchPage() {
       </DataState>
 
       <Modal
-        title="本次打卡位置异常"
+        title={noteModal?.required ? '本次打卡位置异常' : '未获取定位，补充说明（选填）'}
         visible={!!noteModal}
         onCancel={() => setNoteModal(null)}
         autoFocus={false}
@@ -649,13 +775,14 @@ export default function PunchPage() {
       >
         <div className="py-1">
           <div className="mb-3 text-xs leading-5 text-text-4">
-            未能确认你在公司打卡范围内（定位不可用或距离过远）。本次打卡会先记录并交人事确认，
-            请说明原因，例如「外出拜访客户已报备」「手机定位服务异常」。
+            {noteModal?.required
+              ? '未能确认你在公司打卡范围内（定位不可用或距离过远）。本次打卡会先记录并交人事确认，请说明原因，例如「外出拜访客户已报备」「手机定位服务异常」。'
+              : '当前处于居家/异地办公授权期间，未获取有效定位也可打卡，系统会标记异常待人事确认。可补充说明原因（选填），例如「手机定位服务异常」。'}
           </div>
           <Input.TextArea
             value={noteDraft}
             onChange={setNoteDraft}
-            placeholder="请填写原因（必填，最多 200 字）"
+            placeholder={noteModal?.required ? '请填写原因（必填，最多 200 字）' : '补充说明（选填，最多 200 字）'}
             maxLength={200}
             showWordLimit
             autoSize={{ minRows: 3, maxRows: 5 }}
@@ -665,10 +792,10 @@ export default function PunchPage() {
             <Button
               type="primary"
               loading={punching}
-              disabled={!noteDraft.trim()}
+              disabled={!!noteModal?.required && !noteDraft.trim()}
               onClick={submitNote}
             >
-              提交并打卡
+              {noteModal?.required ? '提交并打卡' : '确认打卡'}
             </Button>
           </div>
         </div>

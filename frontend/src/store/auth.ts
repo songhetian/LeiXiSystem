@@ -10,6 +10,8 @@ export interface User {
   name: string;
   /** 当前用户的权限点 code 集合（后端 login/me 返回） */
   permissions: string[];
+  /** 首次登录（管理员开通/重置密码后）是否必须修改密码 */
+  mustChangePassword?: boolean;
 }
 
 interface AuthState {

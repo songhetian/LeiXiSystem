@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
+import { applyExcelWatermark } from '../common/export-watermark.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService } from '../common/data-scope.service';
 import { ERROR_CODES } from '../common/error-codes';
@@ -951,6 +952,20 @@ export class AttendanceReportService {
         { w: 20 }, { w: 12 }, { w: 12 }, { w: 22 }, { w: 20 },
         { w: 16 }, { w: 16 }, { w: 16 },
       ],
+    });
+
+    // 敏感导出统一加导出水印：导出人姓名/工号 + 导出时间 + 内部资料
+    const exporter = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        realName: true,
+        username: true,
+        employees: { select: { employeeNo: true }, take: 1 },
+      },
+    });
+    applyExcelWatermark(wb, {
+      exporterName: exporter?.realName || exporter?.username || `用户${userId}`,
+      exporterEmployeeNo: exporter?.employees?.[0]?.employeeNo ?? null,
     });
 
     const buffer = await wb.xlsx.writeBuffer();

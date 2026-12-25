@@ -286,6 +286,31 @@ describe('PunchLogsService.adminModify 管理员改卡', () => {
     );
   });
 
+  it('主管只能修改负责部门员工的打卡，越权改卡返回 403 且不写数据', async () => {
+    prisma.employee.findUnique.mockResolvedValueOnce({
+      id: 5,
+      employeeNo: 'E005',
+      name: '李四',
+      departmentId: 20,
+    });
+    dataScope.visibleScope.mockResolvedValue({ all: false, ids: [10], selfEmployeeId: null });
+
+    await expect(
+      service.adminModify(3, {
+        employeeId: 5,
+        workDate: '2026-12-10',
+        punchType: 'in',
+        newTime: '09:00',
+        result: 'normal',
+        reason: '越权测试',
+      }),
+    ).rejects.toMatchObject({ response: { code: 5003 } });
+
+    expect(prisma.punchLog.updateMany).not.toHaveBeenCalled();
+    expect(prisma.punchLog.create).not.toHaveBeenCalled();
+    expect(prisma.attendancePunchModification.create).not.toHaveBeenCalled();
+  });
+
   it('参数非法或员工不存在 → 400', async () => {
     await expect(
       service.adminModify(3, {

@@ -1,4 +1,6 @@
 import { Injectable, ConflictException, NotFoundException, UnprocessableEntityException, BadRequestException, ForbiddenException, Logger, HttpException, HttpStatus, Inject } from '@nestjs/common';
+import * as ExcelJS from 'exceljs';
+import { applyExcelWatermark } from '../common/export-watermark.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { DataScopeService, scopeIsEmpty } from '../common/data-scope.service';
@@ -448,6 +450,62 @@ export class PayrollService {
     return { run, employees };
   }
 
+  /**
+   * 导出算薪批次明细（敏感薪资数据）：按「员工 × 明细项/调整项」摊平，
+   * 复用 getRunDetails 的数据范围校验，并统一加导出水印。
+   */
+  async exportRunDetails(runId: number, userId: number): Promise<Buffer> {
+    const { run, employees } = await this.getRunDetails(runId, userId);
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet(`${run.month}明细`);
+    sheet.columns = [
+      { header: '工号', key: 'employeeNo', width: 14 },
+      { header: '姓名', key: 'name', width: 14 },
+      { header: '类型', key: 'type', width: 10 },
+      { header: '工资项', key: 'itemName', width: 22 },
+      { header: '金额', key: 'amount', width: 14 },
+    ];
+    for (const e of employees) {
+      for (const item of e.items) {
+        sheet.addRow({
+          employeeNo: e.employee.employeeNo,
+          name: e.employee.name,
+          type: '工资项',
+          itemName: item.name,
+          amount: item.amount,
+        });
+      }
+      for (const adj of e.adjustments) {
+        sheet.addRow({
+          employeeNo: e.employee.employeeNo,
+          name: e.employee.name,
+          type: '调整项',
+          itemName: adj.reason || adj.itemCode,
+          amount: adj.amount,
+        });
+      }
+    }
+    sheet.getRow(1).font = { bold: true };
+    sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+    const exporter = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        realName: true,
+        username: true,
+        employees: { select: { employeeNo: true }, take: 1 },
+      },
+    });
+    applyExcelWatermark(workbook, {
+      exporterName: exporter?.realName || exporter?.username || `用户${userId}`,
+      exporterEmployeeNo: exporter?.employees?.[0]?.employeeNo ?? null,
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(buffer as any);
+  }
+
   async confirmRun(runId: number, userId: number, checkedEmployeeIds?: number[]) {
     return this.lockService.withLock(`payroll:confirm:${runId}`, LOCK_TTL_MS, async () => {
       if (!checkedEmployeeIds || checkedEmployeeIds.length < 3) {
@@ -524,15 +582,20 @@ export class PayrollService {
             where: { runId },
             select: { employee: { select: { userId: true } } },
           });
-          for (const p of payslips) {
-            const userId = p.employee?.userId;
-            if (!userId) continue;
-            // C8：单条通知投递失败重试，全部失败只留痕，不拖垮整批发布
+          const userIds = Array.from(
+            new Set(
+              payslips
+                .map((p: any) => p.employee?.userId)
+                .filter((id: any): id is number => typeof id === 'number' && id > 0),
+            ),
+          );
+          if (userIds.length > 0) {
+            // C8：批量通知投递失败重试，全部失败只留痕，不拖垮整批发布；
+            // 一次 createMany 替代逐人 create（避免 150 人 = 300 次数据库往返）
             await this.deliverWithRetry(
-              `工资条发布通知 run=${runId} userId=${userId}`,
+              `工资条发布通知 run=${runId} users=${userIds.length}`,
               () =>
-                this.notificationService.create({
-                  userId,
+                this.notificationService.createMany(userIds, {
                   title: '工资条已发布',
                   content: `您${run.month}月的工资条已发布，请前往工资条页面查看`,
                   type: 'payslip',

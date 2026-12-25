@@ -2,7 +2,7 @@ import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import '@testing-library/jest-dom';
 import ScheduleCalendarPage from '@/features/attendance/pages/schedule-calendar';
 import { attendanceApi } from '@/services/attendance';
-import { exportToExcel } from '@/lib/excel';
+import { downloadBlob } from '@/lib/download';
 import { clearDataCache } from '@/hooks/use-cached-data';
 import { Message, Modal } from '@arco-design/web-react';
 import * as XLSX from 'xlsx';
@@ -27,6 +27,9 @@ jest.mock('@/services/attendance', () => ({
     updateSchedule: jest.fn(),
     deleteSchedule: jest.fn(),
     batchDeleteSchedules: jest.fn(),
+    getAttendanceGroups: jest.fn(),
+    batchScheduleByGroup: jest.fn(),
+    exportSchedules: jest.fn(),
   },
 }));
 
@@ -35,8 +38,8 @@ jest.mock('@/components/EmployeeSelect', () => ({
   default: () => <div data-testid="employee-select" />,
 }));
 
-jest.mock('@/lib/excel', () => ({
-  exportToExcel: jest.fn(() => true),
+jest.mock('@/lib/download', () => ({
+  downloadBlob: jest.fn(),
 }));
 
 jest.mock('xlsx', () => ({
@@ -112,7 +115,16 @@ jest.mock('@arco-design/web-react', () => ({
     { confirm: jest.fn() },
   ),
   Tag: ({ children }: any) => <span>{children}</span>,
-  DatePicker: Object.assign(() => <div />, { MonthPicker: () => <div /> }),
+  DatePicker: Object.assign(() => <div />, {
+    MonthPicker: () => <div />,
+    RangePicker: ({ value, onChange }: any) => (
+      <input
+        data-testid="group-range-picker"
+        value={Array.isArray(value) ? value.join(',') : value ?? ''}
+        onChange={(e) => onChange?.(e.target.value.split(','))}
+      />
+    ),
+  }),
   Spin: ({ children }: any) => <div>{children}</div>,
   Message: { success: jest.fn(), error: jest.fn(), warning: jest.fn(), info: jest.fn() },
   Space: ({ children }: any) => <div>{children}</div>,
@@ -171,6 +183,11 @@ describe('ScheduleCalendarPage（排班日历）', () => {
       },
     });
     (attendanceApi.getLeaveList as jest.Mock).mockResolvedValue(EMPTY_LEAVES);
+    (attendanceApi.getAttendanceGroups as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: { list: [], total: 0 },
+    });
+    (attendanceApi.exportSchedules as jest.Mock).mockResolvedValue(new Blob(['x']));
   });
 
   it('有 attendance:manage 时导入/新增排班按钮渲染', async () => {
@@ -313,10 +330,38 @@ describe('ScheduleCalendarPage（排班日历）', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '张' } });
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
 
-    await waitFor(() => expect(exportToExcel).toHaveBeenCalled());
-    const rows = (exportToExcel as jest.Mock).mock.calls[0][3] as { emp?: { name?: string } }[];
-    expect(rows).toHaveLength(1);
-    expect(rows[0].emp?.name).toBe('张三');
+    await waitFor(() => expect(attendanceApi.exportSchedules).toHaveBeenCalled());
+    expect(attendanceApi.exportSchedules).toHaveBeenCalledWith({
+      startDate: D1,
+      endDate: DLAST,
+      departmentId: undefined,
+      keyword: '张',
+    });
+    await waitFor(() => expect(downloadBlob).toHaveBeenCalled());
+  });
+
+  it('切换周视图只请求并渲染 7 天，降低大表渲染压力', async () => {
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '周视图' }));
+
+    await waitFor(() => expect(attendanceApi.getScheduleMatrix).toHaveBeenCalledTimes(2));
+    const call = (attendanceApi.getScheduleMatrix as jest.Mock).mock.calls[1][0];
+    const diffDays = Math.round(
+      (new Date(call.endDate).getTime() - new Date(call.startDate).getTime()) / 86_400_000,
+    );
+    expect(diffDays).toBe(6);
+    // 1 列员工 + 7 天
+    await waitFor(() => expect(screen.getAllByRole('columnheader')).toHaveLength(8));
+  });
+
+  it('点击按考勤组排班打开弹窗', async () => {
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '按考勤组排班' }));
+    expect(screen.getByText('排班星期')).toBeInTheDocument();
   });
 
   it('概览统计按当前筛选计算：员工数 / 已排班 / 请假 / 覆盖率', async () => {
@@ -622,6 +667,35 @@ describe('ScheduleCalendarPage（排班日历）', () => {
       ),
     );
     expect(attendanceApi.batchCreateSchedule).not.toHaveBeenCalled();
+  });
+
+  it('导入成功但月报已确认导致日报未重算时，明确提示用户', async () => {
+    (XLSX.read as jest.Mock).mockReturnValue({ SheetNames: ['S'], Sheets: { S: {} } });
+    (XLSX.utils.sheet_to_json as jest.Mock).mockReturnValue([
+      { 工号: 'E001', 日期: D1, 班次: '早班' },
+    ]);
+    (Modal.confirm as jest.Mock).mockImplementation(({ onOk }: any) => onOk?.());
+    (attendanceApi.batchCreateSchedule as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: { count: 1, recalcSkipped: 1 },
+    });
+
+    render(<ScheduleCalendarPage />);
+    await waitFor(() => expect(screen.getByTestId('calendar-table')).toBeInTheDocument());
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['x'], 'schedule.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: () => Promise.resolve(new ArrayBuffer(0)),
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(attendanceApi.batchCreateSchedule).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(Message.warning).toHaveBeenCalledWith(expect.stringContaining('1 条日报未重算')),
+    );
   });
 });
 

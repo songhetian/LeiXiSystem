@@ -15,12 +15,14 @@ const mockPrisma: any = {
   },
   notification: {
     count: jest.fn(),
+    findMany: jest.fn(),
   },
 };
 
 const mockNotificationService: any = {
   create: jest.fn(),
   createMany: jest.fn(),
+  createManyPersonalized: jest.fn(async (items: any[]) => ({ count: items.length })),
 };
 
 const mockSettingsService: any = {
@@ -32,6 +34,7 @@ describe('ApprovalReminderService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPrisma.notification.findMany.mockResolvedValue([]);
     service = new ApprovalReminderService(
       mockPrisma,
       mockNotificationService,
@@ -48,7 +51,7 @@ describe('ApprovalReminderService', () => {
 
       expect(result.remindedCount).toBe(0);
       expect(result.instanceCount).toBe(0);
-      expect(mockNotificationService.create).not.toHaveBeenCalled();
+      expect(mockNotificationService.createManyPersonalized).not.toHaveBeenCalled();
     });
 
     it('应扫描超时审批并给角色节点的审批人发送提醒', async () => {
@@ -81,9 +84,11 @@ describe('ApprovalReminderService', () => {
 
       expect(result.remindedCount).toBe(2);
       expect(result.instanceCount).toBe(2);
-      expect(mockNotificationService.create).toHaveBeenCalledTimes(2);
+      expect(mockNotificationService.createManyPersonalized).toHaveBeenCalledTimes(1);
+      const items = mockNotificationService.createManyPersonalized.mock.calls[0][0];
+      expect(items).toHaveLength(2);
 
-      const callArgs = mockNotificationService.create.mock.calls[0][0];
+      const callArgs = items[0];
       expect(callArgs.type).toBe('approval_overdue');
       expect(callArgs.title).toContain('1 条审批已超时');
       expect(callArgs.content).toContain('报销申请-差旅费');
@@ -161,8 +166,8 @@ describe('ApprovalReminderService', () => {
         where: { id: 5 },
         select: { manager: { select: { userId: true } } },
       });
-      expect(mockNotificationService.create).toHaveBeenCalledWith(
-        expect.objectContaining({ userId: 501 }),
+      expect(mockNotificationService.createManyPersonalized).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ userId: 501 })]),
       );
     });
 
@@ -195,7 +200,7 @@ describe('ApprovalReminderService', () => {
       const result = await service.checkOverdueAndNotify();
 
       expect(result.remindedCount).toBe(0);
-      expect(mockNotificationService.create).not.toHaveBeenCalled();
+      expect(mockNotificationService.createManyPersonalized).not.toHaveBeenCalled();
     });
 
     it('应给「申请人」节点的审批人（申请人本人）发送提醒', async () => {
@@ -229,8 +234,8 @@ describe('ApprovalReminderService', () => {
 
       expect(result.remindedCount).toBe(1);
       expect(result.instanceCount).toBe(1);
-      expect(mockNotificationService.create).toHaveBeenCalledWith(
-        expect.objectContaining({ userId: 77 }),
+      expect(mockNotificationService.createManyPersonalized).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ userId: 77 })]),
       );
     });
 
@@ -272,12 +277,53 @@ describe('ApprovalReminderService', () => {
         },
       ]);
       mockPrisma.userRole.findMany.mockResolvedValue([{ userId: 301 }]);
-      mockPrisma.notification.count.mockResolvedValue(1);
+      mockPrisma.notification.findMany.mockResolvedValue([{ userId: 301 }]);
 
       const result = await service.checkOverdueAndNotify();
 
       expect(result.remindedCount).toBe(0);
-      expect(mockNotificationService.create).not.toHaveBeenCalled();
+      expect(mockNotificationService.createManyPersonalized).not.toHaveBeenCalled();
+    });
+
+    it('同一轮多条审批只查一次审批人与今日已提醒状态（避免 N+1）', async () => {
+      const now = new Date();
+      const fourDaysAgo = new Date(now.getTime() - 4 * 24 * 60 * 60 * 1000);
+      mockSettingsService.get.mockRejectedValue(new Error('not found'));
+      mockPrisma.approvalInstance.findMany.mockResolvedValue([
+        {
+          id: 1,
+          title: '报销申请-差旅费',
+          status: 'pending',
+          currentNodeKey: 'node1',
+          createdAt: fourDaysAgo,
+          records: [
+            { id: 1, nodeKey: 'node1', status: 'pending', node: { id: 1, type: 'role', roleCode: 'manager' } },
+          ],
+        },
+        {
+          id: 2,
+          title: '请假申请-年假',
+          status: 'pending',
+          currentNodeKey: 'node1',
+          createdAt: fourDaysAgo,
+          records: [
+            { id: 2, nodeKey: 'node1', status: 'pending', node: { id: 1, type: 'role', roleCode: 'manager' } },
+          ],
+        },
+      ]);
+      mockPrisma.userRole.findMany.mockResolvedValue([{ userId: 101 }]);
+      mockNotificationService.create.mockResolvedValue({ id: 1 });
+
+      const result = await service.checkOverdueAndNotify();
+
+      expect(result.remindedCount).toBe(1);
+      expect(mockPrisma.userRole.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.notification.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.notification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ userId: { in: [101] } }),
+        }),
+      );
     });
 
     it('应从系统设置读取超期天数', async () => {
@@ -337,7 +383,7 @@ describe('ApprovalReminderService', () => {
       expect(result.remindedCount).toBe(1);
       expect(result.instanceCount).toBe(7);
 
-      const callArgs = mockNotificationService.create.mock.calls[0][0];
+      const callArgs = mockNotificationService.createManyPersonalized.mock.calls[0][0][0];
       expect(callArgs.title).toContain('7 条审批已超时');
       expect(callArgs.content).toContain('...等 7 条审批');
     });

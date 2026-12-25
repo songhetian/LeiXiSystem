@@ -3,16 +3,19 @@
 // - HttpException：取异常 status 为 HTTP 状态；业务码取 payload.code
 // - 业务码被误写成 HTTP 状态（如 422）→ 归位为通用校验码 4000 / 服务器码 5000
 // - 未知错误：500 + 5000，不向客户端泄露内部信息（服务端 console.error 留痕）
-import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common';
-import { FastifyReply } from 'fastify';
+import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus, Logger, Optional } from '@nestjs/common';
+import { FastifyReply, FastifyRequest } from 'fastify';
 import { ERROR_CODES, ErrorCode } from '../error-codes';
 import { messageOf } from '../error-messages';
+import { AlertService } from '../alert.service';
 
 const HTTP_STATUS_CODES = new Set([400, 401, 403, 404, 409, 422, 429, 500]);
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private static readonly logger = new Logger(AllExceptionsFilter.name);
+
+  constructor(@Optional() private readonly alertService?: AlertService) {}
 
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
@@ -59,6 +62,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message = detail ? `${canonical}（${detail}）` : canonical;
     } else if (!message) {
       message = code === ERROR_CODES.INTERNAL_ERROR ? '服务器内部错误' : '请求失败';
+    }
+
+    // 错误监控告警：5xx 统一上报（未配置 webhook 时静默跳过，不阻塞响应）
+    if (status >= 500 && this.alertService) {
+      const req = ctx.getRequest<FastifyRequest>();
+      const rawMessage = exception instanceof Error ? exception.message : String(exception);
+      void this.alertService
+        .notifyServerError({
+          message: rawMessage,
+          stack: exception instanceof Error ? exception.stack : undefined,
+          method: req?.method,
+          path: req?.url,
+          status,
+        })
+        .catch(() => undefined);
     }
 
     reply.status(status).send({ code, message, data: null } as {

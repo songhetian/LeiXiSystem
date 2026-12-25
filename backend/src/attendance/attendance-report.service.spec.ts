@@ -14,6 +14,7 @@ function createMockPrisma() {
     leaveRecord: { findMany: jest.fn().mockResolvedValue([]) },
     overtimeRecord: { findMany: jest.fn().mockResolvedValue([]) },
     holiday: { findMany: jest.fn().mockResolvedValue([]) },
+    user: { findUnique: jest.fn().mockResolvedValue(null) },
   } as any;
 }
 
@@ -385,6 +386,34 @@ describe('AttendanceReportService - 公司考勤报表导出', () => {
     expect(lateRow!.getCell(10).fill).toMatchObject({ fgColor: { argb: 'FFFFF0D9' } });
     expect(adminRow).not.toBeNull();
     expect(adminRow!.getCell(10).fill).toMatchObject({ fgColor: { argb: 'FFEFE8FF' } });
+  });
+
+  it('导出文件带水印：顶部说明 + 页眉页脚 + 打印背景水印，含导出人姓名/工号与导出时间', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      realName: '管理员',
+      username: 'admin',
+      employees: [{ employeeNo: 'ABCD2345' }],
+    });
+    prisma.employee.findMany.mockResolvedValue([]);
+
+    const buffer = await service.exportCompanyAttendance({
+      startDate: '2026-12-07',
+      endDate: '2026-12-07',
+      userId: 9,
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as any);
+
+    for (const ws of wb.worksheets) {
+      // 顶部说明行
+      expect(String(ws.getRow(1).getCell(1).value)).toContain('内部资料｜导出人：管理员（ABCD2345）｜导出时间：');
+      // 页眉页脚
+      expect(ws.headerFooter.oddHeader).toContain('内部资料｜导出人：管理员（ABCD2345）');
+      expect(ws.headerFooter.oddFooter).toContain('内部资料 严禁外传');
+      // 打印背景水印（imageId 从 0 开始，0 也是有效值）
+      expect(Number.isInteger(Number(ws.getBackgroundImageId()))).toBe(true);
+      expect(ws.getBackgroundImageId()).not.toBeUndefined();
+    }
   });
 
   it('日期参数缺失或非法 → 400', async () => {

@@ -30,13 +30,13 @@ import {
   type LeaveRecord,
   type ScheduleCreateDto,
   type ScheduleMatrixEmployee,
+  type AttendanceGroup,
 } from '@/services/attendance';
 import { useDepartments } from '@/hooks/use-departments';
 import {
   planBatchApply,
   parseScheduleImportRows,
   batchConfirmMessage,
-  filterSchedulesForEmployees,
   summarizeImport,
   formatBatchFailure,
   mergeUpsertItems,
@@ -45,9 +45,10 @@ import {
 import { buildShiftLabels, shortShiftName } from '@/features/attendance/lib/shift-label';
 import { pruneOverrides, scheduleKeys } from '@/features/attendance/lib/schedule-overrides';
 import { usePermission } from '@/hooks/use-permission';
-import { exportToExcel } from '@/lib/excel';
+import { downloadBlob } from '@/lib/download';
 import { fullDayLeaveKeys, leaveDateKeys } from '@/lib/leave-days';
 import { getContrastColor } from '@/lib/contrast';
+import { formatDate as formatDateTz, getTzParts } from '@/lib/format';
 import LoaderDots from '@/components/LoaderDots';
 import {
   ScheduleCell,
@@ -60,6 +61,8 @@ import {
 const { Text } = Typography;
 
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
+/** 排班表每页渲染人数：避免 150 人 × 31 天一次渲染 4650 个单元格 */
+const EMPLOYEE_PAGE_SIZE = 50;
 
 /** 印章值：数字 = 班次 ID，'clear' = 清除排班 */
 type StampValue = number | 'clear';
@@ -117,7 +120,7 @@ function batchResultMessage(plan: BatchPlan, stamp: StampValue): string {
 /** 日报重算被跳过（当月月报已确认等）时明确提示，不能静默——用户会以为日报已同步 */
 function warnRecalcSkipped(n?: number) {
   if (n && n > 0) {
-    Message.warning(`有 ${n} 天的日报未重算（当月月报已确认），请先撤销月报确认后再修改排班`);
+    Message.warning(`有 ${n} 条日报未重算（当月月报已确认），请先撤销月报确认后再修改排班`);
   }
 }
 
@@ -135,6 +138,21 @@ function getDaysInMonth(year: number, month0: number): number {
   return new Date(year, month0 + 1, 0).getDate();
 }
 
+/** YYYY-MM-DD 加/减天数（UTC 计算，避免夏令时/本地时区影响） */
+function addDaysStr(dateStr: string, delta: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+/** 所在周的周一（周一为一周第一天） */
+function mondayOf(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const day = dt.getUTCDay();
+  return addDaysStr(dateStr, day === 0 ? -6 : 1 - day);
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -145,19 +163,29 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function dateOnly(s?: string): string {
   if (!s) return '';
   if (DATE_RE.test(s)) return s;
-  const d = new Date(s);
-  if (isNaN(d.getTime())) return s;
-  return fmtDate(d.getFullYear(), d.getMonth(), d.getDate());
+  // 后端 workDate 是 UTC 午夜；按北京时间折算，避免非东八区浏览器把日期算到前一天
+  return formatDateTz(s, 'YYYY-MM-DD', s);
 }
 
 export default function ScheduleCalendarPage() {
   const { can } = usePermission();
   const canManage = can('attendance:manage');
 
-  // 月份视图（year + month0）
-  const today = useMemo(() => new Date(), []);
+  // 月份视图（year + month0）：「今天」按北京时间判定，与后端业务日一致
+  const today = useMemo(() => {
+    const p = getTzParts(new Date());
+    return new Date(Number(p.Y), Number(p.M) - 1, Number(p.D), 12);
+  }, []);
+  const todayStr = useMemo(
+    () => fmtDate(today.getFullYear(), today.getMonth(), today.getDate()),
+    [today],
+  );
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth());
+  // 月视图渲染整月（150 人 × 31 天 = 4650 格），周视图只渲染 7 天，降低大表渲染压力
+  const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
+  const [weekStart, setWeekStart] = useState(() => mondayOf(todayStr));
+  const [employeePage, setEmployeePage] = useState(1);
 
   // 基础数据
   const { departments } = useDepartments();
@@ -183,6 +211,15 @@ export default function ScheduleCalendarPage() {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [importing, setImporting] = useState(false);
 
+  // 按考勤组批量排班弹窗
+  const [groupModalVisible, setGroupModalVisible] = useState(false);
+  const [groupSubmitting, setGroupSubmitting] = useState(false);
+  const [groupId, setGroupId] = useState<number | undefined>(undefined);
+  const [groupShiftId, setGroupShiftId] = useState<number | undefined>(undefined);
+  const [groupStart, setGroupStart] = useState('');
+  const [groupEnd, setGroupEnd] = useState('');
+  const [groupWeekdays, setGroupWeekdays] = useState<number[]>([1, 2, 3, 4, 5]);
+
   // 单格写入成功后的本地乐观值：key = `${employeeId}_${dateStr}`，null 表示该格已清除。
   // 避免每点一格就整表重新拉取（大表 + 全量请求会让表格反复闪 loading）。
   const [overrides, setOverrides] = useState<Record<string, Schedule | null>>({});
@@ -203,11 +240,14 @@ export default function ScheduleCalendarPage() {
     () => fmtDate(viewYear, viewMonth, daysInMonth),
     [viewYear, viewMonth, daysInMonth],
   );
+  // 当前视图实际覆盖的日期范围：月视图=整月，周视图=周一到周日
+  const rangeStart = viewMode === 'week' ? weekStart : monthStart;
+  const rangeEnd = viewMode === 'week' ? addDaysStr(weekStart, 6) : monthEnd;
 
-  // 月度排班矩阵：后端 /schedules/matrix 一次返回部门在职员工 + 区间内全部排班。
+  // 排班矩阵：后端 /schedules/matrix 一次返回部门在职员工 + 区间内全部排班。
   // 不再用 /employees + /schedules 分页拼装——它们的 pageSize 上限（100 / 200）
   // 会在人多的公司里静默截断，导致日历缺格，点击“空”格实际会覆盖已有排班。
-  const matrixKey = `attendance:schedule-matrix:${selectedDeptId ?? 'all'}:${monthStart}:${monthEnd}`;
+  const matrixKey = `attendance:schedule-matrix:${selectedDeptId ?? 'all'}:${rangeStart}:${rangeEnd}`;
   const {
     data: matrix,
     loading: matrixLoading,
@@ -218,8 +258,8 @@ export default function ScheduleCalendarPage() {
     async () => {
       const res = await attendanceApi.getScheduleMatrix({
         departmentId: selectedDeptId,
-        startDate: monthStart,
-        endDate: monthEnd,
+        startDate: rangeStart,
+        endDate: rangeEnd,
       });
       if (res.code !== 0 || !res.data) throw new Error(res.message || '排班数据加载失败');
       return { employees: res.data.employees, schedules: res.data.schedules };
@@ -249,9 +289,20 @@ export default function ScheduleCalendarPage() {
     error: leavesError,
     revalidate: revalidateLeaves,
   } = useCachedData<LeaveRecord[]>(
-    `attendance:leaves-approved:${monthStart}:${monthEnd}`,
-    () => fetchApprovedLeaves(monthStart, monthEnd),
+    `attendance:leaves-approved:${rangeStart}:${rangeEnd}`,
+    () => fetchApprovedLeaves(rangeStart, rangeEnd),
   );
+
+  // 按考勤组批量排班需要考勤组列表（只取启用中的组）
+  const { data: groupsData } = useCachedData<AttendanceGroup[]>(
+    'attendance:groups:active',
+    async () => {
+      const res = await attendanceApi.getAttendanceGroups({ status: 'active' });
+      if (res.code === 0 && res.data) return res.data.list;
+      throw new Error('考勤组加载失败');
+    },
+  );
+  const activeGroups = groupsData ?? EMPTY;
 
   const employees = matrix?.employees ?? EMPTY;
   const shifts = shiftsData ?? EMPTY;
@@ -275,9 +326,58 @@ export default function ScheduleCalendarPage() {
     );
   }, [employees, keyword]);
 
+  // 当前视图的列（月视图=整月 1..N，周视图=7 天），含周末/今天标记
+  const viewDays = useMemo(() => {
+    if (viewMode === 'week') {
+      return Array.from({ length: 7 }, (_, i) => {
+        const dateStr = addDaysStr(rangeStart, i);
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const weekday = new Date(y, m - 1, d, 12).getDay();
+        return {
+          dateStr,
+          day: d,
+          dayIndex: i + 1,
+          weekday,
+          isWeekend: weekday === 0 || weekday === 6,
+          isToday: dateStr === todayStr,
+        };
+      });
+    }
+    const list = [];
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = fmtDate(viewYear, viewMonth, day);
+      const weekday = new Date(viewYear, viewMonth, day, 12).getDay();
+      list.push({
+        dateStr,
+        day,
+        dayIndex: day,
+        weekday,
+        isWeekend: weekday === 0 || weekday === 6,
+        isToday: dateStr === todayStr,
+      });
+    }
+    return list;
+  }, [viewMode, rangeStart, daysInMonth, viewYear, viewMonth, todayStr]);
+
+  // 大表分页渲染：150 人 × 31 天全量渲染约 4650 格，按 50 人/页降到约 1550 格；
+  // 表头批量操作/导出/统计仍作用于「当前筛选的全部员工」，不受分页影响。
+  const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / EMPLOYEE_PAGE_SIZE));
+  const currentPage = Math.min(employeePage, totalPages);
+  const pagedEmployees = useMemo(
+    () =>
+      filteredEmployees.slice(
+        (currentPage - 1) * EMPLOYEE_PAGE_SIZE,
+        currentPage * EMPLOYEE_PAGE_SIZE,
+      ),
+    [filteredEmployees, currentPage],
+  );
+  useEffect(() => {
+    setEmployeePage(1);
+  }, [keyword, selectedDeptId, viewMode, rangeStart]);
+
   // 员工被搜索条件筛掉时，记录的活动格可能越界，渲染前统一夹到合法范围
-  const focusRow = Math.min(activeCell.row, Math.max(0, filteredEmployees.length - 1));
-  const focusCol = Math.min(activeCell.col, daysInMonth - 1);
+  const focusRow = Math.min(activeCell.row, Math.max(0, pagedEmployees.length - 1));
+  const focusCol = Math.min(activeCell.col, Math.max(0, viewDays.length - 1));
 
   const shiftById = useMemo(() => {
     const m = new Map<number, Shift>();
@@ -348,13 +448,13 @@ export default function ScheduleCalendarPage() {
     leaveMap.forEach((_v, key) => {
       if (visible.has(empIdOf(key))) leave += 1;
     });
-    const cells = filteredEmployees.length * daysInMonth;
+    const cells = filteredEmployees.length * viewDays.length;
     return {
       scheduled,
       leave,
       rate: cells > 0 ? Math.round((scheduled / cells) * 100) : 0,
     };
-  }, [filteredEmployees, scheduleMap, leaveMap, daysInMonth]);
+  }, [filteredEmployees, scheduleMap, leaveMap, viewDays.length]);
 
   // 进入页面默认查看全部部门（selectedDeptId 为 undefined），
   // 不再自动选中部门列表第一项——那会让人误以为公司只有这一个部门的人。
@@ -411,35 +511,93 @@ export default function ScheduleCalendarPage() {
     await Promise.all([revalidateMatrix(), revalidateLeaves(), revalidateShifts()]);
   }, [revalidateMatrix, revalidateLeaves, revalidateShifts]);
 
-  /** 导出当月排班明细到 Excel：范围跟随当前筛选（部门 + 搜索词） */
+  /** 导出当前视图排班明细：走后端生成带水印 Excel，并写入导出审计日志 */
   const handleExport = useCallback(async () => {
-    const empById = new Map<number, ScheduleMatrixEmployee>();
-    employees.forEach((e) => empById.set(e.id, e));
     const visibleIds = new Set(filteredEmployees.map((e) => e.id));
-    // 用 scheduleMap 而不是原始 schedules：导出结果与日历上看到的一致（含本地乐观写入）
-    const rows = filterSchedulesForEmployees(Array.from(scheduleMap.values()), visibleIds).map(
-      (s) => ({
-        emp: empById.get(s.employeeId) ?? s.employee,
-        shift: s.shift,
-        workDate: dateOnly(s.workDate),
-      }),
-    );
-    if (!(await exportToExcel(
-      `排班_${viewYear}年${viewMonth + 1}月.xlsx`,
-      '排班',
-      [
-        { title: '工号', value: (r) => r.emp?.employeeNo ?? '' },
-        { title: '姓名', value: (r) => r.emp?.name ?? '' },
-        { title: '日期', dataIndex: 'workDate' },
-        { title: '班次', value: (r) => r.shift?.name ?? '' },
-        { title: '班次时间', value: (r) => (r.shift ? `${r.shift.startTime}-${r.shift.endTime}${r.shift.isNextDay ? ' 次日' : ''}` : '') },
-        { title: '颜色', value: (r) => r.shift?.color ?? '' },
-      ],
-      rows,
-    ))) {
+    const hasVisible = Array.from(scheduleMap.values()).some((s) => visibleIds.has(s.employeeId));
+    if (!hasVisible) {
       Message.info('当前筛选范围暂无排班数据');
+      return;
     }
-  }, [scheduleMap, employees, filteredEmployees, viewYear, viewMonth]);
+    try {
+      const blob = await attendanceApi.exportSchedules({
+        startDate: rangeStart,
+        endDate: rangeEnd,
+        departmentId: selectedDeptId,
+        keyword: keyword.trim() || undefined,
+      });
+      const fileName =
+        viewMode === 'week'
+          ? `排班_${rangeStart}_${rangeEnd}.xlsx`
+          : `排班_${viewYear}年${viewMonth + 1}月.xlsx`;
+      downloadBlob(blob, fileName);
+    } catch (e) {
+      notifyError(e, '导出失败');
+    }
+  }, [
+    scheduleMap,
+    filteredEmployees,
+    rangeStart,
+    rangeEnd,
+    selectedDeptId,
+    keyword,
+    viewMode,
+    viewYear,
+    viewMonth,
+  ]);
+
+  /** 打开「按考勤组批量排班」弹窗 */
+  const openGroupModal = useCallback(() => {
+    setGroupStart(rangeStart);
+    setGroupEnd(rangeEnd);
+    setGroupWeekdays([1, 2, 3, 4, 5]);
+    setGroupShiftId(undefined);
+    setGroupModalVisible(true);
+  }, [rangeStart, rangeEnd]);
+
+  /** 提交按考勤组批量排班 */
+  const handleGroupBatch = useCallback(async () => {
+    if (!groupId) {
+      Message.error('请选择考勤组');
+      return;
+    }
+    if (!groupStart || !groupEnd) {
+      Message.error('请选择日期区间');
+      return;
+    }
+    if (groupEnd < groupStart) {
+      Message.error('结束日期不能早于开始日期');
+      return;
+    }
+    if (groupWeekdays.length === 0) {
+      Message.error('请至少选择一个星期');
+      return;
+    }
+    setGroupSubmitting(true);
+    try {
+      const res = await attendanceApi.batchScheduleByGroup({
+        groupId,
+        shiftId: groupShiftId,
+        startDate: groupStart,
+        endDate: groupEnd,
+        weekdays: [...groupWeekdays].sort((a, b) => a - b),
+      });
+      if (res.code !== 0) {
+        notifyError(res, '批量排班失败');
+        return;
+      }
+      Message.success(
+        `已为 ${res.data?.employees ?? 0} 名员工生成 ${res.data?.count ?? 0} 条排班`,
+      );
+      warnRecalcSkipped(res.data?.recalcSkipped);
+      setGroupModalVisible(false);
+      await refetch();
+    } catch (e) {
+      notifyError(e, '批量排班失败');
+    } finally {
+      setGroupSubmitting(false);
+    }
+  }, [groupId, groupShiftId, groupStart, groupEnd, groupWeekdays, refetch]);
 
   /** 触发文件选择框 */
   const handleImport = useCallback(() => {
@@ -506,12 +664,13 @@ export default function ScheduleCalendarPage() {
             summary.toOverwrite > 0 ? `，覆盖 ${summary.toOverwrite} 条` : ''
           }`,
         );
+        warnRecalcSkipped(res.data?.recalcSkipped);
         if (errors.length) {
           Message.warning(`忽略 ${errors.length} 条无效数据：${errors.slice(0, 3).join('；')}`);
         }
         await refetch();
-      } catch {
-        Message.error('导入失败，请检查文件格式');
+      } catch (e) {
+        notifyError(e, '导入失败，请检查文件格式');
       } finally {
         setImporting(false);
       }
@@ -579,7 +738,7 @@ export default function ScheduleCalendarPage() {
       bind();
     }
     return cleanup;
-  }, [syncHScroll, getHScrollEl, throttledSyncHScroll, daysInMonth, filteredEmployees.length]);
+  }, [syncHScroll, getHScrollEl, throttledSyncHScroll, viewDays.length, pagedEmployees.length]);
 
   /** 固定长条：按比例(0~1)跳转到表格横向位置 */
   const handleHSeek = useCallback(
@@ -595,25 +754,56 @@ export default function ScheduleCalendarPage() {
 
   // ============ 月份导航 ============
 
+  // 不在 setState updater 里调用另一个 setState：StrictMode 下 updater 会执行两次，
+  // 跨年切换月份时年份会被连减/连加两次。
   const goPrevMonth = useCallback(() => {
-    setViewMonth((m: number) => {
-      if (m === 0) {
-        setViewYear((y: number) => y - 1);
-        return 11;
-      }
-      return m - 1;
-    });
-  }, []);
+    if (viewMode === 'week') {
+      const nextStart = addDaysStr(weekStart, -7);
+      const [y, m] = nextStart.split('-').map(Number);
+      setWeekStart(nextStart);
+      setViewYear(y);
+      setViewMonth(m - 1);
+      return;
+    }
+    if (viewMonth === 0) {
+      setViewMonth(11);
+      setViewYear(viewYear - 1);
+    } else {
+      setViewMonth(viewMonth - 1);
+    }
+  }, [viewMode, weekStart, viewMonth, viewYear]);
 
   const goNextMonth = useCallback(() => {
-    setViewMonth((m: number) => {
-      if (m === 11) {
-        setViewYear((y: number) => y + 1);
-        return 0;
+    if (viewMode === 'week') {
+      const nextStart = addDaysStr(weekStart, 7);
+      const [y, m] = nextStart.split('-').map(Number);
+      setWeekStart(nextStart);
+      setViewYear(y);
+      setViewMonth(m - 1);
+      return;
+    }
+    if (viewMonth === 11) {
+      setViewMonth(0);
+      setViewYear(viewYear + 1);
+    } else {
+      setViewMonth(viewMonth + 1);
+    }
+  }, [viewMode, weekStart, viewMonth, viewYear]);
+
+  const switchViewMode = useCallback(
+    (mode: 'month' | 'week') => {
+      if (mode === viewMode) return;
+      if (mode === 'week') {
+        const base =
+          viewYear === today.getFullYear() && viewMonth === today.getMonth()
+            ? todayStr
+            : monthStart;
+        setWeekStart(mondayOf(base));
       }
-      return m + 1;
-    });
-  }, []);
+      setViewMode(mode);
+    },
+    [viewMode, viewYear, viewMonth, today, todayStr, monthStart],
+  );
 
   // ============ 排班写入 ============
 
@@ -684,12 +874,12 @@ export default function ScheduleCalendarPage() {
     [scheduleMap, blockedLeaveKeys, scheduleRevalidate],
   );
 
-  /** 批量操作：对某一天的全部（过滤后）员工应用印章 */
+  /** 批量操作：对某一天的全部（过滤后）员工应用印章；返回 false 表示取消或未生效 */
   const batchApplyDate = useCallback(
-    async (dateStr: string, stamp: StampValue) => {
+    async (dateStr: string, stamp: StampValue): Promise<boolean> => {
       if (filteredEmployees.length === 0) {
         Message.info('当前没有可排班的员工');
-        return;
+        return false;
       }
       // 请假日员工跳过、并统计跳过人数；计划与确认文案抽到纯函数里便于单测
       const plan = planBatchApply(
@@ -707,14 +897,14 @@ export default function ScheduleCalendarPage() {
             ? `无需变更（${plan.skippedOnLeave} 名员工当日请假，已跳过）`
             : '无需变更的排班',
         );
-        return;
+        return true;
       }
 
       // 清除/覆盖是破坏性操作，先让用户看到影响范围
       const confirmText = batchConfirmMessage(plan, dateStr, stamp);
       if (confirmText) {
         const ok = await confirmAction(stamp === 'clear' ? '清除当日排班' : '覆盖当日排班', confirmText);
-        if (!ok) return;
+        if (!ok) return false;
       }
 
       setBatchLoading(true);
@@ -760,8 +950,11 @@ export default function ScheduleCalendarPage() {
         }
         warnRecalcSkipped(recalcSkippedTotal);
         await refetch();
+        // 全部失败时保留弹窗，方便用户重试；有成功项则关闭
+        return failedLabels.length < tasks.length;
       } catch {
         Message.error('批量操作失败');
+        return false;
       } finally {
         setBatchLoading(false);
       }
@@ -830,17 +1023,16 @@ export default function ScheduleCalendarPage() {
   );
 
   const openCreateModal = useCallback(() => {
-    // 新增排班默认落到「今天」，但仅限当前查看的月份内；否则退回当月 1 号，
-    // 避免默认日期落在看不见的月份导致保存后日历毫无变化
-    const todayStr = fmtDate(today.getFullYear(), today.getMonth(), today.getDate());
+    // 新增排班默认落到「今天」，但仅限当前查看的范围内；否则退回范围第一天，
+    // 避免默认日期落在看不见的日期导致保存后日历毫无变化
     setModal({
       visible: true,
       source: 'create',
-      workDate: todayStr >= monthStart && todayStr <= monthEnd ? todayStr : monthStart,
+      workDate: todayStr >= rangeStart && todayStr <= rangeEnd ? todayStr : rangeStart,
       shiftId: undefined,
       existingId: null,
     });
-  }, [monthStart, monthEnd, today]);
+  }, [rangeStart, rangeEnd, todayStr]);
 
   const closeModal = useCallback(() => {
     setModal((m) => ({ ...m, visible: false }));
@@ -855,8 +1047,8 @@ export default function ScheduleCalendarPage() {
       }
       setModalLoading(true);
       try {
-        await batchApplyDate(modal.workDate, modal.shiftId);
-        closeModal();
+        const applied = await batchApplyDate(modal.workDate, modal.shiftId);
+        if (applied) closeModal();
       } finally {
         setModalLoading(false);
       }
@@ -936,8 +1128,8 @@ export default function ScheduleCalendarPage() {
     if (modal.source !== 'header') return;
     setModalLoading(true);
     try {
-      await batchApplyDate(modal.workDate, 'clear');
-      closeModal();
+      const applied = await batchApplyDate(modal.workDate, 'clear');
+      if (applied) closeModal();
     } finally {
       setModalLoading(false);
     }
@@ -956,19 +1148,19 @@ export default function ScheduleCalendarPage() {
           nextCol = Math.max(0, col - 1);
           break;
         case 'ArrowRight':
-          nextCol = Math.min(daysInMonth - 1, col + 1);
+          nextCol = Math.min(viewDays.length - 1, col + 1);
           break;
         case 'ArrowUp':
           nextRow = Math.max(0, row - 1);
           break;
         case 'ArrowDown':
-          nextRow = Math.min(filteredEmployees.length - 1, row + 1);
+          nextRow = Math.min(pagedEmployees.length - 1, row + 1);
           break;
         case 'Home':
           nextCol = 0;
           break;
         case 'End':
-          nextCol = daysInMonth - 1;
+          nextCol = viewDays.length - 1;
           break;
         default:
           return;
@@ -983,7 +1175,7 @@ export default function ScheduleCalendarPage() {
       // jsdom 未实现 scrollIntoView，这里做可选调用避免测试环境报错
       next?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     },
-    [daysInMonth, filteredEmployees.length],
+    [viewDays.length, pagedEmployees.length],
   );
 
   // 员工按 id 索引：单元格回调用 id 找 record，避免把 record 对象塞进 memo 的 props
@@ -1031,15 +1223,7 @@ export default function ScheduleCalendarPage() {
       },
     ];
 
-    for (let day = 1; day <= daysInMonth; day++) {
-      const dateObj = new Date(viewYear, viewMonth, day);
-      const dateStr = fmtDate(viewYear, viewMonth, day);
-      const weekday = dateObj.getDay();
-      const isWeekend = weekday === 0 || weekday === 6;
-      const isToday =
-        dateStr ===
-        fmtDate(today.getFullYear(), today.getMonth(), today.getDate());
-
+    for (const { dateStr, day, dayIndex, weekday, isWeekend, isToday } of viewDays) {
       cols.push({
         title: (
           <div className="flex flex-col items-center leading-tight">
@@ -1055,8 +1239,8 @@ export default function ScheduleCalendarPage() {
             </span>
           </div>
         ),
-        dataIndex: `d_${day}`,
-        key: `d_${day}`,
+        dataIndex: `d_${dayIndex}`,
+        key: `d_${dayIndex}`,
         width: 52,
         align: 'center',
         // 周末底色走**列级 className**（Arco 用 cs() 合并），不能用 onHeaderCell 的
@@ -1073,10 +1257,10 @@ export default function ScheduleCalendarPage() {
         onHeaderCell: () => ({
           onClick: () => handleHeaderClick(dateStr),
           // 表头也是操作入口：键盘可聚焦，Enter/空格等同点击（onHeaderCell 的属性会整体透传到 th）
-          tabIndex: canManage ? (day === activeHeadDay ? 0 : -1) : undefined,
+          tabIndex: canManage ? (dayIndex === activeHeadDay ? 0 : -1) : undefined,
           'aria-label': canManage ? `${dateStr} 对当前筛选的 ${filteredEmployees.length} 人批量排班` : undefined,
-          'data-cal-head': day,
-          onFocus: () => setActiveHeadDay(day),
+          'data-cal-head': dayIndex,
+          onFocus: () => setActiveHeadDay(dayIndex),
           onKeyDown: (e: ReactKeyboardEvent<HTMLTableCellElement>) => {
             if (!canManage) return;
             if (e.key === 'Enter' || e.key === ' ') {
@@ -1087,8 +1271,8 @@ export default function ScheduleCalendarPage() {
             }
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
-              const target = day + (e.key === 'ArrowRight' ? 1 : -1);
-              if (target < 1 || target > daysInMonth) return;
+              const target = dayIndex + (e.key === 'ArrowRight' ? 1 : -1);
+              if (target < 1 || target > viewDays.length) return;
               setActiveHeadDay(target);
               tableWrapRef.current
                 ?.querySelector<HTMLTableCellElement>(`[data-cal-head="${target}"]`)
@@ -1129,8 +1313,8 @@ export default function ScheduleCalendarPage() {
               employeeName={record.name}
               dateStr={dateStr}
               row={row}
-              col={day - 1}
-              focusable={row === focusRow && day - 1 === focusCol}
+              col={dayIndex - 1}
+              focusable={row === focusRow && dayIndex - 1 === focusCol}
               shiftName={schedule?.shift?.name}
               shiftColor={schedule?.shift?.color}
               shiftLabel={schedule ? shiftLabels.get(schedule.shiftId) : undefined}
@@ -1146,9 +1330,7 @@ export default function ScheduleCalendarPage() {
     }
     return cols;
   }, [
-    daysInMonth,
-    viewYear,
-    viewMonth,
+    viewDays,
     scheduleMap,
     shiftLabels,
     leaveMap,
@@ -1156,6 +1338,7 @@ export default function ScheduleCalendarPage() {
     stampMode,
     canManage,
     filteredEmployees.length,
+    pagedEmployees.length,
     focusRow,
     focusCol,
     activeHeadDay,
@@ -1177,7 +1360,7 @@ export default function ScheduleCalendarPage() {
               icon={<IconLeft />}
               onClick={goPrevMonth}
               disabled={matrixLoading}
-              aria-label="上一月"
+              aria-label={viewMode === 'week' ? '上一周' : '上一月'}
             />
             {/* 月份直选：翻十几个月时不用一格一格点箭头 */}
             <DatePicker.MonthPicker
@@ -1191,22 +1374,50 @@ export default function ScheduleCalendarPage() {
                 if (!y || !m) return;
                 setViewYear(y);
                 setViewMonth(m - 1);
+                if (viewMode === 'week') {
+                  const base =
+                    y === today.getFullYear() && m - 1 === today.getMonth()
+                      ? todayStr
+                      : `${y}-${pad2(m)}-01`;
+                  setWeekStart(mondayOf(base));
+                }
               }}
             />
             <Button
               icon={<IconRight />}
               onClick={goNextMonth}
               disabled={matrixLoading}
-              aria-label="下一月"
+              aria-label={viewMode === 'week' ? '下一周' : '下一月'}
             />
             <Button
               onClick={() => {
                 setViewYear(today.getFullYear());
                 setViewMonth(today.getMonth());
+                setWeekStart(mondayOf(todayStr));
               }}
-              disabled={matrixLoading || (viewYear === today.getFullYear() && viewMonth === today.getMonth())}
+              disabled={
+                matrixLoading ||
+                (viewMode === 'week'
+                  ? weekStart === mondayOf(todayStr)
+                  : viewYear === today.getFullYear() && viewMonth === today.getMonth())
+              }
             >
               回到今天
+            </Button>
+            {/* 周视图只渲染 7 天，150 人大表从 4650 格降到 1050 格 */}
+            <Button
+              size="small"
+              type={viewMode === 'month' ? 'primary' : 'secondary'}
+              onClick={() => switchViewMode('month')}
+            >
+              月视图
+            </Button>
+            <Button
+              size="small"
+              type={viewMode === 'week' ? 'primary' : 'secondary'}
+              onClick={() => switchViewMode('week')}
+            >
+              周视图
             </Button>
           </div>
 
@@ -1302,8 +1513,9 @@ export default function ScheduleCalendarPage() {
                 </Select.Option>
               </Select>
             )}
-            {/* 新增排班是考勤管理写操作：无权限不渲染 */}
+            {/* 新增排班 / 按考勤组排班是考勤管理写操作：无权限不渲染 */}
             <PermissionGate code="attendance:manage">
+              <Button onClick={openGroupModal}>按考勤组排班</Button>
               {!stampMode && (
                 <Button type="primary" icon={<IconPlus />} onClick={openCreateModal}>
                   新增排班
@@ -1410,18 +1622,48 @@ export default function ScheduleCalendarPage() {
             // 否则一次网络抖动就会把整张表（和用户刚写入的排班）一起藏掉
             <div className="py-16 text-center text-text-3 text-sm">数据加载失败，请点击重试</div>
           ) : (
-            <Table
-              columns={columns}
-              data={filteredEmployees}
-              rowKey="id"
-              loading={matrixLoading && filteredEmployees.length > 0}
-              pagination={false}
-              scroll={{ x: 140 + 52 * daysInMonth }}
-              border={{ wrapper: true, cell: true }}
-              size="small"
-              hover={false}
-              noDataElement={selectedDeptId === undefined ? '当前范围暂无员工' : '当前部门暂无员工'}
-            />
+            <>
+              <Table
+                columns={columns}
+                data={pagedEmployees}
+                rowKey="id"
+                loading={matrixLoading && pagedEmployees.length > 0}
+                pagination={false}
+                scroll={{ x: 140 + 52 * viewDays.length }}
+                border={{ wrapper: true, cell: true }}
+                size="small"
+                hover={false}
+                noDataElement={selectedDeptId === undefined ? '当前范围暂无员工' : '当前部门暂无员工'}
+              />
+              {filteredEmployees.length > EMPLOYEE_PAGE_SIZE && (
+                <div className="mt-3 flex items-center justify-end gap-2 text-sm text-text-2">
+                  <span>
+                    共 {filteredEmployees.length} 人，第 {currentPage}/{totalPages} 页
+                    （表头批量操作与导出作用于当前筛选的全部员工）
+                  </span>
+                  <Button
+                    size="small"
+                    disabled={currentPage <= 1}
+                    onClick={() => {
+                      setEmployeePage(currentPage - 1);
+                      setActiveCell({ row: 0, col: 0 });
+                    }}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => {
+                      setEmployeePage(currentPage + 1);
+                      setActiveCell({ row: 0, col: 0 });
+                    }}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -1446,8 +1688,8 @@ export default function ScheduleCalendarPage() {
         <ScheduleEditModal
           modal={modal}
           shifts={shifts}
-          monthStart={monthStart}
-          monthEnd={monthEnd}
+          monthStart={rangeStart}
+          monthEnd={rangeEnd}
           modalLoading={modalLoading}
           affectedCount={filteredEmployees.length}
           onShiftChange={(v) => setModal((m) => ({ ...m, shiftId: v }))}
@@ -1460,6 +1702,91 @@ export default function ScheduleCalendarPage() {
           onDelete={handleModalDelete}
           onBatchClear={handleModalBatchClear}
         />
+
+        {/* 按考勤组批量排班：选组 + 日期区间 + 星期，复用后端 batch-by-group */}
+        <Modal
+          title="按考勤组批量排班"
+          visible={groupModalVisible}
+          onOk={handleGroupBatch}
+          onCancel={() => setGroupModalVisible(false)}
+          confirmLoading={groupSubmitting}
+          okText="开始排班"
+          cancelText="取消"
+          maskClosable={false}
+          style={{ width: 560 }}
+        >
+          <div className="flex flex-col gap-4 py-2">
+            <div>
+              <div className="mb-1.5 text-sm text-text-2">考勤组</div>
+              <Select
+                value={groupId}
+                onChange={(v: number | undefined) => setGroupId(v)}
+                placeholder="选择考勤组"
+                showSearch
+                allowClear
+                style={{ width: '100%' }}
+              >
+                {activeGroups.map((g) => (
+                  <Select.Option key={g.id} value={g.id}>
+                    {g.name}
+                  </Select.Option>
+                ))}
+              </Select>
+              <div className="mt-1 text-xs text-text-3">
+                将为该考勤组内在职员工排班，已有排班会被覆盖。
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-sm text-text-2">班次（可选）</div>
+              <Select
+                value={groupShiftId}
+                onChange={(v: number | undefined) => setGroupShiftId(v)}
+                placeholder="不选则使用考勤组默认/轮转班次"
+                allowClear
+                style={{ width: '100%' }}
+              >
+                {shifts.map((s) => (
+                  <Select.Option key={s.id} value={s.id}>
+                    {s.name}（{s.startTime}-{s.endTime}）
+                  </Select.Option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <div className="mb-1.5 text-sm text-text-2">日期区间</div>
+              <DatePicker.RangePicker
+                value={[groupStart, groupEnd]}
+                format="YYYY-MM-DD"
+                style={{ width: '100%' }}
+                onChange={(v: string[]) => {
+                  if (Array.isArray(v) && v[0] && v[1]) {
+                    setGroupStart(v[0]);
+                    setGroupEnd(v[1]);
+                  }
+                }}
+              />
+            </div>
+            <div>
+              <div className="mb-1.5 text-sm text-text-2">排班星期</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                  <Button
+                    key={d}
+                    size="small"
+                    type={groupWeekdays.includes(d) ? 'primary' : 'secondary'}
+                    onClick={() =>
+                      setGroupWeekdays((prev) =>
+                        prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d],
+                      )
+                    }
+                  >
+                    周{['一', '二', '三', '四', '五', '六', '日'][d - 1]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </Modal>
 
         {/* 导入用的隐藏文件选择器：之前只声明 ref 没渲染 input，导致「导入」按钮点了没反应 */}
         <input

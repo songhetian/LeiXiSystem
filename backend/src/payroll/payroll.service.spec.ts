@@ -36,6 +36,9 @@ function createMockPrisma() {
     employee: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    user: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     attendanceMonthly: {
       findMany: jest.fn(),
     },
@@ -1236,6 +1239,68 @@ describe('PayrollService', () => {
           detail: 'E2 员工2、E3 员工3、E4 员工4、E5 员工5、E6 员工6 等 7 人',
         }),
       });
+    });
+  });
+
+  describe('exportRunDetails 算薪明细导出水印', () => {
+    it('导出 Excel 带顶部说明、页眉页脚与背景水印，并摊平工资项/调整项', async () => {
+      const ExcelJS = await import('exceljs');
+      const prisma = createMockPrisma();
+      const dataScope = createMockDataScope();
+      const service = new PayrollService(
+        prisma as any,
+        dataScope as any,
+        createMockPayslipService() as any,
+        createMockNotificationService() as any,
+        createMockLockService() as any,
+        createMockEventEmitter() as any,
+      );
+      (prisma as any).payrollAdjustment = { findMany: jest.fn().mockResolvedValue([]) };
+      prisma.payrollRun.findUnique.mockResolvedValue({
+        id: 1,
+        month: '2026-08',
+        status: 'draft',
+      });
+      dataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      prisma.payrollDetail.findMany.mockResolvedValue([
+        {
+          employeeId: 1,
+          itemCode: 'base',
+          itemName: '基本工资',
+          amount: 5000,
+          employee: { id: 1, employeeNo: 'ABCD2345', name: '张三', departmentId: 2 },
+        },
+      ]);
+      (prisma as any).payrollAdjustment.findMany.mockResolvedValue([
+        {
+          id: 9,
+          employeeId: 1,
+          itemCode: 'penalty',
+          amount: -100,
+          reason: '迟到扣款',
+          createdAt: new Date(),
+          employee: { id: 1, employeeNo: 'ABCD2345', name: '张三', departmentId: 2 },
+        },
+      ]);
+      prisma.user.findUnique.mockResolvedValue({
+        realName: '财务专员',
+        username: 'finance',
+        employees: [{ employeeNo: 'WXYZ6789' }],
+      });
+
+      const buffer = await service.exportRunDetails(1, 9);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buffer as any);
+      const sheet = wb.worksheets[0];
+      expect(String(sheet.getRow(1).getCell(1).value)).toContain(
+        '内部资料｜导出人：财务专员（WXYZ6789）｜导出时间：',
+      );
+      expect(sheet.headerFooter.oddHeader).toContain('内部资料｜导出人：财务专员（WXYZ6789）');
+      expect(sheet.getBackgroundImageId()).not.toBeUndefined();
+      expect(sheet.getRow(2).getCell(4).value).toBe('工资项');
+      expect(sheet.getRow(3).getCell(4).value).toBe('基本工资');
+      expect(sheet.getRow(4).getCell(4).value).toBe('迟到扣款');
+      expect(sheet.getRow(4).getCell(5).value).toBe(-100);
     });
   });
 

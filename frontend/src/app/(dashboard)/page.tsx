@@ -21,7 +21,7 @@ import StatCard from '@/components/StatCard';
 import TrendChart from '@/components/TrendChart';
 import Segmented from '@/components/Segmented';
 import { useQuickActions, QuickActionDef } from '@/hooks/use-quick-actions';
-import { dashboardApi, DashboardStats, DashboardNotificationItem, AttendanceTrendPoint, DepartmentStat } from '@/services/dashboard';
+import { dashboardApi, DashboardStats, DashboardNotificationItem, DashboardExceptionItem, AttendanceTrendPoint, DepartmentStat } from '@/services/dashboard';
 import { attendanceApi, PunchTodayResult, VacationBalance } from '@/services/attendance';
 import { approvalApi, ApprovedItem, SubmissionItem } from '@/services/approval';
 import { broadcastApi, Broadcast } from '@/services/broadcast';
@@ -399,6 +399,11 @@ export default function HomePage() {
           {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
           <TodayStatus />
 
+          {/* 管理员：今日考勤异常直达列表，替代单纯堆图表 */}
+          {isAdmin && (stats?.todayExceptions?.length ?? 0) > 0 && (
+            <TodayExceptionsPanel items={stats?.todayExceptions ?? []} />
+          )}
+
           {/* 审批域：同一面板内用分段切换 待办 / 我的申请 / 已办（各带数量） */}
           <ApprovalFeed stats={stats} loading={loading} error={error} onRetry={refreshStats} />
 
@@ -539,6 +544,61 @@ export default function HomePage() {
         }}
       />
     </PageContainer>
+  );
+}
+
+// ====== 今日考勤异常（管理员）：首屏直接看到需要处理的人 ======
+
+function exceptionLabels(item: DashboardExceptionItem): string[] {
+  const labels: string[] = [];
+  if (item.missingIn) labels.push('上班缺卡');
+  if (item.missingOut) labels.push('下班缺卡');
+  if (item.lateMinutes > 0) labels.push(`迟到 ${item.lateMinutes} 分钟`);
+  if (item.earlyMinutes > 0) labels.push(`早退 ${item.earlyMinutes} 分钟`);
+  if (labels.length === 0) {
+    const status = PUNCH_STATUS[item.status] ?? item.status;
+    if (status && status !== '正常') labels.push(status);
+  }
+  return labels;
+}
+
+function TodayExceptionsPanel({ items }: { items: DashboardExceptionItem[] }) {
+  const router = useRouter();
+  return (
+    <div className="dsh-panel dsh-exception-panel">
+      <div className="dsh-panel-head">
+        <h3 className="dsh-panel-title" style={panelTone('/attendance/reports')}>今日考勤异常</h3>
+        <button
+          type="button"
+          className="dsh-panel-more"
+          onClick={() => router.push('/attendance/reports?tab=daily')}
+        >
+          去处理 <IconRight style={{ fontSize: 12 }} />
+        </button>
+      </div>
+      <div className="dsh-exception-list">
+        {items.map((item) => (
+          <button
+            type="button"
+            className="dsh-exception-item"
+            key={item.id}
+            onClick={() => router.push('/attendance/reports?tab=daily')}
+          >
+            <span className="dsh-exception-person">
+              <span className="dsh-exception-name">{item.employeeName}</span>
+              {item.departmentName && (
+                <span className="dsh-exception-dept">{item.departmentName}</span>
+              )}
+            </span>
+            <span className="dsh-exception-tags">
+              {exceptionLabels(item).map((label) => (
+                <span className="dsh-exception-tag" key={label}>{label}</span>
+              ))}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 

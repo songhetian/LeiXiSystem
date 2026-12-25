@@ -150,6 +150,14 @@ export class EmployeesController {
     return { code: 0, message: 'ok', data: result };
   }
 
+  /** 在职员工轻量选项（不分页，受数据范围约束） */
+  @Get('options')
+  @RequirePermission('employee:view')
+  async options(@Req() req: RequestContext) {
+    const data = await this.employeesService.options(req.user.id);
+    return { code: 0, message: 'ok', data };
+  }
+
   @Get(':id')
   @RequirePermission('employee:view')
   async detail(@Req() req: RequestContext, @Param('id', ParseIntPipe) id: number) {

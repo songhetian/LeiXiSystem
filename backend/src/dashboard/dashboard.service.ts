@@ -65,6 +65,19 @@ export interface DashboardQuery {
   departmentId?: number;
 }
 
+/** 首页「今日考勤异常」条目（管理员首屏直接处理迟到/缺卡/旷工） */
+export interface DashboardExceptionItem {
+  id: number;
+  employeeId: number;
+  employeeName: string;
+  departmentName: string | null;
+  status: string;
+  lateMinutes: number;
+  earlyMinutes: number;
+  missingIn: boolean;
+  missingOut: boolean;
+}
+
 /** 首页「本周考勤概览」 */
 export interface DashboardMyWeek {
   /** 正常出勤天数（含迟到/早退/补卡后正常，不含请假/周末/缺勤） */
@@ -190,6 +203,10 @@ export class DashboardService {
       [] as DashboardTodoItem[],
     );
     const myWeek = await this.safe(() => this.getMyWeek(employee), null as DashboardMyWeek | null);
+    const todayExceptions = await this.safe(
+      () => this.getTodayExceptions(todayWorkDate, appliedIds),
+      [] as DashboardExceptionItem[],
+    );
 
     return {
       employeeCount,
@@ -203,8 +220,48 @@ export class DashboardService {
       mySubmissionsTop,
       todoTop,
       myWeek,
+      todayExceptions,
       departmentScope,
     };
+  }
+
+  /**
+   * 今日考勤异常前 N 条：迟到/早退/缺勤/缺卡，供管理员首屏直接看到并处理。
+   * 仅按当前部门口径查询；异常查询失败由 safe 降级为空数组，不影响工作台其他数据。
+   */
+  private async getTodayExceptions(
+    todayWorkDate: Date,
+    appliedIds: number[] | null,
+  ): Promise<DashboardExceptionItem[]> {
+    const rows = await this.prisma.attendanceDaily.findMany({
+      where: {
+        workDate: todayWorkDate,
+        ...(appliedIds ? { employee: this.deptWhere(appliedIds) } : {}),
+        OR: [
+          { status: { in: ['late', 'early', 'late_early', 'absent', 'half_absent'] } },
+          { missingIn: true },
+          { missingOut: true },
+        ],
+      },
+      include: {
+        employee: {
+          select: { id: true, name: true, department: { select: { name: true } } },
+        },
+      },
+      orderBy: [{ missingIn: 'desc' }, { missingOut: 'desc' }, { id: 'asc' }],
+      take: 5,
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      employeeId: r.employeeId,
+      employeeName: r.employee?.name ?? '未知员工',
+      departmentName: r.employee?.department?.name ?? null,
+      status: String(r.status ?? 'normal'),
+      lateMinutes: r.lateMinutes ?? 0,
+      earlyMinutes: r.earlyMinutes ?? 0,
+      missingIn: !!r.missingIn,
+      missingOut: !!r.missingOut,
+    }));
   }
 
   /** 子查询兜底：失败时返回 fallback 并吞掉异常（stats 永远可用，不 500） */

@@ -236,6 +236,54 @@ export class SystemController {
     return { code: 0, data };
   }
 
+  @Post('users/batch-employee-accounts')
+  @HttpCode(200)
+  @RequirePermission('system:user:manage')
+  async batchCreateEmployeeAccounts(
+    @Body() body: { employeeIds?: number[]; roleCode?: string; defaultPassword?: string },
+  ) {
+    const data = await this.systemUserService.batchCreateEmployeeAccounts({
+      employeeIds: Array.isArray(body?.employeeIds) ? body.employeeIds : undefined,
+      roleCode: body?.roleCode,
+      defaultPassword: body?.defaultPassword,
+    });
+    return { code: 0, data };
+  }
+
+  /** 导出批量开通的初始账号清单（带导出水印的 Excel，并记录导出审计日志） */
+  @Post('users/employee-accounts/export')
+  @HttpCode(200)
+  @RequirePermission('system:user:manage')
+  async exportEmployeeAccounts(
+    @Body() body: { accounts?: Array<{ name: string; employeeNo: string; username: string; initialPassword: string; role?: string }> },
+    @Req() req: RequestContext,
+    @Res() res: FastifyReply,
+  ) {
+    const accounts = Array.isArray(body?.accounts) ? body.accounts : [];
+    const buffer = await this.systemUserService.exportEmployeeAccounts(req.user.id, accounts);
+    await this.operationLogService.createLog({
+      userId: req.user.id,
+      username: req.user.username ?? '',
+      module: '系统管理',
+      action: '导出员工账号清单',
+      method: 'POST',
+      url: '/api/v1/system/users/employee-accounts/export',
+      ip: req.ip,
+      params: JSON.stringify({ count: accounts.length }),
+      result: JSON.stringify({ count: accounts.length }),
+      status: 'success',
+    });
+    res.header(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.header(
+      'Content-Disposition',
+      `attachment; filename="employee-accounts.xlsx"; filename*=UTF-8''${encodeURIComponent('员工账号清单.xlsx')}`,
+    );
+    res.send(buffer);
+  }
+
   @Put('users/:id')
   @HttpCode(200)
   @RequirePermission('system:user:manage')

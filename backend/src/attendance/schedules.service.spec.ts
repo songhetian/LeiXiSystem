@@ -18,6 +18,8 @@ function createMockPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       upsert: jest.fn(),
+      createMany: jest.fn(),
+      updateMany: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
       deleteMany: jest.fn(),
@@ -389,7 +391,7 @@ describe('SchedulesService — 排班变更后重算受影响日报', () => {
     await service.create({ employeeId: 7, shiftId: 3, workDate: '2026-08-01' }, 9);
 
     expect(daily.recalculate).toHaveBeenCalledWith(
-      expect.objectContaining({ employeeId: 7, startDate: '2026-08-01', endDate: '2026-08-01' }),
+      expect.objectContaining({ employeeIds: [7], startDate: '2026-08-01', endDate: '2026-08-01' }),
     );
   });
 
@@ -401,7 +403,7 @@ describe('SchedulesService — 排班变更后重算受影响日报', () => {
     expect(daily.recalculate).not.toHaveBeenCalled();
   });
 
-  it('编辑挪动日期时，新旧两个日期都会重算', async () => {
+  it('编辑挪动日期时，新旧日期合并为一次区间重算', async () => {
     prisma.schedule.findUnique.mockResolvedValue({
       id: 1,
       employeeId: 7,
@@ -411,10 +413,14 @@ describe('SchedulesService — 排班变更后重算受影响日报', () => {
 
     await service.update(1, { workDate: '2026-08-02' }, 9);
 
-    const dates = (daily.recalculate as jest.Mock).mock.calls
-      .map((c: any[]) => c[0].startDate as string)
-      .sort();
-    expect(dates).toEqual(['2026-08-01', '2026-08-02']);
+    expect(daily.recalculate).toHaveBeenCalledTimes(1);
+    expect(daily.recalculate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        employeeIds: [7],
+        startDate: '2026-08-01',
+        endDate: '2026-08-02',
+      }),
+    );
   });
 
   it('删除排班后，所在日期重算', async () => {
@@ -428,7 +434,7 @@ describe('SchedulesService — 排班变更后重算受影响日报', () => {
     await service.remove(1, 9);
 
     expect(daily.recalculate).toHaveBeenCalledWith(
-      expect.objectContaining({ employeeId: 7, startDate: '2026-08-01', endDate: '2026-08-01' }),
+      expect.objectContaining({ employeeIds: [7], startDate: '2026-08-01', endDate: '2026-08-01' }),
     );
   });
 
@@ -466,6 +472,34 @@ describe('SchedulesService — 排班变更后重算受影响日报', () => {
     );
 
     expect(daily.recalculate).toHaveBeenCalledTimes(1);
+  });
+
+  it('批量排班按「员工 + 月份」合并日期区间重算，避免逐日调用', async () => {
+    prisma.employee.findMany.mockResolvedValue([
+      { id: 7, departmentId: 2 },
+      { id: 8, departmentId: 2 },
+    ]);
+    prisma.schedule.upsert.mockResolvedValue({ id: 1 });
+
+    await service.batch(
+      [
+        { employeeId: 7, shiftId: 3, workDate: '2026-08-01' },
+        { employeeId: 7, shiftId: 3, workDate: '2026-08-02' },
+        { employeeId: 7, shiftId: 3, workDate: '2026-08-03' },
+        { employeeId: 8, shiftId: 3, workDate: '2026-08-01' },
+        { employeeId: 8, shiftId: 3, workDate: '2026-08-03' },
+      ],
+      9,
+    );
+
+    expect(daily.recalculate).toHaveBeenCalledTimes(1);
+    expect(daily.recalculate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        employeeIds: [7, 8],
+        startDate: '2026-08-01',
+        endDate: '2026-08-03',
+      }),
+    );
   });
 });
 
@@ -583,10 +617,11 @@ describe('SchedulesService — 跨天班次重叠校验', () => {
 
     expect(payload.code).toBe(ERROR_CODES.SCHEDULE_TIME_OVERLAP);
     expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.schedule.createMany).not.toHaveBeenCalled();
     expect(prisma.schedule.upsert).not.toHaveBeenCalled();
   });
 
-  it('批量排班的校验查询次数不随条数放大（班次 1 次 + 前一天排班 1 次）', async () => {
+  it('批量排班的校验查询次数不随条数放大（班次 1 次 + 前一天排班 1 次 + 批量写入查重 1 次）', async () => {
     prisma.employee.findMany.mockResolvedValue([{ id: 7, departmentId: 2 }]);
     prisma.shift.findMany.mockResolvedValue([nightShift]);
     prisma.schedule.findMany.mockResolvedValue([]);
@@ -599,7 +634,11 @@ describe('SchedulesService — 跨天班次重叠校验', () => {
     await service.batch(items, 9);
 
     expect(prisma.shift.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.schedule.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.schedule.findMany).toHaveBeenCalledTimes(2);
+    // 30 条一次性 createMany，而不是 30 次 upsert
+    expect(prisma.schedule.upsert).not.toHaveBeenCalled();
+    expect(prisma.schedule.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.schedule.createMany.mock.calls[0][0].data).toHaveLength(30);
   });
 });
 
@@ -646,10 +685,10 @@ describe('SchedulesService — 批量排班护栏（条数 / 日期跨度）', (
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('批内同 (员工, 日期) 重复条目合并为一次 upsert', async () => {
+  it('批内同 (员工, 日期) 重复条目合并为一条 createMany，不重复写入', async () => {
     prisma.employee.findMany.mockResolvedValue([{ id: 7, departmentId: 2 }]);
     prisma.shift.findMany.mockResolvedValue([]);
-    prisma.schedule.upsert.mockResolvedValue({ id: 1 });
+    prisma.schedule.findMany.mockResolvedValue([]);
 
     const result = await service.batch(
       [
@@ -660,8 +699,39 @@ describe('SchedulesService — 批量排班护栏（条数 / 日期跨度）', (
     );
 
     expect(result.count).toBe(1);
-    expect(prisma.schedule.upsert).toHaveBeenCalledTimes(1);
-    expect(prisma.schedule.upsert.mock.calls[0][0].update).toEqual({ shiftId: 4 });
+    expect(prisma.schedule.upsert).not.toHaveBeenCalled();
+    expect(prisma.schedule.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.schedule.createMany.mock.calls[0][0].data).toEqual([
+      { employeeId: 7, shiftId: 4, workDate: new Date('2026-09-01') },
+    ]);
+  });
+
+  it('已存在的排班按班次分组 updateMany，不再逐条更新', async () => {
+    prisma.employee.findMany.mockResolvedValue([{ id: 7, departmentId: 2 }]);
+    prisma.shift.findMany.mockResolvedValue([]);
+    prisma.schedule.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 1, employeeId: 7, workDate: new Date('2026-09-01'), shiftId: 3 },
+      { id: 2, employeeId: 7, workDate: new Date('2026-09-02'), shiftId: 3 },
+      { id: 3, employeeId: 7, workDate: new Date('2026-09-03'), shiftId: 4 },
+    ]);
+
+    await service.batch(
+      [
+        { employeeId: 7, shiftId: 4, workDate: '2026-09-01' },
+        { employeeId: 7, shiftId: 4, workDate: '2026-09-02' },
+        { employeeId: 7, shiftId: 4, workDate: '2026-09-03' },
+      ],
+      9,
+    );
+
+    expect(prisma.schedule.createMany).not.toHaveBeenCalled();
+    expect(prisma.schedule.upsert).not.toHaveBeenCalled();
+    // 前两条同班次合并为一次 updateMany，第三条已是目标班次无需更新
+    expect(prisma.schedule.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.schedule.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [1, 2] } },
+      data: { shiftId: 4 },
+    });
   });
 });
 
@@ -706,8 +776,10 @@ describe('SchedulesService — 按考勤组批量排班', () => {
 
     // 4 个工作日 × 2 人 = 8 条
     expect(result.count).toBe(8);
-    expect(prisma.schedule.upsert).toHaveBeenCalledTimes(8);
-    expect(prisma.schedule.upsert.mock.calls[0][0].create.shiftId).toBe(3);
+    expect(prisma.schedule.upsert).not.toHaveBeenCalled();
+    expect(prisma.schedule.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.schedule.createMany.mock.calls[0][0].data).toHaveLength(8);
+    expect(prisma.schedule.createMany.mock.calls[0][0].data[0].shiftId).toBe(3);
   });
 
   it('请求显式指定班次时优先于考勤组默认班次', async () => {
@@ -718,7 +790,7 @@ describe('SchedulesService — 按考勤组批量排班', () => {
       9,
     );
 
-    expect(prisma.schedule.upsert.mock.calls[0][0].create.shiftId).toBe(9);
+    expect(prisma.schedule.createMany.mock.calls[0][0].data[0].shiftId).toBe(9);
   });
 
   it('组未配默认班次且请求未指定 → 拒绝而不是静默排成空', async () => {
@@ -729,7 +801,7 @@ describe('SchedulesService — 按考勤组批量排班', () => {
     );
 
     expect(payload.code).toBe(ERROR_CODES.PARAM_INVALID);
-    expect(prisma.schedule.upsert).not.toHaveBeenCalled();
+    expect(prisma.schedule.createMany).not.toHaveBeenCalled();
   });
 
   it('离职成员不参与排班', async () => {
@@ -784,7 +856,7 @@ describe('SchedulesService — 按考勤组批量排班', () => {
     );
 
     // 3 天 × 2 人 = 6 条，班次按 11 / 22 / 33 轮转（每天 2 人同班次）
-    const shiftOfEachDay = prisma.schedule.upsert.mock.calls.map((call: any) => call[0].create.shiftId);
+    const shiftOfEachDay = prisma.schedule.createMany.mock.calls[0][0].data.map((row: any) => row.shiftId);
     expect(shiftOfEachDay).toEqual([11, 11, 22, 22, 33, 33]);
   });
 
@@ -798,8 +870,39 @@ describe('SchedulesService — 按考勤组批量排班', () => {
       9,
     );
 
-    const shifts = prisma.schedule.upsert.mock.calls.map((call: any) => call[0].create.shiftId);
+    const shifts = prisma.schedule.createMany.mock.calls[0][0].data.map((row: any) => row.shiftId);
     expect(new Set(shifts)).toEqual(new Set([99]));
+  });
+
+  it('主管只能给可见部门的考勤组排班，越权返回 403 且不写排班', async () => {
+    dataScope.visibleScope.mockResolvedValue({ all: false, ids: [3], selfEmployeeId: null });
+    prisma.employee.findMany.mockResolvedValue([
+      { id: 7, departmentId: 2 },
+      { id: 8, departmentId: 2 },
+    ]);
+    (prisma as any).attendanceGroup.findUnique.mockResolvedValue(group());
+
+    const payload = await catchPayload(() =>
+      service.batchByGroup({ groupId: 5, startDate: '2026-09-01', endDate: '2026-09-01' }, 9),
+    );
+
+    expect(payload.code).toBe(ERROR_CODES.DATA_NO_PERMISSION);
+    expect(prisma.schedule.createMany).not.toHaveBeenCalled();
+  });
+
+  it('批量排班后重算失败时汇总 recalcSkipped 回传', async () => {
+    const daily = createMockDaily();
+    (daily.recalculate as jest.Mock).mockRejectedValue(new Error('该月已确认，不允许重算'));
+    service = new SchedulesService(prisma, dataScope as any, daily);
+    (prisma as any).attendanceGroup.findUnique.mockResolvedValue(group());
+
+    const result = await service.batchByGroup(
+      { groupId: 5, startDate: '2026-09-01', endDate: '2026-09-01' },
+      9,
+    );
+
+    expect(result.count).toBe(2);
+    expect(result.recalcSkipped).toBe(2);
   });
 
   it('轮转的日序按自然日连续计算，跳过周末也不错位', async () => {
@@ -813,8 +916,82 @@ describe('SchedulesService — 按考勤组批量排班', () => {
       9,
     );
 
-    const shifts = prisma.schedule.upsert.mock.calls.map((call: any) => call[0].create.shiftId);
+    const shifts = prisma.schedule.createMany.mock.calls[0][0].data.map((row: any) => row.shiftId);
     // 自然日序 0=09-04 → 11；1=09-05 周六跳过；2=09-06 周日跳过；3=09-07 → 22
     expect(shifts).toEqual([11, 11, 22, 22]);
+  });
+});
+
+describe('SchedulesService 导出排班', () => {
+  function createExportService() {
+    const prisma: any = {
+      employee: { findMany: jest.fn() },
+      schedule: { findMany: jest.fn() },
+      user: { findUnique: jest.fn() },
+      operationLog: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+    };
+    const dataScope: any = { visibleScope: jest.fn().mockResolvedValue({ all: true, ids: [] }) };
+    const service = new SchedulesService(prisma, dataScope, createMockDaily() as any);
+    return { prisma, dataScope, service };
+  }
+
+  it('生成带水印 Excel 并写入导出审计日志', async () => {
+    const { prisma, service } = createExportService();
+    prisma.employee.findMany.mockResolvedValue([
+      { id: 7, employeeNo: 'E007', name: '张三', department: { name: '研发部' } },
+      { id: 8, employeeNo: 'E008', name: '李四', department: { name: '研发部' } },
+    ]);
+    prisma.schedule.findMany.mockResolvedValue([
+      {
+        employeeId: 7,
+        workDate: new Date('2026-08-03'),
+        shift: { name: '早班', startTime: '08:00', endTime: '16:00', isNextDay: false },
+      },
+    ]);
+    prisma.user.findUnique.mockResolvedValue({
+      realName: '管理员',
+      username: 'admin',
+      employees: [{ employeeNo: 'E000' }],
+    });
+
+    const buffer = await service.exportSchedules({
+      userId: 9,
+      startDate: '2026-08-01',
+      endDate: '2026-08-31',
+      ip: '127.0.0.1',
+    });
+
+    expect(buffer.length).toBeGreaterThan(0);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: { in: ['active', 'probation'] } }),
+      }),
+    );
+    expect(prisma.operationLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          module: '考勤管理',
+          action: '导出排班表',
+          username: 'admin',
+          status: 'success',
+        }),
+      }),
+    );
+  });
+
+  it('主管导出其他部门排班返回 403', async () => {
+    const { prisma, dataScope, service } = createExportService();
+    dataScope.visibleScope.mockResolvedValue({ all: false, ids: [2], selfEmployeeId: null });
+
+    await expect(
+      service.exportSchedules({
+        userId: 9,
+        startDate: '2026-08-01',
+        endDate: '2026-08-31',
+        departmentId: 3,
+      }),
+    ).rejects.toMatchObject({ response: { code: ERROR_CODES.DATA_NO_PERMISSION } });
+    expect(prisma.schedule.findMany).not.toHaveBeenCalled();
+    expect(prisma.operationLog.create).not.toHaveBeenCalled();
   });
 });

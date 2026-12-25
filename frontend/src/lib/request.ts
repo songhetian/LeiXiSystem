@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { Message } from '@arco-design/web-react';
 import { useAuthStore } from '@/store/auth';
-import { redirectToLogin } from '@/lib/redirect';
+import { redirectToLogin, redirectToPasswordChange } from '@/lib/redirect';
 import { getApiErrorMessage } from '@/lib/api-error';
 
 export class ApiError extends Error {
@@ -192,8 +192,27 @@ request.interceptors.response.use(
     return data;
   },
   async (err) => {
+    // 文件导出（responseType: 'blob'）出错时后端返回的是 JSON Blob，先解析出业务文案
+    let responseData: any = err.response?.data;
+    if (typeof Blob !== 'undefined' && responseData instanceof Blob) {
+      try {
+        const text =
+          typeof (responseData as any).text === 'function'
+            ? await (responseData as any).text()
+            : await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result ?? ''));
+                reader.onerror = () => reject(reader.error);
+                reader.readAsText(responseData);
+              });
+        responseData = JSON.parse(text);
+        if (err.response) err.response.data = responseData;
+      } catch {
+        // 非 JSON 的错误响应保持原样
+      }
+    }
     const status = err.response?.status;
-    const message = err.response?.data?.message || err.message || '网络错误';
+    const message = responseData?.message || err.message || '网络错误';
     const isMockUser = useAuthStore.getState().isMockUser;
     // 会话探测（/auth/me 等）标记 silent：失败由调用方自行决定后续动作，
     // 不在请求层弹提示——否则每次进入登录页/刷新未登录页面都会闪一次「登录已过期」
@@ -202,7 +221,7 @@ request.interceptors.response.use(
     // 二级密码错(3014)、工资条需要先验证(3013)、原二级密码错(5019)、
     // 登录密码错(5020)、缺少原二级密码(5021)。这类错误必须交给调用方内联展示，
     // 既不能跳登录页，也不能弹「没有权限」盖掉真实原因。
-    const errCode = err.response?.data?.code;
+    const errCode = responseData?.code;
 
     // 被其他设备顶下线：后续一切 401 都静默失败。跳转与提示由 kicked_out 处理器
     // 与登录页横幅统一承担，这里再弹一次「登录已过期」只会盖掉真实原因。
@@ -272,7 +291,10 @@ request.interceptors.response.use(
         redirectToLogin(`/login?reason=${isKickedMessage(message) ? 'kicked' : 'expired'}`);
       }
     } else if (status === 403) {
-      if (!isMockUser && !isInlineAuthError && !isSilent) {
+      if (!isMockUser && errCode === 5023) {
+        // 首次登录/重置密码后未改密：后端强制拦截，引导去个人中心改密
+        redirectToPasswordChange();
+      } else if (!isMockUser && !isInlineAuthError && !isSilent) {
         // 403 不只代表「越权」：原密码错误(5016)、账号停用(5014) 也是 403。
         // 只有真正的权限点不足(5003)或后端没给文案时才用兜底话术，
         // 否则「没有权限执行此操作」会盖掉真实原因，用户反复重试也无法自查。

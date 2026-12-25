@@ -387,6 +387,80 @@ describe('DashboardService — 工作台四区块（notificationTop / mySubmissi
     expect(result.employeeCount).toBe(12);
   });
 
+  // ---- todayExceptions ----
+
+  it('todayExceptions：今日异常/缺卡前 5 条，带员工与部门信息并受部门口径限制', async () => {
+    // 第一次 findMany 是 myWeek 本周日报，第二次才是今日异常列表
+    prisma.attendanceDaily.findMany.mockResolvedValueOnce([]);
+    prisma.attendanceDaily.findMany.mockResolvedValueOnce([
+      {
+        id: 101,
+        employeeId: 8,
+        status: 'late',
+        lateMinutes: 15,
+        earlyMinutes: 0,
+        missingIn: true,
+        missingOut: false,
+        employee: { id: 8, name: '张三', department: { name: '客服部' } },
+      },
+      {
+        id: 102,
+        employeeId: 9,
+        status: 'absent',
+        lateMinutes: 0,
+        earlyMinutes: 0,
+        missingIn: false,
+        missingOut: true,
+        employee: { id: 9, name: '李四', department: null },
+      },
+    ]);
+
+    const result = await service.getStats(1, { departmentId: 2 });
+
+    expect(result.todayExceptions).toEqual([
+      {
+        id: 101,
+        employeeId: 8,
+        employeeName: '张三',
+        departmentName: '客服部',
+        status: 'late',
+        lateMinutes: 15,
+        earlyMinutes: 0,
+        missingIn: true,
+        missingOut: false,
+      },
+      {
+        id: 102,
+        employeeId: 9,
+        employeeName: '李四',
+        departmentName: null,
+        status: 'absent',
+        lateMinutes: 0,
+        earlyMinutes: 0,
+        missingIn: false,
+        missingOut: true,
+      },
+    ]);
+    expect(prisma.attendanceDaily.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          employee: { departmentId: { in: [2] } },
+          OR: expect.any(Array),
+        }),
+        take: 5,
+      }),
+    );
+  });
+
+  it('todayExceptions：异常查询失败时降级为空数组，stats 其余字段照常返回', async () => {
+    prisma.attendanceDaily.findMany.mockRejectedValue(new Error('db error'));
+
+    const result = await service.getStats(1);
+
+    expect(result.todayExceptions).toEqual([]);
+    expect(result.employeeCount).toBe(12);
+  });
+
   // ---- myWeek ----
 
   it('myWeek：按本周日报聚合 workDays / lateDays / absentDays / avgWorkHours（1 位小数）', async () => {

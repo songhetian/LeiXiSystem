@@ -8,6 +8,9 @@ import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
 import { AppModule } from './app.module';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { AlertService } from './common/alert.service';
+import { setCronErrorNotifier } from './common/cron-lock';
+import { beijingDateTimeStr } from './common/date.util';
 
 dotenv.config({ path: '.env' });
 
@@ -58,10 +61,13 @@ async function bootstrap() {
   await app.register(multipart, { limits: { fileSize: 200 * 1024 * 1024 } });
 
   app.enableCors({
-    origin: (process.env.CORS_ORIGIN || 'http://localhost:8088,http://localhost:3000').split(','),
+    origin: (
+      process.env.CORS_ORIGIN || 'http://localhost:4000,http://localhost:8088,http://localhost:3000'
+    ).split(','),
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    // X-CSRF-Token 为双提交校验头，跨域场景必须放行，否则所有写请求预检失败
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-CSRF-Token'],
     maxAge: 86400,
   });
 
@@ -96,15 +102,33 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
   new Logger('Bootstrap').log(`服务已启动: http://localhost:${port}`);
 
-  process.on('unhandledRejection', (reason: unknown) => {
-    new Logger('UnhandledRejection').error(
-      reason instanceof Error ? reason.stack : String(reason),
+  const alertService = app.get(AlertService);
+
+  // 定时任务失败告警
+  setCronErrorNotifier((resource, err) => {
+    const message = err instanceof Error ? err.message : String(err);
+    const stack = err instanceof Error ? err.stack : undefined;
+    return alertService.notify(
+      '[雷犀系统] 定时任务执行失败',
+      `- 时间：${beijingDateTimeStr(new Date())}\n- 任务：${resource}\n- 错误：${message}${stack ? `\n- 堆栈：${stack.split('\n').slice(0, 5).join(' | ')}` : ''}`,
+      `cron:${resource}`,
     );
+  });
+
+  process.on('unhandledRejection', (reason: unknown) => {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    const stack = reason instanceof Error ? reason.stack : undefined;
+    new Logger('UnhandledRejection').error(stack || message);
+    void alertService.notifyServerError({ message, stack }).catch(() => undefined);
   });
 
   process.on('uncaughtException', (err: Error) => {
     new Logger('UncaughtException').error(err.stack || err.message);
-    process.exit(1);
+    // 先尽力发出告警（最多等 1.5s），再退出进程
+    void Promise.race([
+      alertService.notifyServerError({ message: err.message, stack: err.stack }),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]).finally(() => process.exit(1));
   });
 }
 bootstrap();

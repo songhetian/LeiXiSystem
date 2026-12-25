@@ -87,6 +87,10 @@ export const ERROR_CODES = {
   SOCIAL_ENROLLMENT_CONFLICT: 2028,
   // 围栏外打卡但没有已通过的外出/出差审批（外勤打卡需要审批）
   PUNCH_FIELD_WORK_APPROVAL_REQUIRED: 2029,
+  // 居家/异地办公授权记录不存在
+  REMOTE_WORK_NOT_FOUND: 2030,
+  // 同一员工/部门在所选时间段内已有生效授权
+  REMOTE_WORK_OVERLAP: 2031,
 
   // 考勤域-补卡 2101~2199
   MAKEUP_NOT_FOUND: 2101,
@@ -215,6 +219,8 @@ export const ERROR_CODES = {
   AUTH_PRIVACY_OLD_PASSWORD_REQUIRED: 5021,
   /** 登录设备管理：要下线的设备记录已不存在（已下线 / 已过期 / 换了浏览器） */
   AUTH_DEVICE_NOT_FOUND: 5022,
+  // 首次登录/管理员重置密码后未修改初始密码，仅允许访问改密相关接口
+  AUTH_MUST_CHANGE_PASSWORD: 5023,
   FILE_NOT_FOUND: 5018,
   LOCK_ACQUISITION_FAILED: 5011,
   CSRF_TOKEN_MISSING: 5012,

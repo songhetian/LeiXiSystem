@@ -983,6 +983,8 @@ export interface PunchLocationPayload {
   accuracy?: number;
   /** 位置异常时员工填写的原因（后端 2020 错误后补传） */
   locationNote?: string;
+  /** 打卡地址文本（可选，用于报表留证） */
+  address?: string;
 }
 
 /** 后端返回的位置判定结论（只展示，不参与迟到/早退计算） */
@@ -992,6 +994,65 @@ export interface PunchLocationResult {
   accuracy?: number | null;
   needsReview?: boolean;
   message: string;
+  /** 本次打卡命中的居家/异地办公授权 */
+  remoteWork?: { type: string; typeLabel: string } | null;
+}
+
+/** 当前生效的居家/异地办公授权（打卡页展示标记） */
+export interface ActiveRemoteWork {
+  id: number;
+  type: 'home' | 'remote';
+  typeLabel: string;
+  scopeType: 'employee' | 'department';
+  startTime: string;
+  endTime: string;
+  city?: string | null;
+  address?: string | null;
+}
+
+/** 居家/异地办公授权记录（管理页） */
+export interface RemoteWorkRecord {
+  id: number;
+  scopeType: 'employee' | 'department';
+  scopeLabel: string;
+  employeeId?: number | null;
+  employeeName?: string | null;
+  employeeNo?: string | null;
+  departmentId?: number | null;
+  departmentName?: string | null;
+  type: 'home' | 'remote';
+  typeLabel: string;
+  startTime: string;
+  endTime: string;
+  city?: string | null;
+  address?: string | null;
+  note?: string | null;
+  status: string;
+  /** 按生效时间段推导的展示状态：active/upcoming/expired/cancelled */
+  effectiveStatus: 'active' | 'upcoming' | 'expired' | 'cancelled';
+  effectiveStatusLabel: string;
+  createdAt: string;
+}
+
+export interface RemoteWorkListParams {
+  page?: number;
+  pageSize?: number;
+  scopeType?: string;
+  type?: string;
+  status?: string;
+  effectiveStatus?: string;
+}
+
+export interface RemoteWorkCreateDto {
+  scopeType: 'employee' | 'department';
+  employeeId?: number;
+  departmentId?: number;
+  type: 'home' | 'remote';
+  startTime: string;
+  endTime: string;
+  city?: string;
+  address?: string;
+  note?: string;
 }
 
 export interface PunchResult {
@@ -1002,6 +1063,8 @@ export interface PunchResult {
   lateMinutes?: number;
   earlyMinutes?: number;
   workHours?: number;
+  /** 本次写入的打卡记录 ID（位置异常待审时用于补充说明） */
+  logId?: number | null;
   location?: PunchLocationResult;
 }
 
@@ -1032,6 +1095,8 @@ export interface PunchTodayResult {
     /** 位置策略：office 需在围栏内 / home 居家免检 / any 外勤免检 */
     punchPolicy?: 'office' | 'home' | 'any';
     locations?: PunchFence[];
+    /** 当前生效的居家/异地办公授权 */
+    remoteWork?: ActiveRemoteWork | null;
     clockIn?: { allowed: boolean; message: string };
     clockOut?: { allowed: boolean; message: string };
   } | null;
@@ -1215,8 +1280,20 @@ export const attendanceApi = {
     startDate: string;
     endDate: string;
     weekdays?: number[];
-  }): Promise<{ code: number; data?: { count: number; employees: number; items: number } }> {
+  }): Promise<{
+    code: number;
+    data?: { count: number; employees: number; items: number; recalcSkipped?: number };
+  }> {
     return request.post('/schedules/batch-by-group', data);
+  },
+  /** 导出排班明细（后端生成带水印 Excel，并记录导出审计日志） */
+  exportSchedules(params: {
+    startDate: string;
+    endDate: string;
+    departmentId?: number;
+    keyword?: string;
+  }): Promise<Blob> {
+    return request.get('/schedules/export', { params, responseType: 'blob' });
   },
   // 班次
   getShiftList(): Promise<ShiftListResult> {
@@ -1271,6 +1348,14 @@ export const attendanceApi = {
   },
   selfSchedule(shiftId: number): Promise<{ code: number; message?: string; data?: any }> {
     return request.post('/attendance/punch/self-schedule', { shiftId });
+  },
+  /** 逆地理编码：坐标转文字地址（未配置地图 Key 时返回 null，不阻塞打卡） */
+  reverseGeocode(latitude: number, longitude: number): Promise<{ code: number; message?: string; data?: { address: string | null } }> {
+    return request.get('/attendance/punch/reverse-geocode', { params: { latitude, longitude } });
+  },
+  /** 位置异常待审打卡的事后补充说明 */
+  supplementPunchNote(logId: number, note: string): Promise<{ code: number; message?: string; data?: { success: boolean } }> {
+    return request.post('/attendance/punch/supplement-note', { logId, note });
   },
   getAvailableShifts(): Promise<{ code: number; message?: string; data?: Shift[] }> {
     return request.get('/shifts/available');
@@ -1473,6 +1558,19 @@ export const attendanceApi = {
   },
   cancelFieldWork(id: number): Promise<FieldWorkResult> {
     return request.post(`/attendance/field-work/${id}/cancel`);
+  },
+  // 居家/异地办公授权（管理员/HR 按员工或部门设置）
+  listRemoteWorks(params: RemoteWorkListParams = {}): Promise<{ code: number; message?: string; data?: { list: RemoteWorkRecord[]; total: number; page: number; pageSize: number } }> {
+    return request.get('/attendance/remote-works', { params });
+  },
+  createRemoteWork(data: RemoteWorkCreateDto): Promise<{ code: number; message?: string; data?: RemoteWorkRecord }> {
+    return request.post('/attendance/remote-works', data);
+  },
+  cancelRemoteWork(id: number): Promise<{ code: number; message?: string; data?: { success: boolean } }> {
+    return request.post(`/attendance/remote-works/${id}/cancel`, {});
+  },
+  removeRemoteWork(id: number): Promise<{ code: number; message?: string; data?: { success: boolean } }> {
+    return request.delete(`/attendance/remote-works/${id}`);
   },
   // 管理员改卡与修改记录
   adminModifyPunch(data: AdminModifyPunchDto): Promise<{ code: number; message?: string; data?: unknown }> {

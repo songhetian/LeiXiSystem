@@ -1,5 +1,17 @@
+import { formatDateTime } from '@/lib/format';
+import { useAuthStore } from '@/store/auth';
+
 /** Excel/CSV 注入：以这些字符开头的字符串可能被电子表格当作公式执行 */
 const DANGEROUS_CELL_PREFIX = /^[=+\-@\t\r]/;
+
+/** 导出水印说明：内部资料 + 导出人姓名/账号 + 导出时间 */
+export function buildExportWatermark(): string {
+  const user = useAuthStore.getState().user;
+  const exporter = user?.name
+    ? `${user.name}${user.username && user.username !== user.name ? `（${user.username}）` : ''}`
+    : '未知用户';
+  return `内部资料｜导出人：${exporter}｜导出时间：${formatDateTime(new Date().toISOString())}`;
+}
 
 /**
  * 对单元格值进行公式注入防护。
@@ -50,8 +62,8 @@ export async function exportToExcel<T = any>(
   // xlsx 体积较大且仅在用户点击导出时使用：动态导入避免进入首屏包
   const XLSX = await import('xlsx');
 
-  // 将行转成「中文表头 -> 值」的对象数组，保证导出列顺序与表头一致
-  const aoa: (string | number)[][] = [columns.map((c) => c.title)];
+  // 顶部说明行（导出水印）+ 中文表头 + 数据行，保证导出列顺序与表头一致
+  const aoa: (string | number)[][] = [[buildExportWatermark()], columns.map((c) => c.title)];
   rows.forEach((row) => {
     aoa.push(columns.map((c) => cellValue(c, row)));
   });

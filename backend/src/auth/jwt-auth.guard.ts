@@ -1,4 +1,4 @@
-import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, Optional } from '@nestjs/common';
+import { Injectable, CanActivate, ExecutionContext, UnauthorizedException, ForbiddenException, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { RedisService } from '../common/redis/redis.service';
 import { LocalFallbackStore } from '../common/local-fallback-store';
@@ -11,6 +11,25 @@ function blacklistKey(jti: string): string {
 /** 单设备登录会话 key，与 AuthService.login() 写入的 key 保持一致。 */
 function sessionKey(userId: number): string {
   return `user:session:${userId}`;
+}
+
+/**
+ * 未修改初始密码时仍允许访问的路径前缀：
+ * 认证/改密/登出/续期、通知未读提醒、健康检查（避免个人中心页面的全局轮询报错）。
+ */
+const MUST_CHANGE_PASSWORD_ALLOWED_PREFIXES = [
+  '/api/v1/auth',
+  '/api/v1/notifications',
+  '/api/v1/health',
+  '/api/v1/live',
+  '/api/v1/ready',
+];
+
+function isAllowedWhileMustChangePassword(url: string | undefined): boolean {
+  const path = (url || '').split('?')[0];
+  return MUST_CHANGE_PASSWORD_ALLOWED_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
 }
 
 // 从 httpOnly cookie（access_token）解析并校验 JWT（E1：SameSite=Lax）
@@ -38,7 +57,7 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    let payload: { sub: number; username: string; jti?: string };
+    let payload: { sub: number; username: string; jti?: string; mustChangePassword?: boolean };
     try {
       payload = await this.jwt.verifyAsync(token);
     } catch {
@@ -92,6 +111,14 @@ export class JwtAuthGuard implements CanActivate {
           message: '您的账号在其他设备登录，已被迫下线',
         });
       }
+    }
+
+    // 首次登录/管理员重置密码后未改密：仅允许访问改密相关接口，防止绕过前端直接调业务 API
+    if (payload.mustChangePassword === true && !isAllowedWhileMustChangePassword(req.url)) {
+      throw new ForbiddenException({
+        code: ERROR_CODES.AUTH_MUST_CHANGE_PASSWORD,
+        message: '请先修改初始密码后再使用系统',
+      });
     }
 
     req.user = { id: payload.sub, username: payload.username };

@@ -7,10 +7,16 @@ import { ERROR_CODES } from '../common/error-codes';
 import { errorCode } from '../common/error.util';
 import {
   evaluatePunchLocation,
+  MAX_ACCURACY_METERS,
   PunchFence,
   PunchLocationInput,
   PunchLocationVerdict,
 } from './punch-location';
+import {
+  findActiveRemoteWorkGrant,
+  RemoteWorkGrant,
+  REMOTE_WORK_TYPE_LABELS,
+} from './remote-work.service';
 
 /** 打卡时由接入层采集的位置上下文（坐标全部可选，缺省走内网兜底） */
 export interface PunchLocationPayload {
@@ -23,7 +29,10 @@ export interface PunchLocationPayload {
 type PunchLocationSummary = Pick<
   PunchLocationVerdict,
   'status' | 'distanceMeters' | 'accuracy' | 'needsReview' | 'message'
->;
+> & {
+  /** 本次打卡命中的居家/异地办公授权（未命中为 null） */
+  remoteWork?: { type: string; typeLabel: string } | null;
+};
 
 // API 打卡服务（Q9/Q14）：上班/下班打卡，写 AttendanceDaily + PunchLog
 // 对齐旧项目 server/routes/attendance-clock.js 的迟到/早退判定逻辑
@@ -60,6 +69,7 @@ export class PunchService {
     status: AttendanceDailyStatus;
     clockInTime: Date;
     shiftName: string | null;
+    logId: number | null;
     location: PunchLocationSummary;
   }> {
     const employee = await this.prisma.employee.findFirst({ where: { userId } });
@@ -71,7 +81,7 @@ export class PunchService {
     const { workDate, schedule } = await this.resolveBusinessContext(employee.id);
 
     // 位置判定是只读且确定性的，放在锁外，避免拉长锁持有时间
-    const verdict = await this.resolvePunchLocation(employee, geo);
+    const { verdict, remoteWork } = await this.resolvePunchLocation(employee, geo);
 
     // 分布式锁串行化同一员工同天打卡，防并发双击产生的重复 PunchLog
     const lockKey = `punch:in:${employee.id}:${workDate.toISOString()}`;
@@ -120,9 +130,11 @@ export class PunchService {
       }
 
       // 围栏外打卡按外勤处理：必须有已通过的外出/出差审批覆盖当前时刻；
-      // 其他位置异常（待审/定位不可用）仍要求填写说明才允许落库
+      // 居家/异地办公授权期间免围栏与外勤审批；其他位置异常仍要求填写说明才允许落库
       let fieldWork: { type: 'outing' | 'trip' } | null = null;
-      if (verdict.status === 'outside') {
+      if (remoteWork) {
+        // 授权期间允许打卡，位置结论与标记由 buildLocationRecord/buildRemoteWorkRecord 落库
+      } else if (verdict.status === 'outside') {
         fieldWork = await this.resolveFieldWorkForPunch(employee.id, clockInTime);
       } else {
         this.assertLocationNote(verdict);
@@ -149,7 +161,7 @@ export class PunchService {
       });
 
       // 每次打卡写入 PunchLog（source='api'），并留存位置取证字段
-      await this.prisma.punchLog.create({
+      const createdLog = await this.prisma.punchLog.create({
         data: {
           employeeNo: employee.employeeNo,
           deviceNo: 'api',
@@ -159,10 +171,17 @@ export class PunchService {
           status: 'matched',
           ...this.buildLocationRecord(verdict, geo),
           ...this.buildFieldWorkRecord(fieldWork),
+          ...this.buildRemoteWorkRecord(remoteWork),
         },
       });
 
-      return { status, clockInTime, shiftName, location: this.summarizeLocation(verdict) };
+      return {
+        status,
+        clockInTime,
+        shiftName,
+        logId: (createdLog as { id?: number } | undefined)?.id ?? null,
+        location: this.summarizeLocation(verdict, remoteWork),
+      };
     });
   }
 
@@ -176,6 +195,7 @@ export class PunchService {
     status: AttendanceDailyStatus;
     clockOutTime: Date;
     workHours: number;
+    logId: number | null;
     location: PunchLocationSummary;
   }> {
     const employee = await this.prisma.employee.findFirst({ where: { userId } });
@@ -187,7 +207,7 @@ export class PunchService {
     const { workDate, schedule } = await this.resolveBusinessContext(employee.id);
 
     // 位置判定只读且确定性，放在锁外
-    const verdict = await this.resolvePunchLocation(employee, geo);
+    const { verdict, remoteWork } = await this.resolvePunchLocation(employee, geo);
 
     // 分布式锁串行化同一员工同天打卡，防并发双击产生的重复 PunchLog
     const lockKey = `punch:out:${employee.id}:${workDate.toISOString()}`;
@@ -244,9 +264,11 @@ export class PunchService {
         }
       }
 
-      // 同 clockIn：围栏外打卡必须有已通过的外出/出差审批；其他位置异常需填说明
+      // 同 clockIn：围栏外打卡必须有已通过的外出/出差审批；居家/异地授权期间免校验
       let fieldWork: { type: 'outing' | 'trip' } | null = null;
-      if (verdict.status === 'outside') {
+      if (remoteWork) {
+        // 授权期间允许打卡，位置结论与标记由 buildLocationRecord/buildRemoteWorkRecord 落库
+      } else if (verdict.status === 'outside') {
         fieldWork = await this.resolveFieldWorkForPunch(employee.id, clockOutTime);
       } else {
         this.assertLocationNote(verdict);
@@ -256,12 +278,14 @@ export class PunchService {
         where: { id: existing.id },
         data: {
           lastPunch: clockOutTime,
+          // 上班 +1、下班 +1，与日报重算按 PunchLog 统计的 punchCount 口径一致
+          punchCount: { increment: 1 },
           status,
           earlyMinutes,
         },
       });
 
-      await this.prisma.punchLog.create({
+      const createdLog = await this.prisma.punchLog.create({
         data: {
           employeeNo: employee.employeeNo,
           deviceNo: 'api',
@@ -271,11 +295,47 @@ export class PunchService {
           status: 'matched',
           ...this.buildLocationRecord(verdict, geo),
           ...this.buildFieldWorkRecord(fieldWork),
+          ...this.buildRemoteWorkRecord(remoteWork),
         },
       });
 
-      return { status, clockOutTime, workHours, location: this.summarizeLocation(verdict) };
+      return {
+        status,
+        clockOutTime,
+        workHours,
+        logId: (createdLog as { id?: number } | undefined)?.id ?? null,
+        location: this.summarizeLocation(verdict, remoteWork),
+      };
     });
+  }
+
+  /**
+   * 位置异常待审打卡的事后补充说明：仅本人、仅待审记录可补充，补充后仍保留待审状态。
+   */
+  async supplementLocationNote(userId: number, logId: number, note: string): Promise<{ success: boolean }> {
+    const employee = await this.prisma.employee.findFirst({ where: { userId } });
+    if (!employee) {
+      throw new NotFoundException({ code: ERROR_CODES.EMPLOYEE_NOT_FOUND, message: '员工不存在' });
+    }
+    const trimmed = note?.trim();
+    if (!trimmed) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '请填写补充说明' });
+    }
+    const log = await this.prisma.punchLog.findUnique({ where: { id: logId } });
+    if (!log || log.employeeNo !== employee.employeeNo) {
+      throw new NotFoundException({ code: ERROR_CODES.PARAM_INVALID, message: '打卡记录不存在' });
+    }
+    if (log.locationReviewStatus !== 'pending') {
+      throw new BadRequestException({
+        code: ERROR_CODES.PARAM_INVALID,
+        message: '该打卡记录无需补充说明或已审核',
+      });
+    }
+    await this.prisma.punchLog.update({
+      where: { id: logId },
+      data: { locationNote: trimmed },
+    });
+    return { success: true };
   }
 
   /**
@@ -346,6 +406,7 @@ export class PunchService {
         // 无档案时不请求 GPS：打卡接口本来就会被 EMPLOYEE_NOT_FOUND 拦下
         punchPolicy: 'office',
         locations: [],
+        remoteWork: null,
         clockIn: { allowed: false, message: '当前账号未绑定员工档案' },
         clockOut: { allowed: false, message: '当前账号未绑定员工档案' },
       };
@@ -364,6 +425,12 @@ export class PunchService {
 
     const shift = record?.shift ?? schedule?.shift ?? null;
     const now = new Date();
+    const remoteWork = await findActiveRemoteWorkGrant(
+      this.prisma,
+      employee.id,
+      employee.departmentId ?? null,
+      now,
+    );
 
     return {
       ...(record ?? {}),
@@ -377,6 +444,19 @@ export class PunchService {
       // 位置策略与打卡点供打卡页判断是否请求 GPS、以及显示允许范围
       punchPolicy: employee.punchPolicy ?? 'office',
       locations: await this.loadFences(),
+      // 当前生效的居家/异地办公授权（打卡页展示标记；授权期间免围栏校验）
+      remoteWork: remoteWork
+        ? {
+            id: remoteWork.id,
+            type: remoteWork.type,
+            typeLabel: REMOTE_WORK_TYPE_LABELS[remoteWork.type] ?? remoteWork.type,
+            scopeType: remoteWork.scopeType,
+            startTime: remoteWork.startTime,
+            endTime: remoteWork.endTime,
+            city: remoteWork.city,
+            address: remoteWork.address,
+          }
+        : null,
       clockIn: await this.computeClockInAdmission(shift, !!record?.firstPunch, now, workDate),
       clockOut: await this.computeClockOutAdmission(
         shift,
@@ -471,16 +551,77 @@ export class PunchService {
 
   /** 本次打卡的位置结论（只读、确定性，故可在锁外计算） */
   private async resolvePunchLocation(
-    employee: { punchPolicy?: string | null },
+    employee: { id?: number; departmentId?: number | null; punchPolicy?: string | null },
     geo?: PunchLocationPayload,
-  ): Promise<PunchLocationVerdict> {
-    return evaluatePunchLocation({
+  ): Promise<{ verdict: PunchLocationVerdict; remoteWork: RemoteWorkGrant | null }> {
+    // 生效中的居家/异地办公授权优先于围栏判定
+    const remoteWork =
+      employee.id != null
+        ? await findActiveRemoteWorkGrant(
+            this.prisma,
+            employee.id,
+            employee.departmentId ?? null,
+            new Date(),
+          )
+        : null;
+    if (remoteWork) {
+      return { verdict: this.buildRemoteWorkVerdict(remoteWork, geo), remoteWork };
+    }
+    const verdict = evaluatePunchLocation({
       policy: employee.punchPolicy,
       fences: await this.loadFences(),
       location: geo?.location ?? null,
       clientIp: geo?.clientIp ?? null,
       note: geo?.location?.note ?? null,
     });
+    return { verdict, remoteWork: null };
+  }
+
+  /**
+   * 居家/异地办公授权期间的定位结论：
+   * - 有可信定位：免围栏校验（status=home），位置/地址照常落库留证；
+   * - 未获取有效定位：允许打卡但标记异常（unavailable + 待审），并提示补充备注。
+   */
+  private buildRemoteWorkVerdict(
+    grant: RemoteWorkGrant,
+    geo?: PunchLocationPayload,
+  ): PunchLocationVerdict {
+    const label = REMOTE_WORK_TYPE_LABELS[grant.type] ?? '居家办公';
+    const rawAccuracy = geo?.location?.accuracy;
+    const accuracy =
+      typeof rawAccuracy === 'number' && Number.isFinite(rawAccuracy)
+        ? Math.max(0, Math.round(rawAccuracy))
+        : null;
+    const latitude = geo?.location?.latitude;
+    const longitude = geo?.location?.longitude;
+    const hasCoordinate =
+      typeof latitude === 'number' &&
+      typeof longitude === 'number' &&
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180 &&
+      !(latitude === 0 && longitude === 0);
+    const usable = hasCoordinate && !(accuracy !== null && accuracy > MAX_ACCURACY_METERS);
+
+    const base = {
+      distanceMeters: null as number | null,
+      accuracy,
+      fenceId: null as number | null,
+      fenceName: null as string | null,
+      ipMatched: false,
+      needsNote: false,
+      needsReview: false,
+    };
+    if (usable) {
+      return { ...base, status: 'home', message: `${label}打卡，已记录定位` };
+    }
+    return {
+      ...base,
+      status: 'unavailable',
+      needsReview: true,
+      message: `${label}打卡未获取有效定位，已允许打卡并标记异常，请补充备注说明`,
+    };
   }
 
   /** 位置异常但员工没填说明 → 400，前端据此弹窗收集原因后重试 */
@@ -568,13 +709,30 @@ export class PunchService {
     };
   }
 
-  private summarizeLocation(verdict: PunchLocationVerdict): PunchLocationSummary {
+  /** 居家/异地办公授权打卡写入的 PunchLog 标记（不计入外勤/出差） */
+  private buildRemoteWorkRecord(remoteWork: RemoteWorkGrant | null) {
+    if (!remoteWork) return {};
+    return {
+      resultLabel: REMOTE_WORK_TYPE_LABELS[remoteWork.type] ?? '居家办公',
+    };
+  }
+
+  private summarizeLocation(
+    verdict: PunchLocationVerdict,
+    remoteWork: RemoteWorkGrant | null = null,
+  ): PunchLocationSummary {
     return {
       status: verdict.status,
       distanceMeters: verdict.distanceMeters,
       accuracy: verdict.accuracy,
       needsReview: verdict.needsReview,
       message: verdict.message,
+      remoteWork: remoteWork
+        ? {
+            type: remoteWork.type,
+            typeLabel: REMOTE_WORK_TYPE_LABELS[remoteWork.type] ?? remoteWork.type,
+          }
+        : null,
     };
   }
 

@@ -24,6 +24,8 @@ model User {
   status              String    @default("pending") @db.VarChar(20)
   approvalNote        String?   @map("approval_note") @db.Text
   lastLogin           DateTime? @map("last_login") @db.DateTime
+  /// 首次登录/管理员重置后强制改密：登录后前端引导改密，改密成功清零
+  mustChangePassword  Boolean   @default(false) @map("must_change_password")
   sessionToken        String?   @map("session_token") @db.VarChar(500)
   sessionCreatedAt    DateTime? @map("session_created_at") @db.DateTime
   isDepartmentManager Boolean   @default(false) @map("is_department_manager")
@@ -191,6 +193,7 @@ model Department {
   manager             Employee?             @relation("DepartmentManager", fields: [managerId], references: [id], onDelete: SetNull)
   users               UserDepartment[]
   employees           Employee[]
+  remoteWorks         AttendanceRemoteWork[]
   shifts              Shift[]
   attendanceGroups    AttendanceGroup[]
   broadcastRecipients BroadcastRecipient[]
@@ -230,6 +233,10 @@ model Employee {
   /// 打卡位置策略（ADR-0027）：office=需在公司电子围栏内打卡（默认）；home=居家办公，
   /// 照常打卡但免位置校验；any=外勤/免检，任意地点可打卡。人员级配置，不引入考勤组实体。
   punchPolicy          String                  @default("office") @map("punch_policy") @db.VarChar(20)
+  /// 员工归属的主打卡点（attendance_locations.id）：用于按打卡点统计人数与人员明细；
+  /// 为空表示未分配，仍按全局围栏/居家授权规则判定打卡。
+  attendanceLocationId Int?                    @map("attendance_location_id")
+  attendanceLocation   AttendanceLocation?     @relation(fields: [attendanceLocationId], references: [id], onDelete: SetNull)
   /// 考勤组（钉钉口径：考勤组 = 一组共享默认班次/打卡要求的人）。
   /// 与部门是两条正交维度：同一部门可拆多个考勤组（销售线/POP/自营等），
   /// 排班批量生成与月报统计都按考勤组聚合。
@@ -249,6 +256,7 @@ model Employee {
   overtimeRecords      OvertimeRecord[]
   punchMakeups         PunchMakeup[]
   attendanceFieldWorks AttendanceFieldWork[]
+  remoteWorks          AttendanceRemoteWork[]
   attendanceDailies    AttendanceDaily[]
   attendanceMonthlies  AttendanceMonthly[]
   attendanceMonthlyLeaveDetails AttendanceMonthlyLeaveDetail[]
@@ -277,6 +285,7 @@ model Employee {
   @@index([status])
   @@index([departmentId, status])
   @@index([name])
+  @@index([attendanceLocationId])
   @@map("employees")
 }
 
@@ -441,6 +450,7 @@ model PunchLog {
   @@index([status])
   @@index([locationStatus])
   @@index([locationReviewStatus])
+  @@index([locationReviewStatus, punchTime])
   @@map("punch_logs")
 }
 
@@ -2268,6 +2278,7 @@ model AttendanceLocation {
   /// 定位不可用时用它兜底判定「是否在公司网络内」（ADR-0027）。
   networkCidrs String? @map("network_cidrs") @db.VarChar(500)
   enabled   Boolean @default(true) @map("enabled")
+  employees Employee[]
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -2350,4 +2361,34 @@ model PayslipSignature {
   @@index([employeeId])
   @@index([status])
   @@map("payslip_signatures")
+}
+
+
+/// 居家/异地办公授权：管理员/HR 可按员工或部门设置生效时间段。
+/// 授权期间打卡允许围栏外，记录办公类型；考勤规则不变。
+model AttendanceRemoteWork {
+  id           Int        @id @default(autoincrement())
+  scopeType    String     @map("scope_type") @db.VarChar(20)
+  employeeId   Int?       @map("employee_id")
+  employee     Employee?  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  departmentId Int?       @map("department_id")
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  type         String     @db.VarChar(20)
+  startTime    DateTime   @map("start_time")
+  endTime      DateTime   @map("end_time")
+  city         String?    @db.VarChar(100)
+  address      String?    @db.VarChar(255)
+  note         String?    @db.VarChar(255)
+  status       String     @default("active") @db.VarChar(20)
+  createdBy    Int?       @map("created_by")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  @@index([employeeId])
+  @@index([departmentId])
+  @@index([startTime, endTime])
+  @@index([status, startTime, endTime])
+  @@index([employeeId, status, startTime, endTime])
+  @@index([departmentId, status, startTime, endTime])
+  @@map("attendance_remote_works")
 }

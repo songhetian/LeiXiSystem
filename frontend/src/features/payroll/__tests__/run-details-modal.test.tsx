@@ -4,19 +4,20 @@ import '@testing-library/jest-dom';
 import RunDetailsModal from '@/features/payroll/components/RunDetailsModal';
 import { payrollApi } from '@/services/payroll';
 import { clearDataCache } from '@/hooks/use-cached-data';
-import { exportToExcel } from '@/lib/excel';
+import { downloadBlob } from '@/lib/download';
 import { Modal, Message } from '@arco-design/web-react';
 
 jest.mock('@/services/payroll', () => ({
   payrollApi: {
     getPayrollRunDetails: jest.fn(),
+    exportPayrollRunDetails: jest.fn(),
     adjustPayrollRun: jest.fn(),
     getSalaryItems: jest.fn(),
     confirmPayrollRun: jest.fn(),
   },
 }));
 
-jest.mock('@/lib/excel', () => ({ exportToExcel: jest.fn() }));
+jest.mock('@/lib/download', () => ({ downloadBlob: jest.fn() }));
 
 // 权限在组件内通过 usePermission 判断；测试按用例控制 can('payroll:manage') 结果
 const mockCan = jest.fn((code?: string) => code === 'payroll:manage');
@@ -80,7 +81,7 @@ jest.mock('@arco-design/web-react', () => {
     Space: ({ children }: any) => <div>{children}</div>,
     Tag: ({ children }: any) => <span data-testid="tag">{children}</span>,
     Typography: { Text: ({ children }: any) => <span>{children}</span> },
-    Message: { success: jest.fn(), error: jest.fn() },
+    Message: { success: jest.fn(), error: jest.fn(), info: jest.fn() },
     // DataState 依赖项：错误文案/空态/骨架屏（外层 role="alert" 已由 DataState 提供）
     Result: ({ subTitle, extra }: any) => (
       <div>
@@ -187,9 +188,10 @@ describe('RunDetailsModal', () => {
     expect(screen.getAllByText('5,200.00')).toHaveLength(3);
   });
 
-  it('导出批次明细：按「员工 × 工资项」摊平，文件名带批次月份', async () => {
+  it('导出批次明细：调用后端带水印 Excel 导出接口，文件名带批次月份', async () => {
     const user = userEvent.setup();
-    (exportToExcel as jest.Mock).mockReturnValue(true);
+    const blob = new Blob(['xlsx']);
+    (payrollApi.exportPayrollRunDetails as jest.Mock).mockResolvedValue(blob);
     render(<RunDetailsModal visible run={mockRun} onCancel={jest.fn()} />);
 
     await waitFor(() => {
@@ -197,11 +199,10 @@ describe('RunDetailsModal', () => {
     });
     await user.click(screen.getByText('导出明细'));
 
-    expect(exportToExcel).toHaveBeenCalledTimes(1);
-    const [filename, , , rows] = (exportToExcel as jest.Mock).mock.calls[0];
-    expect(filename).toContain('2026-08');
-    // 2 个工资项 + 1 个调整项，逐行摊平便于 Excel 按项对账
-    expect(rows).toHaveLength(3);
+    await waitFor(() => {
+      expect(payrollApi.exportPayrollRunDetails).toHaveBeenCalledWith(1);
+    });
+    expect(downloadBlob).toHaveBeenCalledWith(blob, expect.stringContaining('算薪明细-2026-08.xlsx'));
   });
 
   it('draft 批次可添加调整并调用 adjustPayrollRun 后刷新', async () => {

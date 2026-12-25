@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Put, Patch, Param, Body, Query, Req, UseGuards, HttpCode, ParseIntPipe, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Param, Body, Query, Req, Res, UseGuards, HttpCode, ParseIntPipe, BadRequestException } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionGuard } from '../auth/permission.guard';
@@ -110,6 +111,26 @@ export class PayrollController {
   async details(@Param('id', ParseIntPipe) id: number, @Req() req: RequestContext) {
     const data = await this.payrollService.getRunDetails(id, req!.user.id);
     return { code: 0, data };
+  }
+
+  /** 导出算薪批次明细（带导出水印的 Excel，数据范围与明细接口一致） */
+  @Get('runs/:id/details/export')
+  @RequirePermission('payroll:view')
+  async exportDetails(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: RequestContext,
+    @Res() res: FastifyReply,
+  ) {
+    const buffer = await this.payrollService.exportRunDetails(id, req!.user.id);
+    res.header(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.header(
+      'Content-Disposition',
+      `attachment; filename="payroll-details.xlsx"; filename*=UTF-8''${encodeURIComponent('算薪明细.xlsx')}`,
+    );
+    res.send(buffer);
   }
 
   @Post('runs/:id/confirm')

@@ -14,6 +14,7 @@ import { CommonModule } from './common/common.module';
 import { LockModule } from './common/lock.module';
 import { AuthModule } from './auth/auth.module';
 import { HealthController } from './health/health.controller';
+import { HealthMonitorService } from './common/health-monitor.service';
 import { EmployeesModule } from './employees/employees.module';
 import { AttendanceModule } from './attendance/attendance.module';
 import { PayrollModule } from './payroll/payroll.module';
@@ -74,6 +75,7 @@ import { FilesModule } from './files/files.module';
   providers: [
     // 全局请求限流：60 次/分钟
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    HealthMonitorService,
   ],
 })
 export class AppModule {}

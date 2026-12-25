@@ -84,6 +84,56 @@ describe('JwtAuthGuard - 会话（单设备登录）校验', () => {
     expect(redis.mget).not.toHaveBeenCalled();
     expect(redis.get).not.toHaveBeenCalled();
   });
+
+  describe('首次登录未改密的后端强制拦截', () => {
+    function createContextWithUrl(token: string, url: string): any {
+      const req: any = { headers: { cookie: `access_token=${token}` }, url };
+      return {
+        switchToHttp: () => ({ getRequest: () => req }),
+        __req: req,
+      };
+    }
+
+    beforeEach(() => {
+      redis.isAvailable.mockReturnValue(false);
+      jwt.verifyAsync.mockResolvedValue({
+        sub: 1,
+        username: '于虹玉1',
+        jti: 'j1',
+        mustChangePassword: true,
+      });
+    });
+
+    it('访问业务接口时返回 403 AUTH_MUST_CHANGE_PASSWORD', async () => {
+      await expect(
+        guard.canActivate(createContextWithUrl('token', '/api/v1/employees')),
+      ).rejects.toThrow('请先修改初始密码后再使用系统');
+    });
+
+    it('访问改密、个人中心认证与通知接口时放行', async () => {
+      await expect(
+        guard.canActivate(createContextWithUrl('token', '/api/v1/auth/change-password')),
+      ).resolves.toBe(true);
+      await expect(
+        guard.canActivate(createContextWithUrl('token', '/api/v1/auth/me')),
+      ).resolves.toBe(true);
+      await expect(
+        guard.canActivate(createContextWithUrl('token', '/api/v1/notifications/unread-count?x=1')),
+      ).resolves.toBe(true);
+    });
+
+    it('已改密用户（mustChangePassword=false）访问业务接口正常放行', async () => {
+      jwt.verifyAsync.mockResolvedValue({
+        sub: 1,
+        username: '于虹玉1',
+        jti: 'j1',
+        mustChangePassword: false,
+      });
+      await expect(
+        guard.canActivate(createContextWithUrl('token', '/api/v1/employees')),
+      ).resolves.toBe(true);
+    });
+  });
 });
 
 /**

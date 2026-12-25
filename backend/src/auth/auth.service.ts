@@ -32,12 +32,15 @@ export interface PublicUser {
   username: string;
   name: string;
   permissions: string[];
+  mustChangePassword: boolean;
 }
 
 export interface JwtPayload {
   sub: number;
   username: string;
   jti: string;
+  /** 登录/续期时用户是否处于「必须修改初始密码」状态 */
+  mustChangePassword?: boolean;
   exp?: number;
   iat?: number;
 }
@@ -347,7 +350,12 @@ export class AuthService {
     }
 
     const jti = randomUUID();
-    const accessToken = await this.jwt.signAsync({ sub: user.id, username: user.username, jti });
+    const accessToken = await this.jwt.signAsync({
+      sub: user.id,
+      username: user.username,
+      jti,
+      mustChangePassword: user.mustChangePassword === true,
+    });
     if (this.redis.isAvailable()) {
       await this.redis.set(this.sessionKey(user.id), accessToken, JWT_EXPIRES_IN_SECONDS);
     }
@@ -360,12 +368,24 @@ export class AuthService {
     // 登录限流：超限直接拒绝，不查库、不暴露账号是否存在（T22.4）
     await this.rateLimit.assertNotBlocked(username, ip);
 
-    const user = await this.prisma.user.findUnique({
+    const userInclude = {
+      roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
+    } as const;
+    // 登录标识同时支持「账号名（员工姓名，重名带数字后缀）」和「随机工号」
+    let user = await this.prisma.user.findUnique({
       where: { username },
-      include: {
-        roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
-      },
+      include: userInclude,
     });
+    if (!user) {
+      const employeeNo = username.trim().toUpperCase();
+      if (employeeNo) {
+        const employee = await this.prisma.employee.findFirst({
+          where: { employeeNo },
+          include: { user: { include: userInclude } },
+        });
+        user = employee?.user ?? null;
+      }
+    }
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
       // 失败计数（Redis 未启用时直通）
       await this.rateLimit.registerFailure(username, ip);
@@ -385,7 +405,12 @@ export class AuthService {
     // 成功清零计数
     await this.rateLimit.reset(username);
     const jti = randomUUID();
-    const payload: JwtPayload = { sub: user.id, username: user.username, jti };
+    const payload: JwtPayload = {
+      sub: user.id,
+      username: user.username,
+      jti,
+      mustChangePassword: user.mustChangePassword === true,
+    };
     const accessToken = await this.jwt.signAsync(payload);
 
     // 单设备登录（Q16）：检查 Redis 中是否已有会话，如有则踢旧会话。
@@ -482,7 +507,10 @@ export class AuthService {
     });
     await this.validatePassword(newPassword, user.username);
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash, mustChangePassword: false },
+    });
 
     if (this.redis.isAvailable()) {
       // 置为撤销哨兵而非删除：JwtAuthGuard 对无会话记录采取 fail-open，
@@ -581,6 +609,7 @@ export class AuthService {
       username: user.username,
       name: user.realName,
       permissions: Array.from(new Set(permissions)),
+      mustChangePassword: user.mustChangePassword === true,
     };
   }
 

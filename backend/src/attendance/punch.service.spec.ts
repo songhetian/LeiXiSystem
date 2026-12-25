@@ -35,6 +35,8 @@ function createMockPrisma() {
     },
     punchLog: {
       create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
     },
     attendanceLocation: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -42,6 +44,9 @@ function createMockPrisma() {
     attendanceFieldWork: {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
+    },
+    attendanceRemoteWork: {
+      findMany: jest.fn().mockResolvedValue([]),
     },
   } as any;
 }
@@ -317,6 +322,7 @@ describe('PunchService', () => {
           where: { id: 99 },
           data: expect.objectContaining({
             lastPunch: expect.any(Date),
+            punchCount: { increment: 1 },
             status: 'normal',
           }),
         }),
@@ -1043,6 +1049,154 @@ describe('PunchService - 打卡位置校验', () => {
     expect(result.locations).toEqual([
       { id: 1, name: '总部', latitude: 30, longitude: 120, radius: 100, networkCidrs: '192.168.1.0/24' },
     ]);
+  });
+
+  // ---- 居家/异地办公授权（按员工或部门，生效时间段内免围栏校验） ----
+  const homeGrant = {
+    id: 11,
+    scopeType: 'employee',
+    employeeId: 1,
+    departmentId: null,
+    type: 'home',
+    startTime: new Date(2026, 7, 15, 0, 0, 0),
+    endTime: new Date(2026, 7, 15, 23, 59, 59),
+    city: null,
+    address: null,
+    status: 'active',
+  };
+  const remoteGrant = {
+    ...homeGrant,
+    id: 12,
+    type: 'remote',
+    city: '北京市',
+    address: '朝阳区建国路 1 号',
+  };
+
+  it('授权居家办公期间围栏外打卡允许，标记「居家办公」并记录定位和地址', async () => {
+    prisma.attendanceRemoteWork.findMany.mockResolvedValue([homeGrant]);
+
+    const result = await service.clockIn(10, {
+      location: { latitude: 31, longitude: 120, accuracy: 20, address: '石家庄市长安区' },
+      clientIp: '8.8.8.8',
+    });
+
+    expect(result.status).toBe('normal');
+    expect(result.location.status).toBe('home');
+    expect(result.location.needsReview).toBe(false);
+    expect(prisma.attendanceDaily.upsert).toHaveBeenCalled();
+    expect(prisma.attendanceFieldWork.findMany).not.toHaveBeenCalled();
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          locationStatus: 'home',
+          resultLabel: '居家办公',
+          address: '石家庄市长安区',
+          latitude: 31,
+          longitude: 120,
+        }),
+      }),
+    );
+    const punchData = prisma.punchLog.create.mock.calls[0][0].data;
+    expect(punchData.fieldWorkType).toBeUndefined();
+  });
+
+  it('授权异地办公期间围栏外打卡标记「异地办公」', async () => {
+    prisma.attendanceRemoteWork.findMany.mockResolvedValue([remoteGrant]);
+
+    const result = await service.clockIn(10, {
+      location: { latitude: 39.9, longitude: 116.4, accuracy: 20, address: '北京市朝阳区' },
+    });
+
+    expect(result.location.status).toBe('home');
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          locationStatus: 'home',
+          resultLabel: '异地办公',
+          address: '北京市朝阳区',
+        }),
+      }),
+    );
+  });
+
+  it('授权居家办公期间未获取定位：允许打卡但标记异常并提示补备注', async () => {
+    prisma.attendanceRemoteWork.findMany.mockResolvedValue([homeGrant]);
+
+    const result = await service.clockIn(10, { clientIp: '8.8.8.8' });
+
+    expect(result.status).toBe('normal');
+    expect(result.location.status).toBe('unavailable');
+    expect(result.location.needsReview).toBe(true);
+    expect(result.location.message).toContain('补充备注');
+    expect(prisma.attendanceDaily.upsert).toHaveBeenCalled();
+    expect(prisma.punchLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          locationStatus: 'unavailable',
+          locationReviewStatus: 'pending',
+          resultLabel: '居家办公',
+        }),
+      }),
+    );
+  });
+
+  it('getToday 返回当前生效的居家/异地办公授权', async () => {
+    prisma.attendanceRemoteWork.findMany.mockResolvedValue([homeGrant]);
+
+    const result = await service.getToday(10);
+
+    expect(result.remoteWork).toEqual(
+      expect.objectContaining({
+        type: 'home',
+        typeLabel: '居家办公',
+        startTime: homeGrant.startTime,
+        endTime: homeGrant.endTime,
+      }),
+    );
+  });
+
+  describe('位置异常待审打卡的事后补充说明', () => {
+    beforeEach(() => {
+      prisma.employee.findFirst.mockResolvedValue({ id: 1, employeeNo: 'E001', name: '张三', userId: 10 });
+    });
+
+    it('本人待审记录可补充说明，只更新 locationNote 不改审核状态', async () => {
+      prisma.punchLog.findUnique.mockResolvedValue({
+        id: 88,
+        employeeNo: 'E001',
+        locationReviewStatus: 'pending',
+      });
+      prisma.punchLog.update.mockResolvedValue({});
+
+      await expect(service.supplementLocationNote(10, 88, '  手机定位信号弱  ')).resolves.toEqual({
+        success: true,
+      });
+      expect(prisma.punchLog.update).toHaveBeenCalledWith({
+        where: { id: 88 },
+        data: { locationNote: '手机定位信号弱' },
+      });
+    });
+
+    it('非本人记录或不存在时拒绝', async () => {
+      prisma.punchLog.findUnique.mockResolvedValue({
+        id: 88,
+        employeeNo: 'OTHER',
+        locationReviewStatus: 'pending',
+      });
+      await expect(service.supplementLocationNote(10, 88, '说明')).rejects.toThrow('打卡记录不存在');
+      expect(prisma.punchLog.update).not.toHaveBeenCalled();
+    });
+
+    it('已审核或非待审记录不允许补充', async () => {
+      prisma.punchLog.findUnique.mockResolvedValue({
+        id: 88,
+        employeeNo: 'E001',
+        locationReviewStatus: 'approved',
+      });
+      await expect(service.supplementLocationNote(10, 88, '说明')).rejects.toThrow(
+        '该打卡记录无需补充说明或已审核',
+      );
+    });
   });
 });
 

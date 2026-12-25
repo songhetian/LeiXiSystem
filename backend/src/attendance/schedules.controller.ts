@@ -1,5 +1,5 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, HttpCode, Req, UseGuards, UnprocessableEntityException, ParseIntPipe } from '@nestjs/common';
-import type { FastifyRequest } from 'fastify';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, HttpCode, Req, Res, UseGuards, UnprocessableEntityException, ParseIntPipe } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionGuard } from '../auth/permission.guard';
@@ -92,6 +92,34 @@ export class SchedulesController {
       pageSize: pageSizeNum,
     });
     return { code: 0, message: 'ok', data: result };
+  }
+
+  /** 导出排班明细（后端生成带水印 Excel + 写操作审计日志） */
+  @Get('export')
+  @RequirePermission('attendance:view')
+  async exportSchedules(
+    @Req() req: RequestContext,
+    @Res() res: FastifyReply,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    const buffer = await this.schedulesService.exportSchedules({
+      userId: req.user.id,
+      startDate: startDate ?? '',
+      endDate: endDate ?? '',
+      departmentId: departmentId ? parseInt(departmentId, 10) : undefined,
+      keyword,
+      ip: req.ip,
+    });
+    const fileName = `排班_${startDate ?? ''}_${endDate ?? ''}.xlsx`;
+    res.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.header(
+      'Content-Disposition',
+      `attachment; filename="schedules.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    );
+    res.send(buffer);
   }
 
   @Get('matrix')

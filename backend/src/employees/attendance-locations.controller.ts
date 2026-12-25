@@ -17,6 +17,10 @@ const locationSchema = z.object({
   enabled: z.boolean().optional(),
 });
 const updateLocationSchema = locationSchema.partial();
+const assignEmployeesSchema = z.object({
+  employeeIds: z.array(z.number().int().positive()).min(1, '请选择员工').max(5000),
+  action: z.enum(['assign', 'remove']).default('assign'),
+});
 
 @Controller('attendance-locations')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -27,6 +31,29 @@ export class AttendanceLocationsController {
   @RequirePermission('employee:view')
   async list() {
     const result = await this.attendanceLocationsService.list();
+    return { code: 0, message: 'ok', data: result };
+  }
+
+  @Get('stats')
+  @RequirePermission('employee:view')
+  async stats() {
+    const result = await this.attendanceLocationsService.stats();
+    return { code: 0, message: 'ok', data: result };
+  }
+
+  @Put(':id/employees')
+  @HttpCode(200)
+  @RequirePermission('attendance:location:manage')
+  async assignEmployees(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const parsed = assignEmployeesSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: parsed.error.issues[0]?.message ?? '参数校验失败' });
+    }
+    const result = await this.attendanceLocationsService.assignEmployees(
+      id,
+      parsed.data.employeeIds,
+      parsed.data.action,
+    );
     return { code: 0, message: 'ok', data: result };
   }
 

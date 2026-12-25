@@ -1,4 +1,5 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import SystemUsersPage from '@/features/system/pages/users';
 import { systemApi } from '@/services/system';
@@ -13,6 +14,14 @@ jest.mock('@/services/system', () => ({
     updateUser: jest.fn(),
     deleteUser: jest.fn(),
     assignUserRoles: jest.fn(),
+    batchCreateEmployeeAccounts: jest.fn(),
+    exportEmployeeAccounts: jest.fn(),
+  },
+}));
+
+jest.mock('@/services/employee', () => ({
+  employeeApi: {
+    getOptions: jest.fn().mockResolvedValue({ code: 0, data: [] }),
   },
 }));
 
@@ -129,5 +138,61 @@ describe('用户管理 · 按钮级权限（REFACTOR_PLAN 11.6-3）', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pro-table')).toHaveAttribute('data-error', '网络错误');
     });
+  });
+
+  it('有权限时可按范围批量开通账号，并导出带水印 Excel 清单', async () => {
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
+      user: { id: 1, username: 'admin', name: '管理员', permissions: ['system:user:manage'] },
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
+    (systemApi.batchCreateEmployeeAccounts as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        accounts: [
+          {
+            employeeId: 1,
+            name: '程继伟',
+            employeeNo: 'NQDS2598',
+            username: '程继伟',
+            initialPassword: 'InitPass23',
+            role: 'staff',
+          },
+        ],
+        skipped: 2,
+        total: 1,
+      },
+    });
+    (systemApi.exportEmployeeAccounts as jest.Mock).mockResolvedValue(new Blob(['xlsx']));
+
+    const user = userEvent.setup();
+    render(<SystemUsersPage />);
+    await screen.findByText('系统管理员');
+    await user.click(screen.getByRole('button', { name: '批量开通员工账号' }));
+
+    // 范围选择弹窗出现，默认全部未开通员工
+    expect(await screen.findByText('开通范围')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '开始开通' }));
+
+    await waitFor(() => {
+      expect(systemApi.batchCreateEmployeeAccounts).toHaveBeenCalledWith({});
+    });
+    expect(await screen.findByText(/成功开通 1 个/)).toBeInTheDocument();
+    expect(screen.getByText('InitPass23')).toBeInTheDocument();
+    // 关闭提醒 + 下载走带水印 Excel 导出接口
+    expect(screen.getByText(/关闭后将无法再次查看/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '下载账号清单（Excel）' }));
+    await waitFor(() => {
+      expect(systemApi.exportEmployeeAccounts).toHaveBeenCalledWith([
+        expect.objectContaining({ username: '程继伟', initialPassword: 'InitPass23' }),
+      ]);
+    });
+  });
+
+  it('无 system:user:manage 时不展示「批量开通员工账号」', async () => {
+    mockUseAuthStore.mockImplementation((sel?: any) => { const state = ({
+      user: { id: 2, username: 'staff', name: '王小明', permissions: ['system:user:view'] },
+    } as any); return typeof sel === 'function' ? sel(state) : state; });
+    render(<SystemUsersPage />);
+    await screen.findByText('系统管理员');
+    expect(screen.queryByRole('button', { name: '批量开通员工账号' })).not.toBeInTheDocument();
   });
 });

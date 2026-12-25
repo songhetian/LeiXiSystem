@@ -16,7 +16,8 @@
     "db:reset": "dotenv -e ../.env -- prisma migrate reset --force",
     "test:e2e": "node scripts/run-e2e.js",
     "test:e2e:legacy": "E2E_JEST_CONFIG=jest.e2e.legacy.config.js node scripts/run-e2e.js",
-    "import:company-attendance": "dotenv -e ../.env -- node scripts/company-attendance/import-company-data.js"
+    "import:company-attendance": "dotenv -e ../.env -- node scripts/company-attendance/import-company-data.js",
+    "migrate:employee-accounts": "dotenv -e ../.env -- tsx scripts/company-attendance/migrate-employee-accounts.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^9.4.0",

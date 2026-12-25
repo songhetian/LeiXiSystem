@@ -90,6 +90,47 @@ describe('ProtectedRoute', () => {
     });
   });
 
+  describe('首次登录强制改密', () => {
+    const mockMustChange = () => {
+      (useAuthStore as unknown as jest.Mock).mockImplementation((sel?: any) => {
+        const state = {
+          isAuthenticated: true,
+          checkAuth: () => Promise.resolve(true),
+          user: { id: 2, name: '于虹玉', permissions: [], mustChangePassword: true },
+        };
+        return typeof sel === 'function' ? sel(state) : state;
+      });
+    };
+
+    it('未改密时访问其他页面会被引导到个人中心修改密码', () => {
+      mockPathname = '/';
+      mockMustChange();
+
+      render(
+        <ProtectedRoute>
+          <div data-testid="protected-content">Secret</div>
+        </ProtectedRoute>,
+      );
+
+      expect(mockReplace).toHaveBeenCalledWith('/profile?tab=password');
+      expect(screen.queryByTestId('protected-content')).not.toBeInTheDocument();
+    });
+
+    it('未改密时允许访问个人中心修改密码', () => {
+      mockPathname = '/profile';
+      mockMustChange();
+
+      render(
+        <ProtectedRoute>
+          <div data-testid="protected-content">修改密码</div>
+        </ProtectedRoute>,
+      );
+
+      expect(screen.getByTestId('protected-content')).toBeInTheDocument();
+      expect(mockReplace).not.toHaveBeenCalled();
+    });
+  });
+
   describe('权限检查', () => {
     const mockAuthenticatedUser = (permissions: string[]) => ({
       isAuthenticated: true,

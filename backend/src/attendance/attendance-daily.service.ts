@@ -36,6 +36,15 @@ function makeupMatchKey(employeeId: number, date: Date): string {
   return `${employeeId}:${date.toISOString().slice(0, 10)}`;
 }
 
+type DailyUpsertArgs = {
+  where: { employeeId_workDate: { employeeId: number; workDate: Date } };
+  create: Prisma.AttendanceDailyUncheckedCreateInput;
+  update: Prisma.AttendanceDailyUncheckedUpdateInput;
+};
+
+/** 批量写入并发度：避免逐条串行等待，也避免一次性打满数据库连接池 */
+const WRITE_CHUNK_SIZE = 50;
+
 @Injectable()
 export class AttendanceDailyService {
   constructor(
@@ -74,11 +83,7 @@ export class AttendanceDailyService {
    * 后提交者会撞 employeeId_workDate 唯一键。这里捕获 P2002 后改为 update 重试，
    * 保证重算幂等且不会因一条并发记录拖垮整批。
    */
-  private async upsertDailyWithRetry(args: {
-    where: { employeeId_workDate: { employeeId: number; workDate: Date } };
-    create: Prisma.AttendanceDailyUncheckedCreateInput;
-    update: Prisma.AttendanceDailyUncheckedUpdateInput;
-  }) {
+  private async upsertDailyWithRetry(args: DailyUpsertArgs) {
     try {
       await this.prisma.attendanceDaily.upsert(args as any);
     } catch (err) {
@@ -93,23 +98,38 @@ export class AttendanceDailyService {
     }
   }
 
+  /** 分块并发执行，替代逐条 await；既提升吞吐，又限制同时在途的查询数 */
+  private async runInChunks<T>(items: T[], fn: (item: T) => Promise<unknown>): Promise<void> {
+    for (let i = 0; i < items.length; i += WRITE_CHUNK_SIZE) {
+      await Promise.all(items.slice(i, i + WRITE_CHUNK_SIZE).map(fn));
+    }
+  }
+
+  /** 批量落库日报：先收集再分块并发 upsert，避免循环里逐条 await */
+  private async flushDailyWrites(writes: DailyUpsertArgs[]): Promise<void> {
+    if (!writes.length) return;
+    await this.runInChunks(writes, (args) => this.upsertDailyWithRetry(args));
+  }
+
   async recalculate(params: {
     employeeId?: number;
+    employeeIds?: number[];
     startDate: string;
     endDate: string;
     userId: number;
   }) {
-    const { employeeId, startDate, endDate, userId } = params;
+    const { employeeId, employeeIds, startDate, endDate, userId } = params;
 
     await this.monthlyService.checkDateRangeHasConfirmedMonthly({
       employeeId,
+      ...(employeeIds?.length ? { employeeIds } : {}),
       startDate,
       endDate,
       userId,
     });
 
     const scope = await this.dataScope.visibleScope(userId);
-    return this.recalculateWithScope({ employeeId, startDate, endDate, scope });
+    return this.recalculateWithScope({ employeeId, employeeIds, startDate, endDate, scope });
   }
 
   /**
@@ -127,6 +147,7 @@ export class AttendanceDailyService {
 
   private async recalculateWithScope(params: {
     employeeId?: number;
+    employeeIds?: number[];
     startDate: string;
     endDate: string;
     scope: { all: boolean; ids: number[]; selfEmployeeId?: number | null };
@@ -136,11 +157,21 @@ export class AttendanceDailyService {
 
   private async recalculateWithScopeUnlocked(params: {
     employeeId?: number;
+    employeeIds?: number[];
     startDate: string;
     endDate: string;
     scope: { all: boolean; ids: number[]; selfEmployeeId?: number | null };
   }) {
-    const { employeeId, startDate, endDate, scope } = params;
+    const {
+      employeeId,
+      employeeIds: requestedEmployeeIds,
+      startDate,
+      endDate,
+      scope,
+    } = params;
+    const targetIds = requestedEmployeeIds?.length
+      ? [...new Set(requestedEmployeeIds)]
+      : undefined;
 
     const rangeStart = new Date(startDate);
     const rangeEnd = new Date(endDate);
@@ -152,6 +183,7 @@ export class AttendanceDailyService {
       },
     };
     if (employeeId) scheduleWhere.employeeId = employeeId;
+    else if (targetIds) scheduleWhere.employeeId = { in: targetIds };
     if (scope.selfEmployeeId) {
       scheduleWhere.employeeId = scope.selfEmployeeId;
     } else if (!scope.all) {
@@ -171,6 +203,7 @@ export class AttendanceDailyService {
     // 一次查出可见范围内的员工，兼作 employeeNo → employeeId 的映射与越权过滤。
     const scopedEmployeeWhere: Prisma.EmployeeWhereInput = {};
     if (employeeId) scopedEmployeeWhere.id = employeeId;
+    else if (targetIds) scopedEmployeeWhere.id = { in: targetIds };
     if (scope.selfEmployeeId) {
       scopedEmployeeWhere.id = scope.selfEmployeeId;
     } else if (!scope.all) {
@@ -301,6 +334,7 @@ export class AttendanceDailyService {
     let count = 0;
     const matchedExceptions: MatchedException[] = [];
     const scheduledKeys = new Set<string>();
+    const dailyWrites: DailyUpsertArgs[] = [];
     for (const sched of schedules) {
       const workDate = sched.workDate;
       scheduledKeys.add(makeupMatchKey(sched.employeeId, workDate));
@@ -440,7 +474,7 @@ export class AttendanceDailyService {
         ? this.combineDateTime(workDate, merged.lastPunch, sched.shift.isNextDay, true)
         : null;
 
-      await this.upsertDailyWithRetry({
+      dailyWrites.push({
         where: {
           employeeId_workDate: { employeeId: sched.employeeId, workDate },
         },
@@ -525,6 +559,7 @@ export class AttendanceDailyService {
       employeeIdByNo,
       scheduledKeys,
       calendar,
+      dailyWrites,
     });
 
     // 无排班日被已通过外出/出差覆盖：也要生成/更新日报记录外出/出差时长
@@ -534,7 +569,11 @@ export class AttendanceDailyService {
       rangeStart,
       rangeEnd,
       calendar,
+      dailyWrites,
     });
+
+    // 所有日报行统一分块并发落库，避免数百条逐条 await
+    await this.flushDailyWrites(dailyWrites);
 
     await this.syncAutoExceptions({
       matched: matchedExceptions,
@@ -577,6 +616,8 @@ export class AttendanceDailyService {
     );
 
     const keep = new Set<string>();
+    const toCreate: Array<{ item: MatchedException; workDate: Date }> = [];
+    const toUpdate: Array<{ id: number; data: Record<string, unknown> }> = [];
     for (const item of matched) {
       const key = exceptionKey(item.employeeId, item.workDate, item.type);
       keep.add(key);
@@ -584,27 +625,7 @@ export class AttendanceDailyService {
       const workDate = new Date(`${item.workDate}T00:00:00.000Z`);
 
       if (!current) {
-        try {
-          await this.prisma.attendanceException.create({
-            data: {
-              employeeId: item.employeeId,
-              workDate,
-              type: item.type,
-              description: item.description,
-              status: item.status,
-              resolveType: item.resolveType,
-              deductMinutes: item.deductMinutes,
-            },
-          });
-        } catch (err) {
-          // 内存快照与落库之间有时间差：另一进程（02:00 全量重算 vs 排班写入触发的重算）
-          // 可能刚刚 create 过同键异常，撞 (employeeId, workDate, type) 唯一键。
-          // 按「对方刚写入、口径相同」处理：跳过即可，绝不能让一条重复异常拖垮整批重算。
-          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-            continue;
-          }
-          throw err;
-        }
+        toCreate.push({ item, workDate });
         continue;
       }
 
@@ -616,8 +637,8 @@ export class AttendanceDailyService {
       ) {
         continue;
       }
-      await this.prisma.attendanceException.update({
-        where: { id: current.id },
+      toUpdate.push({
+        id: current.id,
         data: {
           description: item.description,
           deductMinutes: item.deductMinutes,
@@ -627,6 +648,33 @@ export class AttendanceDailyService {
       });
     }
 
+    await this.runInChunks(toCreate, async ({ item, workDate }) => {
+      try {
+        await this.prisma.attendanceException.create({
+          data: {
+            employeeId: item.employeeId,
+            workDate,
+            type: item.type,
+            description: item.description,
+            status: item.status,
+            resolveType: item.resolveType,
+            deductMinutes: item.deductMinutes,
+          },
+        });
+      } catch (err) {
+        // 内存快照与落库之间有时间差：另一进程（02:00 全量重算 vs 排班写入触发的重算）
+        // 可能刚刚 create 过同键异常，撞 (employeeId, workDate, type) 唯一键。
+        // 按「对方刚写入、口径相同」处理：跳过即可，绝不能让一条重复异常拖垮整批重算。
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          return;
+        }
+        throw err;
+      }
+    });
+    await this.runInChunks(toUpdate, (u) =>
+      this.prisma.attendanceException.update({ where: { id: u.id }, data: u.data as any }),
+    );
+
     // 曾经命中、现在已不成立的自动异常（例如补卡通过后不再迟到）→ 清掉，避免长期挂着
     const stale = existing.filter(
       (row) =>
@@ -634,9 +682,9 @@ export class AttendanceDailyService {
         (row.description ?? '').startsWith(AUTO_EXCEPTION_PREFIX) &&
         !keep.has(exceptionKey(row.employeeId, row.workDate.toISOString().slice(0, 10), row.type)),
     );
-    for (const row of stale) {
-      await this.prisma.attendanceException.delete({ where: { id: row.id } });
-    }
+    await this.runInChunks(stale, (row) =>
+      this.prisma.attendanceException.delete({ where: { id: row.id } }),
+    );
   }
 
   /**
@@ -653,8 +701,9 @@ export class AttendanceDailyService {
     employeeIdByNo: Map<string, number>;
     scheduledKeys: Set<string>;
     calendar: Map<string, HolidayDayType>;
+    dailyWrites: DailyUpsertArgs[];
   }): Promise<number> {
-    const { allPunches, employeeIdByNo, scheduledKeys, calendar } = params;
+    const { allPunches, employeeIdByNo, scheduledKeys, calendar, dailyWrites } = params;
 
     // 打卡按 (员工 → 业务日 → 打卡) 归集。业务日取北京时间的日历日。
     const byEmployee = new Map<string, Map<string, typeof allPunches>>();
@@ -688,7 +737,7 @@ export class AttendanceDailyService {
         const firstPunch = base.firstPunch ? beijingDateTime(workDate, base.firstPunch) : null;
         const lastPunch = base.lastPunch ? beijingDateTime(workDate, base.lastPunch) : null;
 
-        await this.upsertDailyWithRetry({
+        dailyWrites.push({
           where: { employeeId_workDate: { employeeId, workDate } },
           create: {
             employeeId,
@@ -776,8 +825,9 @@ export class AttendanceDailyService {
     rangeStart: Date;
     rangeEnd: Date;
     calendar: Map<string, HolidayDayType>;
+    dailyWrites: DailyUpsertArgs[];
   }): Promise<number> {
-    const { fieldWorkMap, scheduledKeys, rangeStart, rangeEnd, calendar } = params;
+    const { fieldWorkMap, scheduledKeys, rangeStart, rangeEnd, calendar, dailyWrites } = params;
     let count = 0;
     for (const [employeeId, records] of fieldWorkMap) {
       for (
@@ -801,7 +851,7 @@ export class AttendanceDailyService {
             ? 'weekend'
             : 'normal';
 
-        await this.upsertDailyWithRetry({
+        dailyWrites.push({
           where: { employeeId_workDate: { employeeId, workDate } },
           create: {
             employeeId,

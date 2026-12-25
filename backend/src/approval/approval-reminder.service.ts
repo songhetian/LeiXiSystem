@@ -65,6 +65,12 @@ export class ApprovalReminderService {
 
     const approverInstancesMap = new Map<number, Array<{ id: number; title: string }>>();
     let totalInstancePairs = 0;
+    // 同一轮提醒内缓存审批人解析结果，避免 N 条超时审批重复查角色/审批组/部门负责人（N+1）
+    const approverCaches = {
+      role: new Map<string, number[]>(),
+      group: new Map<number, number[]>(),
+      departmentManager: new Map<number, number | null>(),
+    };
 
     for (const instance of instances) {
       const currentRecord = instance.records.find(
@@ -72,10 +78,14 @@ export class ApprovalReminderService {
       );
       if (!currentRecord) continue;
 
-      const approverIds = await this.getApproverIdsForNode(currentRecord.node, {
-        applicantId: instance.applicantId,
-        applicantDepartmentId: instance.departmentId,
-      });
+      const approverIds = await this.getApproverIdsForNode(
+        currentRecord.node,
+        {
+          applicantId: instance.applicantId,
+          applicantDepartmentId: instance.departmentId,
+        },
+        approverCaches,
+      );
       for (const userId of approverIds) {
         if (!approverInstancesMap.has(userId)) {
           approverInstancesMap.set(userId, []);
@@ -91,16 +101,29 @@ export class ApprovalReminderService {
     let remindedCount = 0;
     const { start: todayStart, end: todayEnd } = this.getTodayRange();
 
-    for (const [userId, userInstances] of approverInstancesMap.entries()) {
-      const alreadyNotified = await this.prisma.notification.count({
-        where: {
-          userId,
-          type: this.NOTIFICATION_TYPE,
-          createdAt: { gte: todayStart, lt: todayEnd },
-        },
-      });
+    // 一次查出本轮涉及的审批人今天是否已提醒过，替代逐用户 notification.count（N+1）
+    const targetUserIds = [...approverInstancesMap.keys()];
+    const notifiedRows = targetUserIds.length
+      ? await this.prisma.notification.findMany({
+          where: {
+            userId: { in: targetUserIds },
+            type: this.NOTIFICATION_TYPE,
+            createdAt: { gte: todayStart, lt: todayEnd },
+          },
+          select: { userId: true },
+        })
+      : [];
+    const notifiedUserIds = new Set<number>(notifiedRows.map((row: any) => row.userId));
 
-      if (alreadyNotified > 0) {
+    const pendingNotifications: Array<{
+      userId: number;
+      title: string;
+      content: string;
+      type: string;
+      relatedType: string;
+    }> = [];
+    for (const [userId, userInstances] of approverInstancesMap.entries()) {
+      if (notifiedUserIds.has(userId)) {
         continue;
       }
 
@@ -115,15 +138,19 @@ export class ApprovalReminderService {
         content = displayTitles.join('、') + ' 已超时，请及时处理';
       }
 
-      await this.notificationService.create({
+      pendingNotifications.push({
         userId,
         title: '您有 ' + count + ' 条审批已超时',
         content,
         type: this.NOTIFICATION_TYPE,
         relatedType: 'approval_overdue',
       });
+    }
 
-      remindedCount++;
+    if (pendingNotifications.length > 0) {
+      // 个性化内容逐人不同，但落库可一次批量 createMany，替代逐人 create
+      const result = await this.notificationService.createManyPersonalized(pendingNotifications);
+      remindedCount += result?.count ?? pendingNotifications.length;
     }
 
     return {
@@ -160,13 +187,22 @@ export class ApprovalReminderService {
       userId?: number | null;
     },
     ctx: { applicantId?: number | null; applicantDepartmentId?: number | null } = {},
+    caches?: {
+      role: Map<string, number[]>;
+      group: Map<number, number[]>;
+      departmentManager: Map<number, number | null>;
+    },
   ): Promise<number[]> {
     if (node.type === 'role' && node.roleCode) {
+      const cached = caches?.role.get(node.roleCode);
+      if (cached) return cached;
       const userRoles = await this.prisma.userRole.findMany({
         where: { role: { code: node.roleCode } },
         select: { userId: true },
       });
-      return userRoles.map((ur) => ur.userId);
+      const ids = userRoles.map((ur) => ur.userId);
+      caches?.role.set(node.roleCode, ids);
+      return ids;
     }
 
     if (node.type === 'user' && node.userId) {
@@ -174,17 +210,27 @@ export class ApprovalReminderService {
     }
 
     if (node.type === 'group' && node.approvalGroupId) {
+      const cached = caches?.group.get(node.approvalGroupId);
+      if (cached) return cached;
       const members = await this.prisma.approvalGroupMember.findMany({
         where: { groupId: node.approvalGroupId },
         select: { userId: true },
       });
-      return members.map((m) => m.userId);
+      const ids = members.map((m) => m.userId);
+      caches?.group.set(node.approvalGroupId, ids);
+      return ids;
     }
 
     if (node.type === 'department_manager') {
-      const managerUserId = await this.resolveDepartmentManagerUserId(
-        ctx.applicantDepartmentId,
-      );
+      const deptId = ctx.applicantDepartmentId;
+      if (deptId !== undefined && deptId !== null && caches?.departmentManager.has(deptId)) {
+        const cachedManager = caches.departmentManager.get(deptId);
+        return cachedManager === null || cachedManager === undefined ? [] : [cachedManager];
+      }
+      const managerUserId = await this.resolveDepartmentManagerUserId(deptId);
+      if (deptId !== undefined && deptId !== null) {
+        caches?.departmentManager.set(deptId, managerUserId);
+      }
       return managerUserId === null ? [] : [managerUserId];
     }
 

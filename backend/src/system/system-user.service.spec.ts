@@ -8,7 +8,9 @@ function createMockPrisma() {
   return {
     user: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
       create: jest.fn(),
+      createMany: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
     },
@@ -452,7 +454,7 @@ describe('SystemUserService — 密码强度校验', () => {
       // 员工档案必然被创建并绑定到该 userId，且带上指定的部门/岗位
       expect(prisma.employee.create).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({
-          userId: 7, departmentId: 10, positionId: 5, employeeNo: 'U0007', name: '人事', status: 'active',
+          userId: 7, departmentId: 10, positionId: 5, employeeNo: expect.stringMatching(/^[A-HJ-NP-Z]{4}[2-9]{4}$/), name: '人事', status: 'active',
         }),
       }));
     });
@@ -491,6 +493,36 @@ describe('SystemUserService — 密码强度校验', () => {
     });
   });
 
+  describe('exportEmployeeAccounts 账号清单导出水印', () => {
+    it('导出 xlsx 带顶部说明、页眉页脚与背景水印，并包含登录名/初始密码列', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        realName: '人事专员',
+        username: 'hr',
+        employees: [{ employeeNo: 'WXYZ6789' }],
+      });
+      const buffer = await service.exportEmployeeAccounts(9, [
+        {
+          name: '于虹玉',
+          employeeNo: 'ABCD2345',
+          username: '于虹玉1',
+          initialPassword: 'InitPass23',
+          role: 'staff',
+        },
+      ]);
+      const ExcelJS = await import('exceljs');
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buffer as any);
+      const sheet = wb.worksheets[0];
+      expect(String(sheet.getRow(1).getCell(1).value)).toContain('内部资料｜导出人：人事专员（WXYZ6789）｜导出时间：');
+      expect(sheet.headerFooter.oddHeader).toContain('内部资料｜导出人：人事专员（WXYZ6789）');
+      expect(sheet.getBackgroundImageId()).not.toBeUndefined();
+      // 第 1 行水印，第 2 行表头，第 3 行数据
+      expect(sheet.getRow(2).getCell(4).value).toBe('登录名');
+      expect(sheet.getRow(3).getCell(4).value).toBe('于虹玉1');
+      expect(sheet.getRow(3).getCell(5).value).toBe('InitPass23');
+    });
+  });
+
   describe('updateUser', () => {
     beforeEach(() => {
       prisma.user.findUnique.mockResolvedValue({ id: 1, username: 'test' });
@@ -525,6 +557,22 @@ describe('SystemUserService — 密码强度校验', () => {
       await expect(
         service.updateUser(1, { password: 'testuser123' }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('管理员重置密码后标记 mustChangePassword=true，要求下次登录强制改密', async () => {
+      await service.updateUser(1, { password: 'abcd1234' });
+      expect(prisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 1 },
+          data: expect.objectContaining({ mustChangePassword: true }),
+        }),
+      );
+    });
+
+    it('仅改姓名/状态时不改动 mustChangePassword', async () => {
+      await service.updateUser(1, { name: 'newname' });
+      const data = prisma.user.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('mustChangePassword');
     });
   });
 
@@ -994,6 +1042,47 @@ describe('SystemUserService — 密码强度校验', () => {
         'auth.session_replaced',
         expect.objectContaining({ userId: 6 }),
       );
+    });
+  });
+
+  describe('批量开通员工账号', () => {
+    it('批量 createMany 用户/角色并一次 CASE 回写员工 userId，不再逐人事务', async () => {
+      const prisma = createMockPrisma() as any;
+      prisma.role.findUnique.mockResolvedValue({ id: 3, code: 'staff', name: '员工' });
+      prisma.employee.findMany.mockResolvedValue([
+        { id: 7, name: '张三', employeeNo: 'E001', userId: null, departmentId: 1 },
+        { id: 8, name: '张三', employeeNo: 'E002', userId: null, departmentId: 1 },
+      ]);
+      prisma.user.findMany.mockResolvedValue([]);
+      const tx = {
+        user: {
+          createMany: jest.fn().mockResolvedValue({ count: 2 }),
+          findMany: jest.fn().mockResolvedValue([
+            { id: 101, username: '张三1' },
+            { id: 102, username: '张三2' },
+          ]),
+        },
+        userRole: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+        $executeRawUnsafe: jest.fn().mockResolvedValue(2),
+      };
+      prisma.$transaction.mockImplementation(async (fn: any) => fn(tx));
+      const svc = new SystemUserService(
+        prisma,
+        createMockRedis() as any,
+        createMockSettingsService() as any,
+        createMockPermCache() as any,
+        createMockDataScope() as any,
+      );
+
+      const result = await svc.batchCreateEmployeeAccounts({});
+
+      expect(tx.user.createMany).toHaveBeenCalledTimes(1);
+      expect(tx.user.createMany.mock.calls[0][0].data).toHaveLength(2);
+      expect(tx.userRole.createMany).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRawUnsafe.mock.calls[0][0]).toContain('UPDATE employees SET user_id = CASE id');
+      expect(result.total).toBe(2);
+      expect(result.accounts.map((a: any) => a.username)).toEqual(['张三1', '张三2']);
     });
   });
 });

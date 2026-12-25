@@ -243,11 +243,12 @@ export const NAV_DOMAINS: NavDomain[] = [
         key: 'attendance-punch-settings',
         label: '打卡设置',
         path: '/attendance/punch-settings',
-        keywords: '打卡 定位 围栏 审核 设备 打卡机 location review device',
+        keywords: '打卡 定位 围栏 审核 设备 打卡机 居家 异地 location review device remote work',
         tabs: [
           // 打卡定位列表端点（GET /attendance-locations）要求 employee:view，写操作才要求 attendance:location:manage
           { key: 'locations', label: '打卡定位', permission: 'employee:view' },
           { key: 'location-review', label: '定位异常审核', permission: 'attendance:view' },
+          { key: 'remote-work', label: '居家/异地办公', permission: 'attendance:manage' },
           { key: 'devices', label: '打卡设备', permission: 'attendance:manage' },
         ],
       },

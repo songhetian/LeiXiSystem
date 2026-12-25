@@ -15,15 +15,17 @@ jest.mock('@/store/auth', () => ({
 
 jest.mock('@/lib/redirect', () => ({
   redirectToLogin: jest.fn(),
+  redirectToPasswordChange: jest.fn(),
 }));
 
 jest.mock('@arco-design/web-react', () => ({
   Message: { error: jest.fn(), success: jest.fn() },
 }));
 
-import { redirectToLogin } from '@/lib/redirect';
+import { redirectToLogin, redirectToPasswordChange } from '@/lib/redirect';
 
 const redirectToLoginMock = redirectToLogin as jest.Mock;
+const redirectToPasswordChangeMock = redirectToPasswordChange as jest.Mock;
 const messageError = Message.error as jest.Mock;
 
 // 用自定义 adapter 让 axios 拦截器跑真实错误分支，从而验证 Toast 行为
@@ -91,6 +93,31 @@ describe('request 错误 Toast 去重', () => {
     showErrorToast('重复提示');
     showErrorToast('重复提示');
     expect(messageError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('文件导出错误与强制改密拦截', () => {
+  it('responseType=blob 的错误响应能解析出后端 JSON 文案并提示', async () => {
+    const blob = new Blob([JSON.stringify({ code: 2001, message: '导出失败：数据范围为空' })], {
+      type: 'application/json',
+    });
+    (request.defaults.adapter as any) = rejectWithStatus(400, blob);
+    await expect(
+      request.get('/employees/export', { responseType: 'blob' }),
+    ).rejects.toMatchObject({ message: '导出失败：数据范围为空' });
+    expect(messageError).toHaveBeenCalledWith('导出失败：数据范围为空');
+  });
+
+  it('未改密用户访问业务接口被 403/5023 拦截时跳转个人中心改密，不弹权限提示', async () => {
+    (request.defaults.adapter as any) = rejectWithStatus(403, {
+      code: 5023,
+      message: '请先修改初始密码后再使用系统',
+    });
+    await expect(request.get('/employees')).rejects.toMatchObject({
+      message: '请先修改初始密码后再使用系统',
+    });
+    expect(redirectToPasswordChangeMock).toHaveBeenCalledTimes(1);
+    expect(messageError).not.toHaveBeenCalled();
   });
 });
 

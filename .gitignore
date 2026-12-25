@@ -59,6 +59,10 @@ test-output.txt
 # ===== 生成的报表产物（测试/定时任务导出） =====
 backend/exports/
 
+# ===== 数据库备份文件 =====
+backups/
+*.sql.gz
+
 # ===== 运行时上传产物（系统 Logo 等，运行时生成不入版本管理） =====
 backend/uploads/system/
 

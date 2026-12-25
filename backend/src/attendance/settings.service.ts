@@ -142,7 +142,8 @@ export class AttendanceSettingsService {
     data: Record<string, number | boolean | string | null>,
     updatedBy?: number,
   ): Promise<AttendanceSettings> {
-    // Upsert each provided key
+    // 并发送入各配置项，避免 17 个设置项串行 17 次 upsert
+    const upserts: Array<Promise<unknown>> = [];
     for (const [camelCase, value] of Object.entries(data)) {
       const def = SETTING_MAP.get(camelCase);
       if (!def) continue; // ignore unknown keys
@@ -150,21 +151,24 @@ export class AttendanceSettingsService {
       // null / 空串写入空串，读取时按 null（跟随上级）处理
       const stringValue = value === null || value === undefined ? '' : String(value);
 
-      await this.prisma.systemSetting.upsert({
-        where: { key: def.key },
-        update: {
-          value: stringValue,
-          updatedBy,
-        },
-        create: {
-          group: 'attendance',
-          key: def.key,
-          value: stringValue,
-          isPublic: def.isPublic,
-          updatedBy,
-        },
-      });
+      upserts.push(
+        this.prisma.systemSetting.upsert({
+          where: { key: def.key },
+          update: {
+            value: stringValue,
+            updatedBy,
+          },
+          create: {
+            group: 'attendance',
+            key: def.key,
+            value: stringValue,
+            isPublic: def.isPublic,
+            updatedBy,
+          },
+        }),
+      );
     }
+    await Promise.all(upserts);
 
     // Return the full, freshly-read settings object
     return this.getSettings();

@@ -131,13 +131,24 @@ async function main() {
   }
   console.log('shifts', Object.keys(shiftMap).length);
 
-  // 5) 员工
+  // 5) 员工：工号改为 4 位大写字母 + 4 位数字（排除 I/O/0/1），全局唯一
+  const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const DIGITS = '23456789';
+  const usedNos = new Set();
+  const makeEmployeeNo = () => {
+    for (;;) {
+      let no = '';
+      for (let i = 0; i < 4; i++) no += LETTERS[Math.floor(Math.random() * LETTERS.length)];
+      for (let i = 0; i < 4; i++) no += DIGITS[Math.floor(Math.random() * DIGITS.length)];
+      if (!usedNos.has(no)) { usedNos.add(no); return no; }
+    }
+  };
   const empKeyToEmp = {};
   const empNoMap = {};
   for (const e of data.roster) {
     const emp = await prisma.employee.create({
       data: {
-        employeeNo: e.employeeNo,
+        employeeNo: makeEmployeeNo(),
         name: trunc(e.name, 50),
         departmentId: deptMap[trunc(e.departmentName, 50)],
         positionId: e.positionName ? posMap[e.positionName] : null,

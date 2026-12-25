@@ -185,6 +185,86 @@ export class NotificationService implements NotificationClientInterface {
     return { count: totalCreated };
   }
 
+  /**
+   * 批量发送「每用户内容不同」的个性化通知：一次 createMany 落库 + 统一实时推送，
+   * 替代在循环里逐用户 create（如审批超时提醒：每个审批人的待办列表不同）。
+   */
+  async createManyPersonalized(items: Array<{
+    userId: number;
+    title: string;
+    content?: string;
+    type?: string;
+    relatedId?: number;
+    relatedType?: string;
+    channels?: NotificationChannel[];
+  }>) {
+    if (!items.length) return { count: 0 };
+
+    const prepared = items.map((item) => {
+      const { channels: channelList = [NotificationChannel.IN_APP], ...rest } = item;
+      const baseChannels: NotificationChannels = {};
+      for (const ch of channelList) {
+        if (ch === NotificationChannel.IN_APP) {
+          baseChannels[ch] = 'sent';
+        } else if (this.providerMap.has(ch)) {
+          baseChannels[ch] = 'pending';
+        } else {
+          baseChannels[ch] = 'skipped';
+        }
+      }
+      const externalChannels = channelList.filter(
+        (ch) => ch !== NotificationChannel.IN_APP && this.providerMap.has(ch),
+      );
+      return { ...rest, channels: baseChannels, externalChannels };
+    });
+
+    const withExternal = prepared.filter((p) => p.externalChannels.length > 0);
+    if (withExternal.length > 0) {
+      await this.forEachWithConcurrency(withExternal, 5, async (item) => {
+        const statuses = await this.sendToChannels(item.externalChannels, {
+          userId: item.userId,
+          title: item.title,
+          content: item.content,
+          type: item.type,
+          relatedId: item.relatedId,
+          relatedType: item.relatedType,
+        });
+        item.channels = { ...item.channels, ...statuses };
+      });
+    }
+
+    const BATCH_SIZE = 500;
+    let totalCreated = 0;
+    for (let i = 0; i < prepared.length; i += BATCH_SIZE) {
+      const chunk = prepared.slice(i, i + BATCH_SIZE);
+      const result = await this.prisma.notification.createMany({
+        data: chunk.map((p) => ({
+          userId: p.userId,
+          title: p.title,
+          content: p.content,
+          type: p.type,
+          relatedId: p.relatedId,
+          relatedType: p.relatedType,
+          channels: p.channels,
+        })),
+      });
+      totalCreated += result.count;
+    }
+
+    for (const p of prepared) {
+      this.eventEmitter.emit('notification.created', {
+        userId: p.userId,
+        title: p.title,
+        content: p.content,
+        type: p.type,
+        relatedId: p.relatedId,
+        relatedType: p.relatedType,
+        channels: p.channels,
+      });
+    }
+    return { count: totalCreated };
+  }
+
   /** 简单并发池：限制同时在途的异步任务数，避免外部渠道发送打满连接 */
   private async forEachWithConcurrency<T>(
     items: T[],

@@ -1,6 +1,8 @@
 import { Injectable, ConflictException, Logger, UnprocessableEntityException, BadRequestException, NotFoundException, ForbiddenException, Optional, HttpException, HttpStatus } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import * as ExcelJS from 'exceljs';
 import { DataScopeService } from '../common/data-scope.service';
+import { applyExcelWatermark } from '../common/export-watermark.util';
 import { ERROR_CODES } from '../common/error-codes';
 import { ACTIVE_EMPLOYEE_STATUSES } from '../common/employee-status';
 import { errorCode } from '../common/error.util';
@@ -57,6 +59,115 @@ export class SchedulesService {
     );
   }
 
+  /** 导出排班明细（带导出水印 + 操作审计日志，数据范围与排班日历一致） */
+  async exportSchedules(params: {
+    userId: number;
+    startDate: string;
+    endDate: string;
+    departmentId?: number;
+    keyword?: string;
+    ip?: string;
+  }): Promise<Buffer> {
+    const { userId, startDate, endDate, departmentId, keyword, ip } = params;
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    if (!startDate || !endDate || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+      throw new BadRequestException({ code: ERROR_CODES.PARAM_INVALID, message: '导出日期区间不合法' });
+    }
+    const scope = await this.dataScope.visibleScope(userId);
+    const empWhere: any = { status: { in: [...ACTIVE_EMPLOYEE_STATUSES] } };
+    if (scope.selfEmployeeId) {
+      empWhere.id = scope.selfEmployeeId;
+    } else if (!scope.all) {
+      if (departmentId !== undefined && !scope.ids.includes(departmentId)) {
+        throw new ForbiddenException({ code: ERROR_CODES.DATA_NO_PERMISSION, message: '无权导出该部门排班' });
+      }
+      empWhere.departmentId = departmentId !== undefined ? departmentId : { in: scope.ids };
+    } else if (departmentId !== undefined) {
+      empWhere.departmentId = departmentId;
+    }
+    const kw = keyword?.trim();
+    if (kw) {
+      empWhere.OR = [{ name: { contains: kw } }, { employeeNo: { contains: kw } }];
+    }
+    const employees = await this.prisma.employee.findMany({
+      where: empWhere,
+      select: { id: true, employeeNo: true, name: true, department: { select: { name: true } } },
+      orderBy: { id: 'asc' },
+    });
+    const empIds = employees.map((e: any) => e.id);
+    const schedules = empIds.length
+      ? await this.prisma.schedule.findMany({
+          where: { employeeId: { in: empIds }, workDate: { gte: start, lte: end } },
+          include: { shift: true },
+          orderBy: [{ employeeId: 'asc' }, { workDate: 'asc' }],
+        })
+      : [];
+    const empMap = new Map<number, any>(employees.map((e: any) => [e.id, e]));
+
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet('排班');
+    sheet.columns = [
+      { header: '工号', key: 'employeeNo', width: 15 },
+      { header: '姓名', key: 'name', width: 12 },
+      { header: '部门', key: 'department', width: 18 },
+      { header: '日期', key: 'date', width: 14 },
+      { header: '班次', key: 'shift', width: 14 },
+      { header: '班次时间', key: 'time', width: 20 },
+    ];
+    for (const s of schedules as any[]) {
+      const emp = empMap.get(s.employeeId);
+      const d = new Date(s.workDate);
+      const dateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+      sheet.addRow({
+        employeeNo: emp?.employeeNo ?? '',
+        name: emp?.name ?? '',
+        department: emp?.department?.name ?? '',
+        date: dateStr,
+        shift: s.shift?.name ?? '',
+        time: s.shift ? `${s.shift.startTime}-${s.shift.endTime}${s.shift.isNextDay ? ' 次日' : ''}` : '',
+      });
+    }
+
+    const exporter = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        realName: true,
+        username: true,
+        employees: { select: { employeeNo: true }, take: 1 },
+      },
+    });
+    applyExcelWatermark(wb, {
+      exporterName: exporter?.realName || exporter?.username || `用户${userId}`,
+      exporterEmployeeNo: exporter?.employees?.[0]?.employeeNo ?? null,
+    });
+    const buffer = Buffer.from((await wb.xlsx.writeBuffer()) as any);
+
+    // 导出审计留痕：谁在什么时间导出了哪个范围、多少条
+    await this.prisma.operationLog
+      .create({
+        data: {
+          userId,
+          username: exporter?.username ?? '',
+          module: '考勤管理',
+          action: '导出排班表',
+          method: 'GET',
+          url: '/api/v1/schedules/export',
+          ip: ip ?? null,
+          params: JSON.stringify({
+            startDate,
+            endDate,
+            departmentId: departmentId ?? null,
+            keyword: kw ?? null,
+          }),
+          result: JSON.stringify({ employees: employees.length, count: schedules.length }),
+          status: 'success',
+        },
+      })
+      .catch(() => {});
+    return buffer;
+  }
+
   /**
    * 并发 upsert 同一 (employeeId, workDate) 时，双方都可能走 create 分支，
    * 后提交者撞唯一键 P2002；此时退化为 update 覆盖，语义与 upsert 一致。
@@ -84,6 +195,80 @@ export class SchedulesService {
       }
       throw e;
     }
+  }
+
+  /**
+   * 批量写排班：一次查出现有行 → createMany 批量新增 + 按班次分组 updateMany。
+   * 原来事务内逐条 upsert，500 条就是 500 次数据库往返；现在固定 1 次查询 + 少量写入。
+   * 调用方已持有 schedule:write 锁，并已做跨天重叠校验。
+   */
+  private async bulkUpsertSchedules(db: any, rows: ScheduleInput[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    const employeeIds = [...new Set(rows.map((r) => r.employeeId))];
+    const workDates = [
+      ...new Map(rows.map((r) => [dateKey(r.workDate), r.workDate])).values(),
+    ];
+    const existing = await db.schedule.findMany({
+      where: { employeeId: { in: employeeIds }, workDate: { in: workDates } },
+      select: { id: true, employeeId: true, workDate: true, shiftId: true },
+    });
+    const existingMap = new Map<string, { id: number; shiftId: number }>(
+      (existing ?? []).map((r: any) => [
+        `${r.employeeId}:${dateKey(r.workDate)}`,
+        { id: r.id, shiftId: r.shiftId },
+      ]),
+    );
+
+    const toCreate: ScheduleInput[] = [];
+    const updateIdsByShift = new Map<number, number[]>();
+    for (const row of rows) {
+      const hit = existingMap.get(`${row.employeeId}:${dateKey(row.workDate)}`);
+      if (!hit) {
+        toCreate.push(row);
+      } else if (hit.shiftId !== row.shiftId) {
+        const ids = updateIdsByShift.get(row.shiftId) ?? [];
+        ids.push(hit.id);
+        updateIdsByShift.set(row.shiftId, ids);
+      }
+    }
+    if (toCreate.length) {
+      await db.schedule.createMany({
+        data: toCreate.map((row) => ({
+          employeeId: row.employeeId,
+          shiftId: row.shiftId,
+          workDate: row.workDate,
+        })),
+        skipDuplicates: true,
+      });
+    }
+    for (const [shiftId, ids] of updateIdsByShift) {
+      await db.schedule.updateMany({
+        where: { id: { in: ids } },
+        data: { shiftId },
+      });
+    }
+    return rows.length;
+  }
+
+  /** 批量写入（含写锁 + 跨天重叠校验 + 事务），供 batch 与 batchByGroup 复用 */
+  private async persistBatchRows(rows: ScheduleInput[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    return this.withWriteLock(async () => {
+      await this.assertNoCrossDayOverlap(rows);
+      try {
+        return await this.prisma.$transaction(async (tx) => {
+          return this.bulkUpsertSchedules(tx, rows);
+        });
+      } catch (e) {
+        if (errorCode(e) === 'P2003') {
+          throw new UnprocessableEntityException({
+            code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
+            message: '员工或班次不存在',
+          });
+        }
+        throw e;
+      }
+    });
   }
 
   async create(dto: { employeeId: number; shiftId: number; workDate: string }, userId: number) {
@@ -136,27 +321,7 @@ export class SchedulesService {
       });
     }
     const rows = Array.from(deduped.values());
-    const count = await this.withWriteLock(async () => {
-      await this.assertNoCrossDayOverlap(rows);
-      try {
-        return await this.prisma.$transaction(async (tx) => {
-          let n = 0;
-          for (const item of rows) {
-            await this.upsertSchedule(tx, item);
-            n++;
-          }
-          return n;
-        });
-      } catch (e) {
-        if (errorCode(e) === 'P2003') {
-          throw new UnprocessableEntityException({
-            code: ERROR_CODES.SCHEDULE_TARGET_NOT_FOUND,
-            message: '员工或班次不存在',
-          });
-        }
-        throw e;
-      }
-    });
+    const count = await this.persistBatchRows(rows);
     const recalcSkipped = await this.recalcAffected(
       rows.map((item) => ({ employeeId: item.employeeId, workDate: item.workDate })),
       userId,
@@ -229,6 +394,8 @@ export class SchedulesService {
         message: '考勤组没有在职成员，无法排班',
       });
     }
+    // 数据范围校验：主管只能给负责部门的考勤组排班，防止通过 groupId 越权排其他部门
+    await this.assertManyInScope(employees.map((e) => e.id), userId);
 
     const weekdays = new Set(dto.weekdays?.length ? dto.weekdays : [1, 2, 3, 4, 5]);
     const start = new Date(dto.startDate);
@@ -264,16 +431,32 @@ export class SchedulesService {
       }
     }
     if (items.length === 0) {
-      return { count: 0, employees: employees.length, items: 0 };
+      return { count: 0, employees: employees.length, items: 0, recalcSkipped: 0 };
     }
 
     let count = 0;
+    const allRows: ScheduleInput[] = [];
     for (let i = 0; i < items.length; i += MAX_SCHEDULE_BATCH_ITEMS) {
       const chunk = items.slice(i, i + MAX_SCHEDULE_BATCH_ITEMS);
-      const result = await this.batch(chunk, userId);
-      count += result.count;
+      const deduped = new Map<string, ScheduleInput>();
+      for (const item of chunk) {
+        const workDate = new Date(item.workDate);
+        deduped.set(`${item.employeeId}:${dateKey(workDate)}`, {
+          employeeId: item.employeeId,
+          shiftId: item.shiftId,
+          workDate,
+        });
+      }
+      const rows = Array.from(deduped.values());
+      count += await this.persistBatchRows(rows);
+      allRows.push(...rows);
     }
-    return { count, employees: employees.length, items: items.length };
+    // 分块写入后统一重算一次：避免每 500 条就触发一轮全员日报重算
+    const recalcSkipped = await this.recalcAffected(
+      allRows.map((item) => ({ employeeId: item.employeeId, workDate: item.workDate })),
+      userId,
+    );
+    return { count, employees: employees.length, items: items.length, recalcSkipped };
   }
 
   async list(
@@ -514,28 +697,43 @@ export class SchedulesService {
     userId: number,
   ): Promise<number> {
     const today = beijingBusinessDate();
-    const seen = new Set<string>();
-    let skipped = 0;
+    // 按「月份」合并：一次把该月所有受影响员工交给日报服务批量重算。
+    // 原来按员工逐人调用（120 人 = 120 次全量查源表），现在每月只需 1 次。
+    const grouped = new Map<
+      string,
+      { employeeIds: Set<number>; dates: Set<string>; pairs: Set<string> }
+    >();
     for (const p of pairs) {
       if (p.workDate.getTime() >= today.getTime()) continue;
       const dateStr = p.workDate.toISOString().slice(0, 10);
-      const key = `${p.employeeId}:${dateStr}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const key = dateStr.slice(0, 7);
+      const group =
+        grouped.get(key) ?? { employeeIds: new Set<number>(), dates: new Set<string>(), pairs: new Set<string>() };
+      group.employeeIds.add(p.employeeId);
+      group.dates.add(dateStr);
+      group.pairs.add(`${p.employeeId}:${dateStr}`);
+      grouped.set(key, group);
+    }
+
+    let skipped = 0;
+    for (const [month, group] of grouped.entries()) {
+      const dates = [...group.dates].sort();
+      const startDate = dates[0];
+      const endDate = dates[dates.length - 1];
       try {
         await this.dailyService.recalculate({
-          employeeId: p.employeeId,
-          startDate: dateStr,
-          endDate: dateStr,
+          employeeIds: [...group.employeeIds],
+          startDate,
+          endDate,
           userId,
         });
       } catch (e) {
         // 最常见的原因是「该月月报已确认，不可回写日报」。排班本身必须写成功
         // （主操作），但**不能静默**：调用方要把这个数量回传给前端提示用户，
         // 否则用户会以为"改了排班，日报/月报自然就跟着变了"。
-        skipped += 1;
+        skipped += group.pairs.size;
         this.logger.warn(
-          `排班变更后重算日报失败（employeeId=${p.employeeId}, date=${dateStr}）: ${
+          `排班变更后重算日报失败（month=${month}, employees=${group.employeeIds.size}, range=${startDate}~${endDate}）: ${
             e instanceof Error ? e.message : String(e)
           }`,
         );

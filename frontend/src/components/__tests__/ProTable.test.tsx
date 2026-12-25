@@ -500,8 +500,9 @@ describe('ProTable 错误态 / 导出 / 极限分页', () => {
         reader.onload = () => resolve(String(reader.result));
         reader.readAsText(blob);
       });
-      // FileReader.readAsText 会按规范剥掉 UTF-8 BOM，这里断言表头与内容
-      expect(text.startsWith('姓名,金额')).toBe(true);
+      // FileReader.readAsText 会按规范剥掉 UTF-8 BOM，这里断言水印说明、表头与内容
+      expect(text.split('\n')[0]).toContain('内部资料｜导出人：');
+      expect(text.split('\n')[1]).toBe('姓名,金额');
       // 含双引号的值会按 CSV 规则整体加引号并把内部引号翻倍
       expect(text).toContain(`'=cmd|""/c calc""!A1`);
       expect(text).toContain('"李四, ""特殊"""');
@@ -539,9 +540,36 @@ describe('ProTable 错误态 / 导出 / 极限分页', () => {
         reader.onload = () => resolve(String(reader.result));
         reader.readAsText(blob);
       });
-      expect(text).toBe('姓名,金额');
+      const lines = text.split('\n');
+      expect(lines[0]).toContain('内部资料｜导出人：');
+      expect(lines[1]).toBe('姓名,金额');
+      expect(lines).toHaveLength(2);
     } finally {
       clickSpy.mockRestore();
     }
+  });
+});
+
+describe('ProTable 次要操作收纳', () => {
+  it('次要操作超过 3 个时，前 3 个直接展示，其余收进「更多」', () => {
+    const secondaryActions = Array.from({ length: 6 }).map((_, i) => ({
+      key: `a${i + 1}`,
+      label: `次要操作${i + 1}`,
+      onClick: jest.fn(),
+    }));
+    render(
+      <ProTable
+        columns={mockColumns}
+        data={mockData}
+        rowKey="id"
+        secondaryActions={secondaryActions}
+      />,
+    );
+    expect(screen.getByTestId('btn-次要操作1')).toBeInTheDocument();
+    expect(screen.getByTestId('btn-次要操作3')).toBeInTheDocument();
+    expect(screen.queryByTestId('btn-次要操作4')).not.toBeInTheDocument();
+    expect(screen.getByText('更多')).toBeInTheDocument();
+    expect(screen.getByText('次要操作4')).toBeInTheDocument();
+    expect(screen.getByText('次要操作6')).toBeInTheDocument();
   });
 });

@@ -5,6 +5,8 @@ import { Table, Button, Space, Empty, Message, Skeleton } from '@arco-design/web
 import SearchForm, { SearchFieldConfig } from './SearchForm';
 import DataState from './DataState';
 import { sanitizeCell } from '@/lib/excel';
+import { formatDateTime } from '@/lib/format';
+import { useAuthStore } from '@/store/auth';
 
 export type TableDensity = 'default' | 'middle' | 'small';
 
@@ -243,7 +245,13 @@ export default function ProTable({
         })
         .join(','),
     );
-    const csv = '\ufeff' + [headers, ...rows].join('\n');
+    // 敏感导出水印：CSV 首行加说明（导出人 + 导出时间 + 内部资料）
+    const currentUser = useAuthStore.getState().user;
+    const exporter = currentUser?.name
+      ? `${currentUser.name}${currentUser.username && currentUser.username !== currentUser.name ? `（${currentUser.username}）` : ''}`
+      : '未知用户';
+    const watermark = `内部资料｜导出人：${exporter}｜导出时间：${formatDateTime(new Date().toISOString())}`;
+    const csv = '\ufeff' + [watermark, headers, ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -258,9 +266,12 @@ export default function ProTable({
   const hasUtilities = !!(showExport || hasSecondaryActions);
   const hasToolbarActions = !!(toolbar && toolbar.length > 0);
   const showToolbarRow = showSearch || hasToolbarActions || hasUtilities;
+  const VISIBLE_SECONDARY_LIMIT = 3;
+  const visibleSecondaryActions = (secondaryActions ?? []).slice(0, VISIBLE_SECONDARY_LIMIT);
+  const overflowSecondaryActions = (secondaryActions ?? []).slice(VISIBLE_SECONDARY_LIMIT);
   const utilities = (
     <div className="flex items-center gap-2.5">
-      {secondaryActions?.map((action) => (
+      {visibleSecondaryActions.map((action) => (
         <Button
           key={action.key}
           size="small"
@@ -273,6 +284,24 @@ export default function ProTable({
           {action.label}
         </Button>
       ))}
+      {overflowSecondaryActions.length > 0 && (
+        <details className="pro-more">
+          <summary className="pro-more-trigger">更多</summary>
+          <div className="pro-more-menu">
+            {overflowSecondaryActions.map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                className="pro-more-item"
+                disabled={action.disabled}
+                onClick={action.onClick}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
       {showExport && (
         <Button size="small" loading={exporting} onClick={handleExportCSV}>导出 CSV</Button>
       )}
@@ -394,7 +423,14 @@ export default function ProTable({
               : {}),
             style: { cursor: onRowClick ? 'pointer' : 'default' } as React.CSSProperties,
           })}
-          noDataElement={emptyElement ?? <Empty description="暂无数据" />}
+          noDataElement={
+            emptyElement ?? (
+              <div className="pro-empty-state">
+                <Empty description="暂无数据" />
+                <span className="pro-empty-hint">可调整筛选条件后重试，或点击上方按钮新增</span>
+              </div>
+            )
+          }
           scroll={{
             x: true, // 按内容横向扩展，列不被压缩换行，杜绝中文逐字竖排
           }}

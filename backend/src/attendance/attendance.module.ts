@@ -23,6 +23,8 @@ import { PunchMakeupController } from './punch-makeup.controller';
 import { PunchDeviceService } from './punch-device.service';
 import { PunchDeviceController } from './punch-device.controller';
 import { PunchService } from './punch.service';
+import { GeocodeService } from './geocode.service';
+import { GeocodeController } from './geocode.controller';
 import { PunchController } from './punch.controller';
 import { PunchLocationReviewService } from './punch-location-review.service';
 import { PunchLocationReviewController } from './punch-location-review.controller';
@@ -46,6 +48,8 @@ import { AttendanceGroupsController } from './attendance-groups.controller';
 import { AttendanceGroupsService } from './attendance-groups.service';
 import { FieldWorkController } from './field-work.controller';
 import { FieldWorkService } from './field-work.service';
+import { RemoteWorkController } from './remote-work.controller';
+import { RemoteWorkService } from './remote-work.service';
 import { AttendanceReportController } from './attendance-report.controller';
 import { AttendanceReportService } from './attendance-report.service';
 
@@ -64,6 +68,7 @@ import { AttendanceReportService } from './attendance-report.service';
     PunchMakeupController,
     PunchDeviceController,
     PunchController,
+    GeocodeController,
     PunchLocationReviewController,
     XFacePushController,
     AttendanceSettingsController,
@@ -75,6 +80,7 @@ import { AttendanceReportService } from './attendance-report.service';
     AttendanceAuditController,
     AttendanceGroupsController,
     FieldWorkController,
+    RemoteWorkController,
     AttendanceReportController,
   ],
   providers: [
@@ -91,6 +97,7 @@ import { AttendanceReportService } from './attendance-report.service';
     PunchMakeupService,
     PunchDeviceService,
     PunchService,
+    GeocodeService,
     PunchLocationReviewService,
     XFacePushService,
     AttendanceSettingsService,
@@ -101,6 +108,7 @@ import { AttendanceReportService } from './attendance-report.service';
     AttendanceAuditService,
     AttendanceGroupsService,
     FieldWorkService,
+    RemoteWorkService,
     AttendanceReportService,
   ],
   exports: [
@@ -121,6 +129,7 @@ import { AttendanceReportService } from './attendance-report.service';
     ExceptionRulesService,
     DeductionRulesService,
     FieldWorkService,
+    RemoteWorkService,
     AttendanceReportService,
   ],
 })

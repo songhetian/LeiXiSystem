@@ -1,14 +1,23 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Message, Modal, Button, Select, Input, Space } from '@arco-design/web-react';
 import PageContainer from '@/components/PageContainer';
 import StatusTag from '@/components/StatusTag';
 import ProTable from '@/components/ProTable';
+import LocationMapPicker from '@/components/LocationMapPicker';
 import { PermissionGate } from '@/components/PermissionGate';
 import { notifyError } from '@/lib/request';
 import type { ProTableColumn } from '@/components/ProTable';
-import { attendanceLocationApi, AttendanceLocation, AttendanceLocationCreateDto, AttendanceLocationUpdateDto } from '@/services/employee';
+import {
+  attendanceLocationApi,
+  employeeApi,
+  AttendanceLocation,
+  AttendanceLocationCreateDto,
+  AttendanceLocationUpdateDto,
+  AttendanceLocationStatsResult,
+  PlaceSearchItem,
+} from '@/services/employee';
 import { usePermission } from '@/hooks/use-permission';
 import { useCachedData } from '@/hooks/use-cached-data';
 import { exportToExcel } from '@/lib/excel';
@@ -56,6 +65,17 @@ export default function LocationsPage() {
   const [workType, setWorkType] = useState('office');
   const [enabled, setEnabled] = useState(true);
 
+  // 高德地点搜索
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchResults, setSearchResults] = useState<PlaceSearchItem[]>([]);
+
+  // 打卡点人员统计与分配
+  const [staffLocation, setStaffLocation] = useState<AttendanceLocation | null>(null);
+  const [staffModalVisible, setStaffModalVisible] = useState(false);
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<number[]>([]);
+  const [staffSubmitting, setStaffSubmitting] = useState(false);
+
   // SWR 缓存：打卡定位全量列表共享缓存；增删改后 revalidate 刷新
   const { data: res, loading, error, revalidate } = useCachedData<LocationListEnvelope>(
     'employee:attendance-locations',
@@ -63,6 +83,32 @@ export default function LocationsPage() {
     { staleTime: 30_000 },
   );
   const data = res?.code === 0 && res.data ? res.data.list : [];
+
+  // 打卡点人数统计（按打卡点分组 + 人员明细）
+  const { data: statsRes, revalidate: revalidateStats } = useCachedData<AttendanceLocationStatsResult>(
+    'employee:attendance-locations:stats',
+    () => attendanceLocationApi.stats(),
+    { staleTime: 30_000 },
+  );
+  const stats = statsRes?.code === 0 ? statsRes.data : undefined;
+
+  // 在职员工选项（用于把员工分配到打卡点）
+  const { data: employeesRes } = useCachedData<{
+    code: number;
+    data?: Array<{ id: number; name: string; employeeNo: string; departmentId?: number }>;
+  }>('employee:options', () => employeeApi.getOptions(), { staleTime: 60_000 });
+  const employeeOptions = employeesRes?.code === 0 ? employeesRes.data ?? [] : [];
+
+  const staffLocationStats = useMemo(
+    () => stats?.locations.find((l) => l.id === staffLocation?.id),
+    [stats, staffLocation],
+  );
+  const assignedEmployees = staffLocationStats?.employees ?? [];
+  const locationNameByEmployee = useMemo(() => {
+    const map = new Map<number, string>();
+    stats?.locations.forEach((loc) => loc.employees.forEach((emp) => map.set(emp.id, loc.name)));
+    return map;
+  }, [stats]);
 
   const handleAdd = () => {
     if (!canManage) return;
@@ -74,6 +120,8 @@ export default function LocationsPage() {
     setRadius('100');
     setWorkType('office');
     setEnabled(true);
+    setSearchKeyword('');
+    setSearchResults([]);
     setModalVisible(true);
   };
 
@@ -87,7 +135,92 @@ export default function LocationsPage() {
     setRadius(String(record.radius ?? 100));
     setWorkType(record.workType || 'office');
     setEnabled(record.enabled);
+    setSearchKeyword('');
+    setSearchResults([]);
     setModalVisible(true);
+  };
+
+  const handlePlaceSearch = async () => {
+    const keyword = searchKeyword.trim();
+    if (!keyword) {
+      Message.warning('请输入地点名称或地址关键词');
+      return;
+    }
+    setSearchLoading(true);
+    try {
+      const result = await attendanceLocationApi.placeSearch(keyword);
+      if (result.code === 0) {
+        const list = result.data ?? [];
+        setSearchResults(list);
+        if (list.length === 0) Message.info('未找到匹配地点，可换个关键词或手动填写坐标');
+      } else {
+        notifyError(result, '地点搜索失败');
+      }
+    } catch (e) {
+      notifyError(e, '地点搜索失败');
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  const handlePickPlace = (place: PlaceSearchItem) => {
+    if (!name.trim()) setName(place.name);
+    const fullAddress = [place.city, place.district, place.address].filter(Boolean).join(' ');
+    setAddress(fullAddress || place.name);
+    setLatitude(String(place.latitude));
+    setLongitude(String(place.longitude));
+    setSearchResults([]);
+  };
+
+  const openStaffModal = (record: AttendanceLocation) => {
+    setStaffLocation(record);
+    setSelectedEmployeeIds([]);
+    setStaffModalVisible(true);
+    revalidateStats();
+  };
+
+  const handleAssignSelected = async () => {
+    if (!staffLocation) return;
+    if (selectedEmployeeIds.length === 0) {
+      Message.warning('请先选择要加入的员工');
+      return;
+    }
+    setStaffSubmitting(true);
+    try {
+      const result = await attendanceLocationApi.assignEmployees(
+        staffLocation.id,
+        selectedEmployeeIds,
+        'assign',
+      );
+      if (result.code === 0) {
+        Message.success(`已加入 ${result.data?.count ?? selectedEmployeeIds.length} 名员工`);
+        setSelectedEmployeeIds([]);
+        revalidate();
+        revalidateStats();
+      } else {
+        notifyError(result, '分配失败');
+      }
+    } catch (e) {
+      notifyError(e, '分配失败');
+    } finally {
+      setStaffSubmitting(false);
+    }
+  };
+
+  const handleRemoveEmployee = async (employeeId: number) => {
+    if (!staffLocation) return;
+    try {
+      const result = await attendanceLocationApi.assignEmployees(staffLocation.id, [employeeId], 'remove');
+      if (result.code === 0) {
+        Message.success('已移出该打卡点');
+        revalidate();
+        revalidateStats();
+      } else {
+        notifyError(result, '移出失败');
+      }
+    } catch (e) {
+      notifyError(e, '移出失败');
+    }
   };
 
   const handleToggleEnabled = async (record: AttendanceLocation) => {
@@ -97,6 +230,7 @@ export default function LocationsPage() {
       if (res.code === 0) {
         Message.success(record.enabled ? '已停用该定位' : '已启用该定位');
         revalidate();
+        revalidateStats();
       } else {
         notifyError(res, '操作失败');
       }
@@ -116,6 +250,7 @@ export default function LocationsPage() {
           if (res.code === 0) {
             Message.success('删除成功');
             revalidate();
+            revalidateStats();
           } else {
             notifyError(res, '删除失败');
           }
@@ -162,6 +297,7 @@ export default function LocationsPage() {
         Message.success(editingLocation ? '修改成功' : '创建成功');
         setModalVisible(false);
         revalidate();
+        revalidateStats();
       } else {
         notifyError(res, '操作失败');
       }
@@ -182,6 +318,7 @@ export default function LocationsPage() {
         { title: '纬度', value: (l: AttendanceLocation) => String(l.latitude) },
         { title: '经度', value: (l: AttendanceLocation) => String(l.longitude) },
         { title: '半径(米)', value: (l: AttendanceLocation) => l.radius },
+        { title: '打卡人数', value: (l: AttendanceLocation) => l.employeeCount ?? 0 },
         { title: '工作类型', value: (l: AttendanceLocation) => WORK_TYPE_MAP[l.workType]?.label ?? l.workType },
         { title: '状态', value: (l: AttendanceLocation) => (l.enabled ? '启用' : '停用') },
       ],
@@ -208,6 +345,19 @@ export default function LocationsPage() {
       },
     },
     {
+      title: '打卡人数',
+      dataIndex: 'employeeCount',
+      width: 130,
+      render: (_: any, record: AttendanceLocation) => (
+        <Space size={4}>
+          <span>{record.employeeCount ?? 0} 人</span>
+          <Button size="small" type="text" onClick={() => openStaffModal(record)}>
+            {canManage ? '分配' : '查看'}
+          </Button>
+        </Space>
+      ),
+    },
+    {
       title: '状态',
       dataIndex: 'enabled',
       width: 90,
@@ -232,8 +382,32 @@ export default function LocationsPage() {
     },
   ];
 
+  const parsedLat = latitude.trim() !== '' ? Number(latitude) : undefined;
+  const parsedLng = longitude.trim() !== '' ? Number(longitude) : undefined;
+  const mapLatitude = parsedLat !== undefined && Number.isFinite(parsedLat) ? parsedLat : undefined;
+  const mapLongitude = parsedLng !== undefined && Number.isFinite(parsedLng) ? parsedLng : undefined;
+
   return (
     <PageContainer>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+        <div className="rounded border bg-white p-4">
+          <div className="text-xs text-text-3">打卡点总数</div>
+          <div className="text-2xl font-semibold mt-1">{stats?.totalLocations ?? data.length}</div>
+        </div>
+        <div className="rounded border bg-white p-4">
+          <div className="text-xs text-text-3">在职员工</div>
+          <div className="text-2xl font-semibold mt-1">{stats?.totalEmployees ?? 0}</div>
+        </div>
+        <div className="rounded border bg-white p-4">
+          <div className="text-xs text-text-3">已分配打卡点</div>
+          <div className="text-2xl font-semibold mt-1">{stats?.assignedCount ?? 0}</div>
+        </div>
+        <div className="rounded border bg-white p-4">
+          <div className="text-xs text-text-3">未分配员工</div>
+          <div className="text-2xl font-semibold mt-1">{stats?.unassignedCount ?? 0}</div>
+        </div>
+      </div>
+
       <ProTable
         columns={columns}
         data={data}
@@ -269,10 +443,59 @@ export default function LocationsPage() {
         confirmLoading={modalLoading}
         okText="确定"
         cancelText="取消"
-        style={{ width: 520 }}
+        style={{ width: 680 }}
         maskClosable={false}
       >
-        <div className="flex flex-col gap-4 py-2">
+        <div className="flex flex-col gap-4 py-2 max-h-[75vh] overflow-y-auto pr-1">
+          <div>
+            <label className="block text-sm text-text-2 mb-1.5">搜索地点（高德地图）</label>
+            <div className="flex gap-2">
+              <Input
+                value={searchKeyword}
+                onChange={(v) => setSearchKeyword(v)}
+                onPressEnter={handlePlaceSearch}
+                placeholder="输入公司/大厦/园区名称或地址，如：张江高科地铁站"
+                allowClear
+              />
+              <Button type="primary" loading={searchLoading} onClick={handlePlaceSearch}>
+                搜索
+              </Button>
+            </div>
+            <div className="text-xs text-text-3 mt-1.5">
+              搜索选中地点后自动回填地址与经纬度，再选择打卡半径即可（类似钉钉打卡地点设置）。
+            </div>
+            {searchResults.length > 0 && (
+              <div className="border rounded mt-2 max-h-44 overflow-y-auto">
+                {searchResults.map((place, index) => (
+                  <button
+                    type="button"
+                    key={`${place.name}-${index}`}
+                    onClick={() => handlePickPlace(place)}
+                    className="block w-full text-left px-3 py-2 hover:bg-fill-2 border-b last:border-b-0"
+                  >
+                    <div className="text-sm text-text-1">{place.name}</div>
+                    <div className="text-xs text-text-3">
+                      {[place.city, place.district, place.address].filter(Boolean).join(' ')}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-sm text-text-2 mb-1.5">地图选点（可点击地图或拖动标记）</label>
+            <LocationMapPicker
+              latitude={mapLatitude}
+              longitude={mapLongitude}
+              radius={Number(radius) || 100}
+              onChange={(lat, lng) => {
+                setLatitude(String(lat));
+                setLongitude(String(lng));
+              }}
+            />
+          </div>
+
           <div>
             <label className="block text-sm text-text-2 mb-1.5">名称</label>
             <Input value={name} onChange={(v) => setName(v)} placeholder="如：总部大楼 / 居家办公 / 客户现场" maxLength={100} />
@@ -283,15 +506,15 @@ export default function LocationsPage() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-text-2 mb-1.5">纬度</label>
+              <label className="block text-sm text-text-2 mb-1.5">纬度（WGS-84）</label>
               <Input value={latitude} onChange={(v) => setLatitude(v)} placeholder="如 23.123456" />
             </div>
             <div>
-              <label className="block text-sm text-text-2 mb-1.5">经度</label>
+              <label className="block text-sm text-text-2 mb-1.5">经度（WGS-84）</label>
               <Input value={longitude} onChange={(v) => setLongitude(v)} placeholder="如 113.123456" />
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm text-text-2 mb-1.5">半径(米)</label>
               <Input
@@ -300,24 +523,128 @@ export default function LocationsPage() {
                 placeholder="默认 100"
                 type="number"
               />
+              <div className="flex gap-1.5 mt-1.5 flex-wrap">
+                {[100, 200, 300, 500].map((r) => (
+                  <Button
+                    key={r}
+                    size="mini"
+                    type={radius === String(r) ? 'primary' : 'secondary'}
+                    onClick={() => setRadius(String(r))}
+                  >
+                    {r}m
+                  </Button>
+                ))}
+              </div>
             </div>
             <div>
               <label className="block text-sm text-text-2 mb-1.5">工作类型</label>
               <Select value={workType} onChange={(v) => setWorkType(String(v))} style={{ width: '100%' }} options={WORK_TYPE_OPTIONS} />
-            </div>
-            <div>
-              <label className="block text-sm text-text-2 mb-1.5">状态</label>
-              <Select
-                value={enabled ? 'true' : 'false'}
-                onChange={(v) => setEnabled(String(v) === 'true')}
-                style={{ width: '100%' }}
-                options={[
-                  { value: 'true', label: '启用' },
-                  { value: 'false', label: '停用' },
-                ]}
-              />
+              <div className="text-xs text-text-3 mt-1.5">半径范围内可正常打卡，超出半径但 200 米内标记为可疑。</div>
             </div>
           </div>
+          <div className="w-40">
+            <label className="block text-sm text-text-2 mb-1.5">状态</label>
+            <Select
+              value={enabled ? 'true' : 'false'}
+              onChange={(v) => setEnabled(String(v) === 'true')}
+              style={{ width: '100%' }}
+              options={[
+                { value: 'true', label: '启用' },
+                { value: 'false', label: '停用' },
+              ]}
+            />
+          </div>
+        </div>
+      </Modal>
+
+      {/* 打卡点人员统计与分配弹窗 */}
+      <Modal
+        title={staffLocation ? `打卡点人员 - ${staffLocation.name}` : '打卡点人员'}
+        visible={staffModalVisible}
+        onOk={handleAssignSelected}
+        onCancel={() => setStaffModalVisible(false)}
+        confirmLoading={staffSubmitting}
+        okText="加入该打卡点"
+        cancelText="关闭"
+        style={{ width: 640 }}
+        maskClosable={false}
+        footer={
+          canManage
+            ? undefined
+            : (
+              <div className="flex justify-end">
+                <Button onClick={() => setStaffModalVisible(false)}>关闭</Button>
+              </div>
+            )
+        }
+      >
+        <div className="flex flex-col gap-3 py-2">
+          <div className="text-sm text-text-2">
+            该打卡点当前共 <span className="font-semibold text-text-1">{assignedEmployees.length}</span> 人
+          </div>
+          <div className="border rounded max-h-64 overflow-y-auto">
+            {assignedEmployees.length === 0 ? (
+              <div className="p-6 text-center text-text-3 text-sm">该打卡点暂无员工</div>
+            ) : (
+              assignedEmployees.map((emp) => (
+                <div
+                  key={emp.id}
+                  className="flex items-center justify-between px-3 py-2 border-b last:border-b-0"
+                >
+                  <div>
+                    <span className="text-sm text-text-1">{emp.name}</span>
+                    <span className="text-xs text-text-3 ml-2">{emp.employeeNo}</span>
+                    {emp.departmentName && (
+                      <span className="text-xs text-text-3 ml-2">{emp.departmentName}</span>
+                    )}
+                    <span className="text-xs text-text-3 ml-2">
+                      {({ office: '办公', home: '居家', any: '外勤/免检' } as Record<string, string>)[emp.punchPolicy] ?? emp.punchPolicy}
+                    </span>
+                  </div>
+                  {canManage && (
+                    <Button
+                      size="small"
+                      type="text"
+                      status="danger"
+                      onClick={() => handleRemoveEmployee(emp.id)}
+                    >
+                      移出
+                    </Button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+          {canManage && (
+            <div>
+              <label className="block text-sm text-text-2 mb-1.5">添加员工到该打卡点</label>
+              <Select
+                mode="multiple"
+                showSearch
+                allowClear
+                value={selectedEmployeeIds}
+                onChange={(v) => setSelectedEmployeeIds((v as Array<string | number>).map(Number))}
+                placeholder="搜索姓名/工号选择员工（可多选）"
+                style={{ width: '100%' }}
+                options={employeeOptions.map((emp) => ({
+                  value: emp.id,
+                  label: `${emp.name}（${emp.employeeNo}）${
+                    locationNameByEmployee.get(emp.id)
+                      ? ` · 现属：${locationNameByEmployee.get(emp.id)}`
+                      : ' · 未分配'
+                  }`,
+                }))}
+              />
+              <div className="text-xs text-text-3 mt-1.5">
+                加入后会从原打卡点移入当前打卡点；仅在职员工生效。
+              </div>
+            </div>
+          )}
+          {stats && stats.unassignedCount > 0 && (
+            <div className="text-xs text-text-3">
+              当前还有 {stats.unassignedCount} 名在职员工未分配打卡点，可在上方搜索姓名添加。
+            </div>
+          )}
         </div>
       </Modal>
     </PageContainer>

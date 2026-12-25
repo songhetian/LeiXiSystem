@@ -159,6 +159,11 @@ export const payrollApi = {
     return request.get(`/payroll/runs/${id}/details`);
   },
 
+  /** 导出批次明细（后端生成带导出水印的 Excel） */
+  exportPayrollRunDetails(id: number): Promise<Blob> {
+    return request.get(`/payroll/runs/${id}/details/export`, { responseType: 'blob' });
+  },
+
   confirmPayrollRun(id: number, checkedEmployeeIds: number[]): Promise<DetailResult<PayrollRun>> {
     // 后端确认前置校验：必须带至少 3 名抽检员工（confirmRunSchema），
     // 此前这里发空 body，确认按钮永远被 400 挡回

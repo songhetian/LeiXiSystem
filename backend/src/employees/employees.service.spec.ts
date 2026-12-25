@@ -13,6 +13,7 @@ const mockPrisma: any = {
     findFirst: jest.fn(),
     update: jest.fn(),
     create: jest.fn(),
+    createMany: jest.fn(),
   },
   employeeChangeLog: {
     createMany: jest.fn(),
@@ -42,6 +43,7 @@ const mockPrisma: any = {
   // email 归属 User 模型，个人资料修改会走 user.update
   user: {
     update: jest.fn(),
+    findUnique: jest.fn(),
   },
   $transaction: jest.fn(async (fn: any) => {
     const tx = {
@@ -76,6 +78,39 @@ describe('EmployeesService (敏感字段)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     service = new EmployeesService(mockPrisma, mockDataScope);
+  });
+
+  describe('options 在职员工轻量选项', () => {
+    it('返回在职员工 id/姓名/工号/部门，且不分页、只查在职', async () => {
+      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      mockPrisma.employee.findMany.mockResolvedValue([
+        { id: 1, name: '张三', employeeNo: 'ABCD2345', departmentId: 3 },
+      ]);
+
+      const result = await service.options(1);
+
+      expect(result).toHaveLength(1);
+      expect(mockPrisma.employee.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: 'active' },
+          select: { id: true, name: true, employeeNo: true, departmentId: true },
+          orderBy: { id: 'asc' },
+        }),
+      );
+      const args = mockPrisma.employee.findMany.mock.calls[0][0];
+      expect(args.skip).toBeUndefined();
+      expect(args.take).toBe(5000);
+    });
+
+    it('非全局数据范围时按可见部门过滤', async () => {
+      mockDataScope.visibleScope.mockResolvedValue({ all: false, ids: [2, 3] });
+      mockPrisma.employee.findMany.mockResolvedValue([]);
+      await service.options(1);
+      expect(mockPrisma.employee.findMany.mock.calls[0][0].where).toEqual({
+        status: 'active',
+        departmentId: { in: [2, 3] },
+      });
+    });
   });
 
   describe('list', () => {
@@ -365,6 +400,99 @@ describe('EmployeesService (敏感字段)', () => {
       expect(updateData.salary).toBeUndefined();
       expect(updateData.departmentId).toBeUndefined();
       expect(updateData.name).toBeUndefined();
+    });
+  });
+
+  describe('exportExcel 导出水印', () => {
+    it('员工名单导出带顶部说明、页眉页脚与打印背景水印，含导出人姓名/工号', async () => {
+      mockDataScope.visibleScope.mockResolvedValue({ all: true, ids: [] });
+      mockPrisma.employee.findMany.mockResolvedValue([
+        {
+          id: 1,
+          employeeNo: 'ABCD2345',
+          name: '张三',
+          department: { name: '技术部' },
+          position: { name: '工程师' },
+          phone: '13800138000',
+          hireDate: new Date('2026-01-01T00:00:00.000Z'),
+          status: 'active',
+        },
+      ]);
+      mockPrisma.user.findUnique.mockResolvedValue({
+        realName: '人事专员',
+        username: 'hr',
+        employees: [{ employeeNo: 'WXYZ6789' }],
+      });
+
+      const buffer = await service.exportExcel(9);
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer as any);
+      const sheet = workbook.worksheets[0];
+
+      expect(String(sheet.getRow(1).getCell(1).value)).toContain('内部资料｜导出人：人事专员（WXYZ6789）｜导出时间：');
+      expect(sheet.headerFooter.oddHeader).toContain('内部资料｜导出人：人事专员（WXYZ6789）');
+      expect(sheet.headerFooter.oddFooter).toContain('内部资料 严禁外传');
+      expect(Number.isInteger(Number(sheet.getBackgroundImageId()))).toBe(true);
+      expect(sheet.getBackgroundImageId()).not.toBeUndefined();
+      // 水印行下方才是原表头
+      expect(sheet.getRow(2).getCell(1).value).toBe('工号');
+    });
+  });
+
+  describe('importExcel 批量导入', () => {
+    async function buildWorkbook(rows: Array<[string, string, string, string, string, string]>) {
+      const wb = new ExcelJS.Workbook();
+      const sheet = wb.addWorksheet('员工');
+      sheet.addRow(['工号', '姓名', '部门', '职位', '手机号', '入职日期']);
+      rows.forEach((r) => sheet.addRow(r));
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    }
+
+    it('批量校验并一次 createMany 写入，不逐行 create', async () => {
+      mockPrisma.department.findMany.mockResolvedValue([{ id: 1, name: '技术部' }]);
+      mockPrisma.position.findMany.mockResolvedValue([{ id: 2, name: '工程师' }]);
+      mockPrisma.employee.findMany.mockResolvedValue([{ employeeNo: 'E002' }]);
+      mockPrisma.employee.createMany.mockResolvedValue({ count: 2 });
+
+      const buffer = await buildWorkbook([
+        ['E001', '张三', '技术部', '工程师', '13800000001', '2026-01-01'],
+        ['E002', '李四', '技术部', '工程师', '', '2026-01-02'],
+        ['E003', '王五', '不存在部门', '', '', '2026-01-03'],
+        ['E001', '重复工号', '技术部', '', '', '2026-01-04'],
+        ['E004', '赵六', '技术部', '', '', '2026-01-05'],
+      ]);
+
+      const result = await service.importExcel(9, buffer);
+
+      expect(mockPrisma.employee.create).not.toHaveBeenCalled();
+      expect(mockPrisma.employee.createMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.employee.createMany.mock.calls[0][0].data).toHaveLength(2);
+      expect(mockPrisma.employee.createMany.mock.calls[0][0].data.map((d: any) => d.employeeNo)).toEqual(['E001', 'E004']);
+      expect(result.success).toBe(2);
+      expect(result.failed).toBe(3);
+      expect(result.errors.join('\n')).toContain('工号「E002」已存在');
+      expect(result.errors.join('\n')).toContain('部门「不存在部门」不存在');
+      expect(result.errors.join('\n')).toContain('工号「E001」在文件中重复');
+    });
+
+    it('超过 500 行时分批 createMany 写入', async () => {
+      mockPrisma.department.findMany.mockResolvedValue([{ id: 1, name: '技术部' }]);
+      mockPrisma.position.findMany.mockResolvedValue([]);
+      mockPrisma.employee.findMany.mockResolvedValue([]);
+      mockPrisma.employee.createMany
+        .mockResolvedValueOnce({ count: 500 })
+        .mockResolvedValueOnce({ count: 1 });
+      const rows: Array<[string, string, string, string, string, string]> = [];
+      for (let i = 0; i < 501; i++) {
+        rows.push([`E${String(i + 1).padStart(4, '0')}`, `员工${i + 1}`, '技术部', '', '', '2026-01-01']);
+      }
+
+      const result = await service.importExcel(9, await buildWorkbook(rows));
+
+      expect(mockPrisma.employee.createMany).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.employee.createMany.mock.calls[0][0].data).toHaveLength(500);
+      expect(mockPrisma.employee.createMany.mock.calls[1][0].data).toHaveLength(1);
+      expect(result.success).toBe(501);
     });
   });
 

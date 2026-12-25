@@ -5,8 +5,10 @@ import { Employee, EmployeeStatus, Prisma } from '@prisma/client';
 import { ERROR_CODES } from '../common/error-codes';
 import { beijingNow } from '../common/date.util';
 import * as ExcelJS from 'exceljs';
+import { applyExcelWatermark } from '../common/export-watermark.util';
 import { errorCode, errorMessage } from '../common/error.util';
 import { buildSalaryPreview, type SalaryItemLike } from './salary-preview';
+import { generateUniqueEmployeeNo } from '../common/employee-no.util';
 import { ResignSettlementService } from './resign-settlement.service';
 
 // 员工聚合根服务（S03）：CRUD + 离职状态机 + 部门数据隔离（ADR-0010，经 DataScopeService 统一注入）
@@ -30,24 +32,15 @@ export class EmployeesService {
     return `${d.getFullYear()}-${mm}`;
   }
 
-  /**
-   * 员工工号自动生成（对齐老项目 EMP + 递增 4 位序号）。
-   * 查询现有 EMP 前缀工号的最大序号，新增取 max+1；初始为 EMP0001。
-   */
+  /** 员工工号自动生成：4 位大写字母 + 4 位数字，排除 I/O/0/1，全局唯一 */
   private async generateEmployeeNo(): Promise<string> {
-    const existing = await this.prisma.employee.findMany({
-      where: { employeeNo: { startsWith: 'EMP' } },
-      select: { employeeNo: true },
+    return generateUniqueEmployeeNo(async (no) => {
+      const exists = await this.prisma.employee.findUnique({
+        where: { employeeNo: no },
+        select: { id: true },
+      });
+      return !!exists;
     });
-    let max = 0;
-    for (const e of existing) {
-      const m = /^EMP(\d+)$/.exec(e.employeeNo);
-      if (m) {
-        const n = Number(m[1]);
-        if (n > max) max = n;
-      }
-    }
-    return `EMP${String(max + 1).padStart(4, '0')}`;
   }
 
   /** 校验考勤组存在，避免无效 attendanceGroupId 触发 Prisma P2003 变成 500 */
@@ -182,6 +175,26 @@ export class EmployeesService {
       }
       throw e;
     }
+  }
+
+  /**
+   * 在职员工轻量选项（供下拉选择/批量开通等场景）：
+   * 不走分页（避免 100 条上限截断），只返回 id/姓名/工号/部门，受数据范围约束。
+   */
+  async options(userId: number) {
+    const scope = await this.visibleScope(userId);
+    const where: any = { status: 'active' };
+    if (scope.selfEmployeeId) {
+      where.id = scope.selfEmployeeId;
+    } else if (!scope.all) {
+      where.departmentId = { in: scope.ids };
+    }
+    return this.prisma.employee.findMany({
+      where,
+      select: { id: true, name: true, employeeNo: true, departmentId: true },
+      orderBy: { id: 'asc' },
+      take: 5000,
+    });
   }
 
   async list(userId: number, query: {
@@ -795,6 +808,20 @@ export class EmployeesService {
         status: e.status === EmployeeStatus.active ? '在职' : '离职',
       });
     });
+    // 敏感导出统一加导出水印：导出人姓名/工号 + 导出时间 + 内部资料
+    const exporter = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        realName: true,
+        username: true,
+        employees: { select: { employeeNo: true }, take: 1 },
+      },
+    });
+    applyExcelWatermark(workbook, {
+      exporterName: exporter?.realName || exporter?.username || `用户${userId}`,
+      exporterEmployeeNo: exporter?.employees?.[0]?.employeeNo ?? null,
+    });
+
     const buffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(buffer);
   }
@@ -818,6 +845,19 @@ export class EmployeesService {
     const errors: string[] = [];
 
     const rows = sheet.getRows(2, sheet.rowCount - 1) || [];
+    const parsed: Array<{
+      rowNumber: number;
+      data: {
+        employeeNo: string;
+        name: string;
+        departmentId: number;
+        positionId?: number;
+        phone: string | null;
+        hireDate: Date;
+        status: EmployeeStatus;
+      };
+    }> = [];
+    const seenEmployeeNos = new Set<string>();
     for (const row of rows) {
       const employeeNo = String(row.getCell(1).value || '').trim();
       const name = String(row.getCell(2).value || '').trim();
@@ -831,6 +871,11 @@ export class EmployeesService {
         errors.push(`第 ${row.number} 行：工号和姓名必填`);
         continue;
       }
+      if (seenEmployeeNos.has(employeeNo)) {
+        failed++;
+        errors.push(`第 ${row.number} 行：工号「${employeeNo}」在文件中重复`);
+        continue;
+      }
       const departmentId = deptMap.get(deptName);
       if (!departmentId) {
         failed++;
@@ -839,23 +884,63 @@ export class EmployeesService {
       }
       const positionId = posMap.get(posName) || undefined;
       const hireDate = hireDateStr ? new Date(hireDateStr) : new Date();
-
-      try {
-        await this.prisma.employee.create({
-          data: {
-            employeeNo,
-            name,
-            departmentId,
-            positionId,
-            phone: phone || null,
-            hireDate,
-            status: EmployeeStatus.active,
-          },
-        });
-        success++;
-      } catch (e) {
+      if (Number.isNaN(hireDate.getTime())) {
         failed++;
-        errors.push(`第 ${row.number} 行：${errorMessage(e) || '导入失败'}`);
+        errors.push(`第 ${row.number} 行：入职日期格式不正确`);
+        continue;
+      }
+      seenEmployeeNos.add(employeeNo);
+      parsed.push({
+        rowNumber: row.number,
+        data: {
+          employeeNo,
+          name,
+          departmentId,
+          positionId,
+          phone: phone || null,
+          hireDate,
+          status: EmployeeStatus.active,
+        },
+      });
+    }
+
+    // 一次查出已存在的工号，避免逐行 create 触发唯一键错误（N+1 写入）
+    const existingNos = parsed.length
+      ? await this.prisma.employee.findMany({
+          where: { employeeNo: { in: parsed.map((p) => p.data.employeeNo) } },
+          select: { employeeNo: true },
+        })
+      : [];
+    const existingSet = new Set<string>(existingNos.map((e: any) => e.employeeNo));
+    const toCreate: typeof parsed = [];
+    for (const item of parsed) {
+      if (existingSet.has(item.data.employeeNo)) {
+        failed++;
+        errors.push(`第 ${item.rowNumber} 行：工号「${item.data.employeeNo}」已存在`);
+        continue;
+      }
+      toCreate.push(item);
+    }
+
+    // 批量写入，避免每行一次 INSERT 往返
+    const BATCH_SIZE = 500;
+    for (let i = 0; i < toCreate.length; i += BATCH_SIZE) {
+      const chunk = toCreate.slice(i, i + BATCH_SIZE);
+      try {
+        const result = await this.prisma.employee.createMany({
+          data: chunk.map((item) => item.data),
+          skipDuplicates: true,
+        });
+        const inserted = result?.count ?? 0;
+        success += inserted;
+        if (inserted < chunk.length) {
+          const skipped = chunk.length - inserted;
+          failed += skipped;
+          errors.push(`有 ${skipped} 条工号并发重复，已跳过`);
+        }
+      } catch (e) {
+        failed += chunk.length;
+        errors.push(`批量导入失败：${errorMessage(e) || '导入失败'}`);
       }
     }
     return { success, failed, errors };

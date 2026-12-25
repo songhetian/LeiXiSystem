@@ -1046,6 +1046,44 @@ npm run prod:preflight
 - 监控系统对 `/api/v1/ready` 做 30 秒探活，连续失败告警
 - 至少配置：接口 5xx 比例、P95 响应时间、MySQL/Redis 连接失败、磁盘使用率、证书到期提醒
 
+### 11.2.1 错误监控与告警（企业微信/钉钉机器人）
+
+后端已内置告警服务：所有接口 5xx 异常、未捕获异常（`unhandledRejection` / `uncaughtException`）都会尝试推送告警，未配置时静默跳过，不影响业务。
+
+在 `.env.production` 中配置（企业微信或钉钉群机器人「自定义机器人」Webhook）：
+
+```bash
+# 企业微信群机器人（URL 含 qyapi.weixin.qq.com 时自动识别为 wecom）
+ALERT_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<你的key>
+# 或钉钉群机器人（URL 含 oapi.dingtalk.com 时自动识别为 dingtalk）
+# ALERT_WEBHOOK_URL=https://oapi.dingtalk.com/robot/send?access_token=<你的token>
+# 通用 JSON Webhook（可选显式指定类型）
+# ALERT_WEBHOOK_TYPE=generic
+# 同类告警冷却秒数，默认 60，避免异常风暴刷屏
+ALERT_COOLDOWN_SECONDS=60
+```
+
+告警内容包含：北京时间、请求方法/路径、HTTP 状态、错误信息与堆栈摘要。
+
+补充能力：
+- **邮件兜底**：配置 `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` 与 `ALERT_EMAIL_TO`（多个收件人用英文逗号分隔）后，Webhook 未配置或发送失败时自动改用 SMTP 邮件发送告警。
+- **定时任务失败告警**：所有通过 `runWithCronLock` 执行的定时任务异常会自动推送「定时任务执行失败」告警（含任务名与堆栈摘要）。
+- **健康检查自监控**：后端每分钟探测数据库与 Redis，连续 3 次失败推送「健康检查异常」，恢复后推送「健康检查已恢复」。
+
+### 11.2.2 存量数据迁移（随机工号 + 员工账号）
+
+老版本升级时，用仓库内迁移脚本把旧工号（如 `LX0001`）重新生成为随机工号并同步 `PunchLog.employeeNo`，同时为未开通账号的在职员工批量创建账号（姓名登录名、重名数字后缀、随机初始密码、首次登录强制改密），并导出带水印的账号清单：
+
+```bash
+cd backend
+# 先 dry-run 预览将变更的数量
+npx dotenv -e ../.env.production -- npx tsx scripts/company-attendance/migrate-employee-accounts.ts
+# 确认后落库
+npx dotenv -e ../.env.production -- npx tsx scripts/company-attendance/migrate-employee-accounts.ts --apply
+```
+
+脚本可重复执行：已是新格式的工号默认跳过（`--force` 可强制重生成），已有登录账号的员工自动跳过；账号清单默认输出到 `backend/exports/`，请线下发放后妥善保管。
+
 ### 11.3 定时任务多实例防重入
 
 所有定时任务（考勤日报重算、打卡同步、假期额度初始化/结转、数据清理、审批补偿、审批超时提醒）均已接入 Redis 分布式锁：
@@ -1061,6 +1099,31 @@ npm run prod:preflight
 ### 11.5 备份与恢复建议
 
 - RDS：开启自动备份 + binlog，保留至少 7 天；上线前手动创建一次快照
+- 自建/本地 MySQL：使用 `scripts/backup-db.sh` 每日逻辑备份（gzip，默认保留 14 天），在 1Panel「计划任务」或 crontab 中每天 02:30 执行：
+
+```bash
+# 服务器 crontab -e 添加（需要已安装 mysql-client；脚本从 .env.production 读取 DATABASE_URL）
+30 2 * * * cd /opt/leixi && bash scripts/backup-db.sh >> /var/log/leixi-backup.log 2>&1
+```
+
+  备份文件默认落在 `/opt/leixi/backups/`（已在 `.gitignore` 忽略），脚本会校验非空与 gzip 完整性；建议再同步到 OSS 或开启服务器快照。  
+  如需自动同步异地，可在执行环境配置 `BACKUP_SYNC_CMD`（脚本会把刚生成的备份路径放进 `BACKUP_FILE`）：
+
+```bash
+BACKUP_SYNC_CMD='ossutil cp "$BACKUP_FILE" oss://your-bucket/leixi-backups/' \
+  bash scripts/backup-db.sh
+```
+
+  也可在 1Panel「计划任务 → 备份数据库」直接配置同等备份；恢复前先用 `gunzip -c xxx.sql.gz | mysql ...` 在测试库验证。
 - OSS：开启版本控制或跨区域备份
 - Redis：生产开启 AOF/RDB 持久化；Redis 仅作缓存与锁，不作为唯一数据源
 - 每次发布前记录当前镜像版本，保留可回滚的上一个版本
+
+### 11.6 账号与登录安全基线
+
+- 员工账号登录名 = 员工姓名（重名自动加数字后缀，如 `于虹玉1`/`于虹玉2`），同时支持使用随机工号登录（4 位大写字母 + 4 位数字，排除 `I/O/0/1`）
+- 初始密码随机生成，HR 导出账号清单线下发放；首次登录强制修改密码（`mustChangePassword`）
+- 管理员可在「系统管理 → 用户管理」重置密码；员工忘记密码由管理员重置后再次触发强制改密
+- 登录失败限制与账号锁定由后端 `LoginRateLimitService` 控制，操作审计由 `OperationLogInterceptor` 全局记录
+- 居家/异地办公授权由管理员/HR 在「考勤 → 打卡设置 → 居家/异地办公」设置，授权期间允许围栏外打卡并标记办公类型，正常计入出勤、不计入外勤/出差
+- 敏感导出（考勤报表、员工名单、工资条、账号清单等）统一带导出水印：导出人姓名/工号 + 导出时间 + 内部资料

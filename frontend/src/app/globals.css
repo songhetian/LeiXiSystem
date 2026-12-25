@@ -32,10 +32,6 @@
   --lx-primary-800: #2a39b8;
   --lx-primary-900: #1f2a8c;
 
-  /* ---- 品牌蓝紫渐变（2026-12-15 视觉升级，ADR-0040）----
-     两色都取深档：渐变面上一律是白字，浅档会把对比度压到 4.5:1 以下。
-     只给「强调面」用：主按钮、hero、快捷入口、侧栏 Logo、选中态。
-     普通卡面仍是白底 —— 渐变只做小面积强调，铺满会变成模板感。 */
   --lx-accent-from: #4054e8;
   --lx-accent-to: #7357e8;
   --lx-primary-gradient: var(--lx-primary);
@@ -992,13 +988,6 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .page-enter,
-  .dsh-hero,
-  .dsh-stat,
-  .dsh-panel,
-  .dsh-quick-item {
-    animation: none;
-  }
 
   /* 上述规则只覆盖了自定义入场动画；这里把过渡、Arco 内建动画与模糊变化一并收口，
      否则 hover 位移/背景过渡仍会动（WCAG 2.3.3 Animation from Interactions） */
@@ -3251,64 +3240,6 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-/* 快捷操作入口（同面紧凑行）
-   不再一格一卡：九个等宽卡片排一排是最典型的模板样式。改为在一个面板面内
-   平铺「图标 + 文字」的紧凑行，颜色只留在图标字色（业务域深档），悬停走
-   表面步进而不是阴影 —— 视觉重心让给页面里的主图表。
-   注意：这些类渲染为 <button>（保证键盘可达 WCAG SC 2.1.1），
-   故在规则内显式抹掉按钮默认样式 */
-/* 网格容器：每行最小 132px，自动换行 */
-.dsh-quick-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  gap: 4px;
-}
-@media (max-width: 640px) {
-  .dsh-quick-grid {
-    grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
-    gap: 2px;
-  }
-}
-.dsh-quick-item {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--lx-radius-md);
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  transition: background-color var(--lx-transition-base), color var(--lx-transition-base);
-  color: var(--lx-text-2);
-  font-family: inherit;
-  font-size: inherit;
-  font-weight: inherit;
-  text-align: left;
-}
-.dsh-quick-item:hover {
-  background: var(--lx-bg-hover);
-  color: var(--lx-text-1);
-}
-/* 触屏无 hover：补 :active 点按反馈 */
-.dsh-quick-item:active {
-  transform: scale(0.98);
-}
-/* 图标只保留业务域字色（--quick-fg 由页面内联注入，toneOfPath 深档），
-   去掉色块底：一排九个小色块是「每个入口一种颜色」的模板味来源；
-   与侧栏分组点、命令面板同源的颜色编码仍然成立 */
-.dsh-quick-ic {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  font-size: 17px;
-  color: var(--quick-fg, var(--lx-text-3));
-  background: transparent;
-  transition: color var(--lx-transition-base);
-}
 
 /* 悬停反馈交给整卡（阴影 + 标签变深），图标保持原色：
    颜色已经表达归属，hover 再换一次色只会让"这个色是干嘛的"变模糊。 */

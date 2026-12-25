@@ -26,7 +26,7 @@ export interface AuthUser {
  * 只包含控制器读取的字段；需要完整 Fastify 能力时改用 {@link AuthenticatedRequest}。
  */
 export interface RequestContext {
-  user: { id: number };
+  user: { id: number; username?: string };
   token?: string;
   /** 客户端 IP（Fastify 依据 trustProxy 解析，已含 X-Forwarded-For 链） */
   ip?: string;

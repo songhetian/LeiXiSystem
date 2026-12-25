@@ -110,12 +110,15 @@ export class AttendanceMonthlyService {
     }
 
     const payPending = pending.filter((r) => actionByEmployee.get(r.employeeId) === 'overtime_pay');
-    for (const r of payPending) {
+    if (payPending.length > 0) {
+      // 一次批量结算所有「转加班费」记录，避免逐条 updateMany
       const updated = await this.prisma.overtimeRecord.updateMany({
-        where: { id: r.id, compensation: 'pending' },
+        where: { id: { in: payPending.map((r) => r.id) }, compensation: 'pending' },
         data: { compensation: 'overtime_pay' },
       });
-      if (updated.count > 0) settled.set(r.id, 'overtime_pay');
+      if (updated.count > 0) {
+        for (const r of payPending) settled.set(r.id, 'overtime_pay');
+      }
     }
 
     const compPending = pending.filter((r) => actionByEmployee.get(r.employeeId) === 'comp_time');
@@ -126,64 +129,100 @@ export class AttendanceMonthlyService {
     const hoursPerDay = await getOvertimeToLeaveHours(this.prisma);
     const isMonthlyComp = isMonthlyDays(compensatoryType.monthlyDays);
 
+    // 按「员工 + 额度年月」分组：同一人的多条到期加班合并到一个事务里结算，
+    // 余额只查/写一次，流水一次 createMany；仍保留逐条 CAS 防重复结算。
+    const groups = new Map<
+      string,
+      {
+        employeeId: number;
+        year: number;
+        month: number;
+        records: typeof compPending;
+      }
+    >();
     for (const record of compPending) {
-      const days = overtimeHoursToLeaveDays(record.hours, hoursPerDay);
       const year = record.overtimeDate.getUTCFullYear();
       const month = isMonthlyComp ? record.overtimeDate.getUTCMonth() + 1 : 0;
-      const ok = await this.prisma.$transaction(async (tx) => {
-        const claimed = await tx.overtimeRecord.updateMany({
-          where: { id: record.id, compensation: 'pending', isCompensated: false },
-          data: {
-            compensation: 'comp_time',
-            isCompensated: true,
-            compensatedAt: new Date(),
-          },
-        });
-        if (claimed.count === 0) return false;
+      const key = `${record.employeeId}:${year}:${month}`;
+      const group = groups.get(key) ?? {
+        employeeId: record.employeeId,
+        year,
+        month,
+        records: [] as typeof compPending,
+      };
+      group.records.push(record);
+      groups.set(key, group);
+    }
+
+    for (const group of groups.values()) {
+      await this.prisma.$transaction(async (tx) => {
+        const claimed: Array<{ record: (typeof compPending)[number]; days: Prisma.Decimal }> = [];
+        for (const record of group.records) {
+          const claimedResult = await tx.overtimeRecord.updateMany({
+            where: { id: record.id, compensation: 'pending', isCompensated: false },
+            data: {
+              compensation: 'comp_time',
+              isCompensated: true,
+              compensatedAt: new Date(),
+            },
+          });
+          if (claimedResult.count === 0) continue;
+          claimed.push({
+            record,
+            days: overtimeHoursToLeaveDays(record.hours, hoursPerDay),
+          });
+        }
+        if (claimed.length === 0) return;
 
         let balance = await tx.vacationBalance.findUnique({
           where: {
             employeeId_vacationTypeId_year_month: {
-              employeeId: record.employeeId,
+              employeeId: group.employeeId,
               vacationTypeId: compensatoryType.id,
-              year,
-              month,
+              year: group.year,
+              month: group.month,
             },
           },
         });
         if (!balance) {
           balance = await tx.vacationBalance.create({
             data: {
-              employeeId: record.employeeId,
+              employeeId: group.employeeId,
               vacationTypeId: compensatoryType.id,
-              year,
-              month,
+              year: group.year,
+              month: group.month,
               totalDays: 0,
               usedDays: 0,
             },
           });
         }
-        const balanceBefore = new Prisma.Decimal(balance.totalDays).minus(balance.usedDays);
-        const newTotal = new Prisma.Decimal(balance.totalDays).plus(days);
-        const balanceAfter = newTotal.minus(balance.usedDays);
-        await tx.vacationBalance.update({ where: { id: balance.id }, data: { totalDays: newTotal } });
-        await tx.vacationBalanceChange.create({
-          data: {
-            employeeId: record.employeeId,
+        const usedDays = new Prisma.Decimal(balance.usedDays);
+        let runningTotal = new Prisma.Decimal(balance.totalDays);
+        const changes: Prisma.VacationBalanceChangeCreateManyInput[] = [];
+        for (const item of claimed) {
+          const before = runningTotal.minus(usedDays);
+          const nextTotal = runningTotal.plus(item.days);
+          changes.push({
+            employeeId: group.employeeId,
             balanceId: balance.id,
             changeType: 'conversion',
-            amount: days,
-            balanceBefore,
-            balanceAfter,
-            reason: `加班保留超期自动转调休 ${record.hours}小时`,
+            amount: item.days,
+            balanceBefore: before,
+            balanceAfter: nextTotal.minus(usedDays),
+            reason: `加班保留超期自动转调休 ${item.record.hours}小时`,
             source: 'overtime',
             referenceType: 'overtime_record',
-            referenceId: record.id,
-          },
+            referenceId: item.record.id,
+          });
+          runningTotal = nextTotal;
+        }
+        await tx.vacationBalance.update({
+          where: { id: balance.id },
+          data: { totalDays: runningTotal },
         });
-        return true;
+        await tx.vacationBalanceChange.createMany({ data: changes });
+        for (const item of claimed) settled.set(item.record.id, 'comp_time');
       });
-      if (ok) settled.set(record.id, 'comp_time');
     }
     return settled;
   }
@@ -1283,11 +1322,12 @@ export class AttendanceMonthlyService {
 
   async checkDateRangeHasConfirmedMonthly(params: {
     employeeId?: number;
+    employeeIds?: number[];
     startDate: string;
     endDate: string;
     userId: number;
   }): Promise<void> {
-    const { employeeId, startDate, endDate, userId } = params;
+    const { employeeId, employeeIds, startDate, endDate, userId } = params;
     const scope = await this.dataScope.visibleScope(userId);
 
     const start = new Date(startDate);
@@ -1318,6 +1358,8 @@ export class AttendanceMonthlyService {
 
     if (employeeId) {
       where.employeeId = employeeId;
+    } else if (employeeIds?.length) {
+      where.employeeId = { in: [...new Set(employeeIds)] };
     }
     if (scope.selfEmployeeId) {
       where.employeeId = scope.selfEmployeeId;

@@ -31,6 +31,7 @@ function createMockPrisma() {
     },
     vacationBalanceChange: {
       create: jest.fn().mockResolvedValue({}),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
       findMany: jest.fn().mockResolvedValue([]),
     },
     leaveRecord: { findMany: jest.fn().mockResolvedValue([]) },
@@ -422,7 +423,7 @@ describe('AttendanceMonthlyService', () => {
           data: expect.objectContaining({ compensation: 'comp_time', isCompensated: true }),
         }),
       );
-      expect(prisma.vacationBalanceChange.create).toHaveBeenCalled();
+      expect(prisma.vacationBalanceChange.createMany).toHaveBeenCalled();
       const data = writtenMetrics(prisma);
       expect(data.overtimeHours).toBe(8);
       expect(data.compTimeWeekdayHours).toBe(8);

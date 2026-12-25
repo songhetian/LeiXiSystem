@@ -97,7 +97,7 @@ jest.mock('@arco-design/web-react', () => {
         {children}
       </label>
     ),
-    Message: { success: jest.fn(), error: jest.fn() },
+    Message: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
   };
 });
 
@@ -124,7 +124,7 @@ describe('LoginPage', () => {
 
   it('renders login form with username, password and submit button', () => {
     render(<LoginPage />);
-    expect(screen.getByLabelText(/用户名/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/姓名或工号/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/密码/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /登录/i })).toBeInTheDocument();
     expect(screen.getByText('雷犀管理系统')).toBeInTheDocument();
@@ -141,7 +141,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
-    await user.type(screen.getByLabelText(/用户名/i), 'admin');
+    await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
@@ -160,7 +160,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
-    await user.type(screen.getByLabelText(/用户名/i), 'admin');
+    await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), 'wrong');
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
@@ -177,7 +177,7 @@ describe('LoginPage', () => {
     const btn = screen.getByRole('button', { name: /登录/i });
     expect(btn).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/用户名/i), 'admin');
+    await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     expect(btn).toBeDisabled();
 
     await user.type(screen.getByLabelText(/密码/i), '123456');
@@ -192,7 +192,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
-    await user.type(screen.getByLabelText(/用户名/i), 'admin');
+    await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
@@ -211,7 +211,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
-    await user.type(screen.getByLabelText(/用户名/i), 'admin');
+    await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
     await user.click(screen.getByLabelText(/记住我/i));
     await user.click(screen.getByRole('button', { name: /登录/i }));
@@ -236,7 +236,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
-    await user.type(screen.getByLabelText(/用户名/i), 'admin');
+    await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
@@ -253,10 +253,36 @@ describe('LoginPage', () => {
     localStorage.setItem('lx-remember-username', 'zhangsan');
     render(<LoginPage />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/用户名/i)).toHaveValue('zhangsan');
+      expect(screen.getByLabelText(/姓名或工号/i)).toHaveValue('zhangsan');
     });
     expect(screen.getByLabelText(/记住我/i)).toBeChecked();
     localStorage.clear();
+  });
+
+  it('首次登录（mustChangePassword=true）跳转到个人中心修改密码', async () => {
+    (authApi.login as jest.Mock).mockResolvedValue({
+      code: 0,
+      data: {
+        user: {
+          id: 2,
+          username: '于虹玉1',
+          name: '于虹玉',
+          permissions: [],
+          mustChangePassword: true,
+        },
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<LoginPage />);
+
+    await user.type(screen.getByLabelText(/姓名或工号/i), '于虹玉1');
+    await user.type(screen.getByLabelText(/密码/i), 'InitPass23');
+    await user.click(screen.getByRole('button', { name: /登录/i }));
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith('/profile?tab=password');
+    });
   });
 
   // ---- 会话中断原因横幅：被顶下线 / 过期都不能默默把人扔回登录页 ----
