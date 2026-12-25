@@ -1083,6 +1083,8 @@ export interface PunchTodayResult {
   message?: string;
   data?: {
     id: number;
+    /** 账号未绑定员工档案（纯系统账号）时后端返回的标记 */
+    noEmployeeProfile?: boolean;
     firstPunch?: string | null;
     lastPunch?: string | null;
     punchCount: number;

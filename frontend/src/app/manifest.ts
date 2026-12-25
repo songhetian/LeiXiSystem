@@ -27,5 +27,22 @@ export default function manifest(): MetadataRoute.Manifest {
         purpose: 'maskable',
       },
     ],
+    // 安装到桌面后，右键/长按图标可直接进入打卡页（配合默认 30 天保持登录实现一键打卡）
+    shortcuts: [
+      {
+        name: '打卡',
+        short_name: '打卡',
+        description: '上班 / 下班打卡',
+        url: '/attendance/mine?tab=punch',
+        icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png' }],
+      },
+      {
+        name: '我的考勤',
+        short_name: '考勤',
+        description: '打卡、排班、补卡申请',
+        url: '/attendance/mine',
+        icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png' }],
+      },
+    ],
   };
 }

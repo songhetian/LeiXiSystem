@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { useRouter, usePathname } from 'next/navigation';
 import AppSider, { AppSiderMobile } from './AppSider';
 import AppHeader from './AppHeader';
+import MobileTabBar from './MobileTabBar';
 import ProtectedRoute from './ProtectedRoute';
 import ErrorBoundary from './ErrorBoundary';
 import RouteProgress from './RouteProgress';
@@ -130,7 +131,7 @@ export default function AppLayout({
             )}
           </>
         )}
-        <div className="app-main">
+        <div className={`app-main${isMobile ? ' app-main--mobile' : ''}`}>
           <AppHeader title={title} collapsed={!isMobile && collapsed} onMenuToggle={handleMenuToggle} />
           <PageTabs />
           <main
@@ -147,6 +148,7 @@ export default function AppLayout({
               </KeepAliveHost>
             </ErrorBoundary>
           </main>
+          {isMobile && <MobileTabBar permissions={permissions} />}
         </div>
       </div>
     </ProtectedRoute>

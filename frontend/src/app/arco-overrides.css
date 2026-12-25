@@ -5538,3 +5538,75 @@ body.arco-theme-dark {
   color: var(--lx-text-4);
   cursor: not-allowed;
 }
+
+/* ========================================
+   移动端（<768px）页面适配：
+   - 弹窗不再固定宽度，避免横向溢出；
+   - 抽屉全屏，表单/筛选在手机上更好操作；
+   - 表格容器横向滚动，保留桌面列结构；
+   - 打卡/审批等高频按钮保证触控高度 ≥ 44px。
+   ======================================== */
+@media (max-width: 767px) {
+  .arco-modal {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    margin: 12px auto;
+  }
+
+  .arco-modal-wrapper {
+    padding: 12px 0;
+  }
+
+  .arco-modal-content {
+    max-height: 68vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .arco-modal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .arco-drawer-wrapper .arco-drawer {
+    width: 100vw !important;
+    max-width: 100vw;
+  }
+
+  .arco-table-container {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .arco-tabs-header-nav {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .arco-input,
+  .arco-select-view,
+  .arco-textarea,
+  .arco-input-inner-wrapper {
+    font-size: 16px;
+  }
+
+  .arco-btn {
+    touch-action: manipulation;
+  }
+
+  .dsh-today-row .arco-btn,
+  .punch-btn {
+    min-height: 44px;
+  }
+
+  .punch-card {
+    padding: 16px;
+    border-radius: var(--lx-radius-lg);
+  }
+
+  .arco-message {
+    max-width: calc(100vw - 24px);
+  }
+}

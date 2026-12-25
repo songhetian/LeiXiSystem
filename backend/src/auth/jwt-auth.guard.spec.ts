@@ -55,10 +55,63 @@ describe('JwtAuthGuard - 会话（单设备登录）校验', () => {
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(ctx.__req.user).toEqual({ id: 1, username: 'admin' });
-    // 黑名单 + 会话合并成一次 MGET（单次 RTT）
-    expect(redis.mget).toHaveBeenCalledWith(['auth:blacklist:j1', 'user:session:1']);
+    // 黑名单 + 会话 + 会话版本合并成一次 MGET（单次 RTT）
+    expect(redis.mget).toHaveBeenCalledWith([
+      'auth:blacklist:j1',
+      'user:session:1',
+      'auth:session-version:1',
+    ]);
     expect(redis.mget).toHaveBeenCalledTimes(1);
     expect(redis.get).not.toHaveBeenCalled();
+  });
+
+  it('带 sid 的多设备 token：全局会话被其他设备覆盖也不影响本设备', async () => {
+    jwt.verifyAsync.mockResolvedValue({
+      sub: 1,
+      username: 'admin',
+      jti: 'j1',
+      sid: 'pc-session',
+      sv: 100,
+    });
+    redis.mget.mockImplementation(async (keys: string[]) =>
+      keys.map((key) => {
+        if (key.startsWith('auth:blacklist:')) return null;
+        if (key === 'user:session:1:pc-session') return 'pc-token';
+        if (key === 'auth:session-version:1') return '100';
+        return 'mobile-token';
+      }),
+    );
+    const ctx = createContext('pc-token');
+
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect(redis.mget).toHaveBeenCalledWith([
+      'auth:blacklist:j1',
+      'user:session:1:pc-session',
+      'auth:session-version:1',
+    ]);
+    expect(ctx.__req.user).toEqual({ id: 1, username: 'admin', sid: 'pc-session' });
+  });
+
+  it('会话版本低于当前版本时拒绝（改密/管理员重置后旧 token 失效）', async () => {
+    jwt.verifyAsync.mockResolvedValue({
+      sub: 1,
+      username: 'admin',
+      jti: 'j1',
+      sid: 'pc-session',
+      sv: 100,
+    });
+    redis.mget.mockImplementation(async (keys: string[]) =>
+      keys.map((key) => {
+        if (key.startsWith('auth:blacklist:')) return null;
+        if (key === 'user:session:1:pc-session') return 'pc-token';
+        if (key === 'auth:session-version:1') return '200';
+        return null;
+      }),
+    );
+
+    await expect(guard.canActivate(createContext('pc-token'))).rejects.toThrow(
+      UnauthorizedException,
+    );
   });
 
   it('Redis 中无会话记录（重启/清空）时放行，避免全站误踢', async () => {

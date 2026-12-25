@@ -160,21 +160,25 @@ describe('AuthService - 单设备登录 (Q16)', () => {
   // ----------------------------------------------------------------
   // login — emits auth.session_replaced when existing session found
   // ----------------------------------------------------------------
-  it('emits auth.session_replaced when replacing an existing session', async () => {
+  it('多设备同时在线：再次登录不踢旧设备、不触发 session_replaced，写入独立会话 key', async () => {
     prisma.user.findUnique.mockResolvedValue(mockUser);
     jwt.signAsync.mockResolvedValue('new-token-456');
-    redis.get.mockResolvedValue('old-token-123'); // Existing session
+    redis.get.mockResolvedValue('old-token-123'); // 旧设备会话仍在
 
     await service.login('admin', '123456');
 
-    expect(eventEmitter.emit).toHaveBeenCalledWith(
+    // 多设备模式：新登录不再广播被迫下线
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith(
       'auth.session_replaced',
-      expect.objectContaining({
-        userId: 1,
-        message: expect.stringContaining('其他设备'),
-      }),
+      expect.anything(),
     );
-    // New token should overwrite old
+    // 新设备写入独立 sid 会话 key，旧设备 token 仍由自己的 key 校验
+    expect(redis.set).toHaveBeenCalledWith(
+      expect.stringMatching(/^user:session:1:/),
+      'new-token-456',
+      expect.any(Number),
+    );
+    // 兼容旧 token / 既有调用方仍写一份全局 key
     expect(redis.set).toHaveBeenCalledWith(
       'user:session:1',
       'new-token-456',
@@ -519,8 +523,18 @@ describe('AuthService - 记住我（续期 token）', () => {
 
     expect(result.refreshToken).toBeUndefined();
     expect(
-      (redis.set as jest.Mock).mock.calls.some((c) => String(c[0]).startsWith('auth:refresh:')),
+      (redis.set as jest.Mock).mock.calls.some(
+        (c) =>
+          String(c[0]).startsWith('auth:refresh:') &&
+          !String(c[0]).startsWith('auth:refresh:devices:'),
+      ),
     ).toBe(false);
+    // 未勾选记住我的登录也记录设备会话，便于设备清单查看/下线
+    expect(
+      (redis.set as jest.Mock).mock.calls.some((c) =>
+        String(c[0]).startsWith('auth:refresh:devices:'),
+      ),
+    ).toBe(true);
   });
 
   it('有效续期 token：换发新 access token，旧续期 token 立即作废（轮换）', async () => {
@@ -775,6 +789,132 @@ describe('AuthService - 登录设备管理', () => {
     }
     const list = await service.listRefreshDevices(1);
     expect(list).toHaveLength(20);
+  });
+
+  it('电脑和手机可同时在线：两次登录生成不同 sid，会话 key 各自独立', async () => {
+    jwt.signAsync
+      .mockResolvedValueOnce('pc-token')
+      .mockResolvedValueOnce('phone-token');
+
+    const pc = await service.login('admin', '123456', '1.1.1.1', true, 'PC-Chrome');
+    const phone = await service.login('admin', '123456', '2.2.2.2', true, 'iPhone-Safari');
+
+    const payloads = (jwt.signAsync as jest.Mock).mock.calls.map((c) => c[0]);
+    expect(payloads[0].sid).toBeTruthy();
+    expect(payloads[1].sid).toBeTruthy();
+    expect(payloads[1].sid).not.toBe(payloads[0].sid);
+    expect(redis.set).toHaveBeenCalledWith(
+      `user:session:1:${payloads[0].sid}`,
+      'pc-token',
+      expect.any(Number),
+    );
+    expect(redis.set).toHaveBeenCalledWith(
+      `user:session:1:${payloads[1].sid}`,
+      'phone-token',
+      expect.any(Number),
+    );
+
+    const list = await service.listRefreshDevices(1, phone.refreshToken!, payloads[1].sid);
+    expect(list).toHaveLength(2);
+    expect(list.filter((d) => d.current)).toHaveLength(1);
+    expect(list.find((d) => d.current)?.device).toContain('iOS');
+    // 多设备登录不再发被迫下线事件
+    expect(service['eventEmitter'].emit).not.toHaveBeenCalledWith(
+      'auth.session_replaced',
+      expect.anything(),
+    );
+  });
+
+  it('单独下线一台设备：删除该设备会话 key 并推送定向下线事件，当前设备保留', async () => {
+    jwt.signAsync
+      .mockResolvedValueOnce('pc-token')
+      .mockResolvedValueOnce('phone-token');
+    await service.login('admin', '123456', '1.1.1.1', true, 'PC');
+    const phone = await service.login('admin', '123456', '2.2.2.2', true, 'iPhone');
+    const payloads = (jwt.signAsync as jest.Mock).mock.calls.map((c) => c[0]);
+    const pcSid = payloads[0].sid;
+    const phoneSid = payloads[1].sid;
+    const list = await service.listRefreshDevices(1, phone.refreshToken!, phoneSid);
+    const pcId = list.find((d) => !d.current)!.id;
+
+    await service.revokeDevice(1, pcId, phone.refreshToken!, phoneSid);
+
+    expect(redis.del).toHaveBeenCalledWith(`user:session:1:${pcSid}`);
+    expect(service['eventEmitter'].emit).toHaveBeenCalledWith(
+      'auth.session_revoked',
+      expect.objectContaining({ userId: 1, sids: [pcSid] }),
+    );
+    const remain = await service.listRefreshDevices(1, phone.refreshToken!, phoneSid);
+    expect(remain).toHaveLength(1);
+    expect(remain[0].current).toBe(true);
+  });
+
+  it('退出其他设备：按 sid 清理其他设备会话，当前设备仍可续期', async () => {
+    jwt.signAsync
+      .mockResolvedValueOnce('pc-token')
+      .mockResolvedValueOnce('phone-token')
+      .mockResolvedValueOnce('pad-token');
+    const pc = await service.login('admin', '123456', '1.1.1.1', true, 'PC');
+    const phone = await service.login('admin', '123456', '2.2.2.2', true, 'Phone');
+    await service.login('admin', '123456', '3.3.3.3', true, 'Pad');
+    const payloads = (jwt.signAsync as jest.Mock).mock.calls.map((c) => c[0]);
+    const pcSid = payloads[0].sid;
+
+    const count = await service.revokeOtherDevices(1, pc.refreshToken!, pcSid);
+
+    expect(count).toBe(2);
+    expect(redis.del).toHaveBeenCalledWith(`user:session:1:${payloads[1].sid}`);
+    expect(redis.del).toHaveBeenCalledWith(`user:session:1:${payloads[2].sid}`);
+    const remain = await service.listRefreshDevices(1, pc.refreshToken!, pcSid);
+    expect(remain).toHaveLength(1);
+    expect(remain[0].current).toBe(true);
+    await expect(service.refresh(phone.refreshToken!)).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('退出登录只注销当前设备会话，其他设备仍保留', async () => {
+    jwt.signAsync
+      .mockResolvedValueOnce('pc-token')
+      .mockResolvedValueOnce('phone-token');
+    const pc = await service.login('admin', '123456', '1.1.1.1', true, 'PC');
+    const phone = await service.login('admin', '123456', '2.2.2.2', true, 'Phone');
+    const payloads = (jwt.signAsync as jest.Mock).mock.calls.map((c) => c[0]);
+    jwt.verifyAsync.mockResolvedValue({
+      sub: 1,
+      username: 'admin',
+      jti: 'j-pc',
+      sid: payloads[0].sid,
+      sv: 0,
+    });
+
+    await service.logout(pc.accessToken);
+
+    expect(redis.del).toHaveBeenCalledWith(`user:session:1:${payloads[0].sid}`);
+    expect(await redis.get(`user:session:1:${payloads[1].sid}`)).toBe('phone-token');
+    expect(await redis.get(`user:session:1:${payloads[0].sid}`)).toBeNull();
+    expect(service['eventEmitter'].emit).toHaveBeenCalledWith('auth.logout', {
+      userId: 1,
+      sid: payloads[0].sid,
+    });
+    // 另一台设备仍可正常续期
+    await expect(service.refresh(phone.refreshToken!)).resolves.toMatchObject({
+      accessToken: 'access-token-x',
+    });
+  });
+
+  it('改密后递增会话版本，全部设备的旧续期 token 都不能再换票', async () => {
+    jwt.signAsync.mockResolvedValueOnce('pc-token');
+    const pc = await service.login('admin', '123456', '1.1.1.1', true, 'PC');
+    prisma.user.update.mockResolvedValue({});
+
+    await service.changePassword(1, '123456', 'NewPass123456');
+
+    expect(redis.set).toHaveBeenCalledWith(
+      'auth:session-version:1',
+      expect.any(String),
+      expect.any(Number),
+    );
+    const err = await service.refresh(pc.refreshToken!).catch((e) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
   });
 });
 

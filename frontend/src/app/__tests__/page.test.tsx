@@ -46,6 +46,9 @@ jest.mock('@/services/attendance', () => ({
   attendanceApi: {
     getTodayPunch: jest.fn().mockResolvedValue({ code: 0, data: null }),
     getMyBalances: jest.fn().mockResolvedValue({ code: 0, data: [] }),
+    clockIn: jest.fn().mockResolvedValue({ code: 0, data: { status: 'normal' } }),
+    clockOut: jest.fn().mockResolvedValue({ code: 0, data: { status: 'normal' } }),
+    reverseGeocode: jest.fn().mockResolvedValue({ code: 0, data: { address: '' } }),
   },
 }));
 
@@ -553,6 +556,67 @@ describe('HomePage — 角色差异化与今日状态', () => {
     render(<HomePage />);
 
     await waitFor(() => expect(screen.getByText('今日未排班，请先联系排班人')).toBeInTheDocument());
+  });
+
+  it('首页今日打卡可直接一键上班打卡', async () => {
+    const user = userEvent.setup();
+    mockedGetTodayPunch.mockResolvedValue({
+      code: 0,
+      data: {
+        status: 'absent',
+        firstPunch: null,
+        lastPunch: null,
+        hasSchedule: true,
+        isRestDay: false,
+        punchPolicy: 'any',
+        clockIn: { allowed: true, message: '可打卡' },
+        clockOut: { allowed: false, message: '请先上班打卡' },
+      },
+    });
+    render(<HomePage />);
+
+    const btn = await screen.findByRole('button', { name: '上班打卡' });
+    await user.click(btn);
+    await waitFor(() => expect(attendanceApi.clockIn).toHaveBeenCalledWith({}));
+  });
+
+  it('需要定位但设备不支持定位时，提示按公司网络校验且仍可打卡', async () => {
+    const originalGeo = window.navigator.geolocation;
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      const user = userEvent.setup();
+      mockedGetTodayPunch.mockResolvedValue({
+        code: 0,
+        data: {
+          status: 'absent',
+          firstPunch: null,
+          lastPunch: null,
+          hasSchedule: true,
+          isRestDay: false,
+          punchPolicy: 'office',
+          locations: [{ id: 1, name: '总部', latitude: 31.2, longitude: 121.4, radius: 200 }],
+          clockIn: { allowed: true, message: '可打卡' },
+          clockOut: { allowed: false, message: '请先上班打卡' },
+        },
+      });
+      render(<HomePage />);
+
+      await waitFor(() =>
+        expect(screen.getByText(/台式机通常没有 GPS/)).toBeInTheDocument(),
+      );
+      const btn = screen.getByRole('button', { name: '上班打卡' });
+      expect(btn).not.toBeDisabled();
+      await user.click(btn);
+      await waitFor(() => expect(attendanceApi.clockIn).toHaveBeenCalledWith({}));
+    } finally {
+      Object.defineProperty(window.navigator, 'geolocation', {
+        value: originalGeo,
+        configurable: true,
+      });
+    }
   });
 
   it('假期余额优先展示年假，剩余天数 = 总额度 − 已用', async () => {

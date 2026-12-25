@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Grid, Button, Select } from '@arco-design/web-react';
+import { Grid, Button, Select, Modal, Input, Message } from '@arco-design/web-react';
 import {
   IconUserGroup,
   IconCheckCircle,
@@ -16,6 +16,17 @@ import {
 } from '@arco-design/web-react/icon';
 import PageContainer from '@/components/PageContainer';
 import DataState from '@/components/DataState';
+import PwaInstallHint from '@/components/PwaInstallHint';
+import { getCurrentPosition, type GeoResult } from '@/lib/geolocation';
+import { getApiErrorMessage } from '@/lib/api-error';
+import { notifyError } from '@/lib/request';
+import {
+  needsGeoForPunch,
+  isLocationNoteRequired,
+  buildPunchPayload,
+  punchSuccessMessage,
+  isFieldWorkError,
+} from '@/features/attendance/lib/punch-action';
 import QuickActionsManager from '@/components/QuickActionsManager';
 import StatCard from '@/components/StatCard';
 import TrendChart from '@/components/TrendChart';
@@ -395,6 +406,9 @@ export default function HomePage() {
               ))}
             </div>
           </DataState>
+
+          {/* 桌面快捷入口提示：支持 PWA 安装的浏览器才展示，不支持时自动隐藏 */}
+          <PwaInstallHint />
 
           {/* 今日状态：打卡 + 假期余额 —— 员工每天打开系统最常看的两块，从打卡页提到首屏 */}
           <TodayStatus />
@@ -937,6 +951,7 @@ type PunchToday = NonNullable<PunchTodayResult['data']>;
  */
 function TodayStatus() {
   const router = useRouter();
+  const { can } = usePermission();
 
   const fetchPunch = useCallback(async () => {
     const res = await attendanceApi.getTodayPunch();
@@ -970,6 +985,114 @@ function TodayStatus() {
     rows[0];
   const remainDays = primary ? Math.round((primary.totalDays - primary.usedDays) * 10) / 10 : null;
 
+  // ── 首页一键打卡：复用与打卡页相同的定位/围栏/居家异地/外勤规则 ──
+  const [punching, setPunching] = useState(false);
+  const [geo, setGeo] = useState<GeoResult | null>(null);
+  const [geoAddress, setGeoAddress] = useState<string | null>(null);
+  const [geoLoading, setGeoLoading] = useState(false);
+  const [noteModal, setNoteModal] = useState<{ kind: 'in' | 'out'; required: boolean } | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [fieldWorkHint, setFieldWorkHint] = useState<string | null>(null);
+
+  const needsLocation = needsGeoForPunch(punch);
+
+  const refreshGeo = useCallback(async () => {
+    setGeoLoading(true);
+    try {
+      const result = await getCurrentPosition();
+      setGeo(result);
+      if (result.ok) {
+        try {
+          const addrRes = await attendanceApi.reverseGeocode(
+            result.position.latitude,
+            result.position.longitude,
+          );
+          setGeoAddress(addrRes.code === 0 ? addrRes.data?.address ?? null : null);
+        } catch {
+          setGeoAddress(null);
+        }
+      } else {
+        setGeoAddress(null);
+      }
+    } finally {
+      setGeoLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!needsLocation || geo || geoLoading) return;
+    void refreshGeo();
+  }, [needsLocation, geo, geoLoading, refreshGeo]);
+
+  const runPunch = useCallback(
+    async (kind: 'in' | 'out', note?: string) => {
+      setPunching(true);
+      try {
+        const payload = buildPunchPayload({
+          needsLocation,
+          geo,
+          geoAddress,
+          note,
+        });
+        const res =
+          kind === 'in'
+            ? await attendanceApi.clockIn(payload)
+            : await attendanceApi.clockOut(payload);
+        if (res.code === 0 && res.data) {
+          Message.success(punchSuccessMessage(kind, res.data));
+          setFieldWorkHint(null);
+          await revalidatePunch();
+        } else {
+          notifyError(res, '打卡失败');
+        }
+      } catch (e) {
+        if (isLocationNoteRequired(e)) {
+          setNoteDraft('');
+          setNoteModal({ kind, required: true });
+          return;
+        }
+        const message = getApiErrorMessage(e, '打卡失败');
+        if (isFieldWorkError(message)) setFieldWorkHint(message);
+        Message.error(message);
+      } finally {
+        setPunching(false);
+      }
+    },
+    [needsLocation, geo, geoAddress, revalidatePunch],
+  );
+
+  const startPunch = (kind: 'in' | 'out') => {
+    if (punch?.remoteWork && !(needsLocation && geo?.ok)) {
+      setNoteDraft('');
+      setNoteModal({ kind, required: false });
+      return;
+    }
+    void runPunch(kind);
+  };
+
+  const submitNote = async () => {
+    const note = noteDraft.trim();
+    if (!noteModal) return;
+    if (noteModal.required && !note) return;
+    const { kind } = noteModal;
+    setNoteModal(null);
+    await runPunch(kind, note || undefined);
+  };
+
+  const hasClockedIn = !!punch?.firstPunch;
+  const hasClockedOut = !!punch?.lastPunch;
+  const locating = needsLocation && geoLoading;
+  const showPunchActions =
+    !!punch &&
+    !punch.isRestDay &&
+    !!punch.hasSchedule &&
+    !punch.noEmployeeProfile &&
+    can('attendance:view');
+  const clockInDisabled =
+    punching || locating || hasClockedIn || punch?.clockIn?.allowed === false;
+  const clockOutDisabled =
+    punching || locating || !hasClockedIn || hasClockedOut || punch?.clockOut?.allowed === false;
+
   // 提示语优先级：休息日 > 未排班 > 可下班 > 可上班 > 其余准入文案
   // （直接取后端返回的准入文案，与打卡页口径保持一致，避免两处说不同的话）
   const punchTip = punch
@@ -985,7 +1108,8 @@ function TodayStatus() {
     : '';
 
   return (
-    <Row gutter={[16, 16]} className="dsh-today-row" style={{ marginBottom: 16 }}>
+    <>
+      <Row gutter={[16, 16]} className="dsh-today-row" style={{ marginBottom: 16 }}>
       <Col xs={24} lg={14}>
         <div className="dsh-panel">
           <div className="dsh-panel-head">
@@ -1029,6 +1153,58 @@ function TodayStatus() {
               </div>
             </div>
             {punchTip && <p className="dsh-today-tip">{punchTip}</p>}
+            {showPunchActions && (
+              <div className="mt-3 flex flex-col gap-2">
+                {locating && (
+                  <div className="text-xs text-text-2">正在获取定位…</div>
+                )}
+                {needsLocation && !geoLoading && geo && !geo.ok && (
+                  <div className="flex items-center gap-2 text-xs text-warning">
+                    <span className="flex-1">{geo.message}</span>
+                    <Button
+                      size="mini"
+                      onClick={() => {
+                        setGeo(null);
+                        void refreshGeo();
+                      }}
+                    >
+                      重新定位
+                    </Button>
+                  </div>
+                )}
+                {fieldWorkHint && (
+                  <div className="flex items-center gap-2 text-xs text-warning">
+                    <span className="flex-1">{fieldWorkHint}</span>
+                    <Button
+                      size="mini"
+                      type="primary"
+                      onClick={() => router.push('/attendance/field-work')}
+                    >
+                      前往外勤申请
+                    </Button>
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <Button
+                    type="primary"
+                    long
+                    loading={punching && !hasClockedIn}
+                    disabled={clockInDisabled}
+                    onClick={() => startPunch('in')}
+                  >
+                    {hasClockedIn ? '已完成上班打卡' : locating ? '定位中…' : '上班打卡'}
+                  </Button>
+                  <Button
+                    long
+                    loading={punching && hasClockedIn && !hasClockedOut}
+                    disabled={clockOutDisabled}
+                    onClick={() => startPunch('out')}
+                  >
+                    {hasClockedOut ? '已完成下班打卡' : locating ? '定位中…' : '下班打卡'}
+                  </Button>
+                </div>
+              </div>
+            )}
           </DataState>
         </div>
       </Col>
@@ -1088,7 +1264,42 @@ function TodayStatus() {
           </DataState>
         </div>
       </Col>
-    </Row>
+      </Row>
+      <Modal
+        title={noteModal?.required ? '本次打卡位置异常' : '未获取定位，补充说明（选填）'}
+        visible={!!noteModal}
+        onCancel={() => setNoteModal(null)}
+        autoFocus={false}
+        footer={null}
+      >
+        <div className="py-1">
+          <div className="mb-3 text-xs leading-5 text-text-4">
+            {noteModal?.required
+              ? '未能确认你在公司打卡范围内（定位不可用或距离过远）。本次打卡会先记录并交人事确认，请说明原因，例如「外出拜访客户已报备」「台式机没有定位」。'
+              : '当前处于居家/异地办公授权期间，未获取有效定位也可打卡，系统会标记异常待人事确认。可补充说明原因（选填），例如「台式机没有定位」。'}
+          </div>
+          <Input.TextArea
+            value={noteDraft}
+            onChange={setNoteDraft}
+            placeholder={noteModal?.required ? '请填写原因（必填，最多 200 字）' : '补充说明（选填，最多 200 字）'}
+            maxLength={200}
+            showWordLimit
+            autoSize={{ minRows: 3, maxRows: 5 }}
+          />
+          <div className="mt-4 flex justify-end gap-3">
+            <Button onClick={() => setNoteModal(null)}>取消</Button>
+            <Button
+              type="primary"
+              loading={punching}
+              disabled={!!noteModal?.required && !noteDraft.trim()}
+              onClick={() => void submitNote()}
+            >
+              {noteModal?.required ? '提交并打卡' : '确认打卡'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </>
   );
 }
 

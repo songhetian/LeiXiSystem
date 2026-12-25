@@ -39,6 +39,10 @@ export interface JwtPayload {
   sub: number;
   username: string;
   jti: string;
+  /** 设备会话 id：一次登录一个 sid，多设备同时在线时各自独立校验/下线 */
+  sid?: string;
+  /** 会话版本号（毫秒时间戳）：改密/管理员重置/停用后递增，旧 token 全部失效 */
+  sv?: number;
   /** 登录/续期时用户是否处于「必须修改初始密码」状态 */
   mustChangePassword?: boolean;
   exp?: number;
@@ -71,9 +75,17 @@ const REVOKED_SESSION = '__revoked__';
  */
 const MAX_DEVICES_PER_USER = 20;
 
+/** 会话版本号 key：改密/重置/停用时更新，旧 token 的 sv 小于它即失效 */
+const SESSION_VERSION_PREFIX = 'auth:session-version:';
+/** 续期 token 对应的设备会话 id / 会话版本，用于轮换后保持同一会话与撤销校验 */
+const REFRESH_SID_PREFIX = 'auth:refresh-sid:';
+const REFRESH_SV_PREFIX = 'auth:refresh-sv:';
+
 /** 「登录设备」存储结构：token 原文只在服务端，对外只暴露 deviceIdOf() 的短 id */
 interface RefreshDevice {
   token: string;
+  /** 设备会话 id（未勾选记住我的登录也有会话，token 为空串） */
+  sid?: string;
   ua: string;
   ip: string;
   createdAt: number;
@@ -132,11 +144,78 @@ export class AuthService {
   ) {}
 
   /**
-   * 单设备登录 key：user:session:{userId}
-   * 存储当前有效的 JWT token，TTL 与 JWT 过期时间一致。
+   * 会话 key：
+   * - 带 sid：user:session:{userId}:{sid}，每台设备独立保存当前 access token；
+   * - 不带 sid（旧 token 兼容）：user:session:{userId}，保留原有单会话语义。
+   * TTL 与 JWT 过期时间一致。
    */
-  private sessionKey(userId: number): string {
-    return `user:session:${userId}`;
+  private sessionKey(userId: number, sid?: string): string {
+    return sid ? `user:session:${userId}:${sid}` : `user:session:${userId}`;
+  }
+
+  private sessionVersionKey(userId: number): string {
+    return `${SESSION_VERSION_PREFIX}${userId}`;
+  }
+
+  private refreshSidKey(token: string): string {
+    return `${REFRESH_SID_PREFIX}${token}`;
+  }
+
+  private refreshSvKey(token: string): string {
+    return `${REFRESH_SV_PREFIX}${token}`;
+  }
+
+  /** 读取 Redis/本地镜像里的字符串（统一处理 Redis 不可用降级） */
+  private async readRaw(key: string): Promise<string | null> {
+    const redisRaw = this.redis.isAvailable() ? await this.redis.get(key) : null;
+    return redisRaw ?? this.local?.get(key) ?? null;
+  }
+
+  private async currentSessionVersion(userId: number): Promise<number> {
+    const raw = await this.readRaw(this.sessionVersionKey(userId));
+    if (raw == null) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /** 递增会话版本（时间戳），使该用户此前签发的全部 access/refresh token 失效 */
+  private async bumpSessionVersion(userId: number): Promise<number> {
+    const version = Date.now();
+    const key = this.sessionVersionKey(userId);
+    const val = String(version);
+    if (this.redis.isAvailable()) {
+      await this.redis.set(key, val, JWT_EXPIRES_IN_SECONDS);
+    }
+    this.local?.set(key, val, JWT_EXPIRES_IN_SECONDS);
+    return version;
+  }
+
+  private async deleteSessionKey(userId: number, sid: string): Promise<void> {
+    const key = this.sessionKey(userId, sid);
+    this.local?.del(key);
+    if (this.redis.isAvailable()) {
+      await this.redis.del(key);
+    }
+  }
+
+  /** 记录未勾选「记住我」的登录会话，保证设备清单能看到并下线它 */
+  private async recordSessionDevice(
+    userId: number,
+    sid: string,
+    meta?: { ua?: string; ip?: string },
+  ): Promise<void> {
+    const now = Date.now();
+    const devices = await this.readDevices(userId);
+    const rest = devices.filter((d) => d.sid !== sid);
+    rest.push({
+      token: '',
+      sid,
+      ua: meta?.ua || '',
+      ip: meta?.ip || '',
+      createdAt: now,
+      lastSeenAt: now,
+    });
+    await this.writeDevices(userId, rest.slice(-MAX_DEVICES_PER_USER));
   }
 
   /** 「记住我」续期 token 的存储 key（value = userId），用于换票时反查归属 */
@@ -217,15 +296,18 @@ export class AuthService {
     userId: number,
     meta?: { ua?: string; ip?: string },
     replaces?: string,
+    sid?: string,
   ): Promise<string> {
     const now = Date.now();
     const devices = await this.readDevices(userId);
     const prev = replaces ? devices.find((d) => d.token === replaces) : undefined;
     const token = randomBytes(32).toString('hex');
+    const sessionId = sid ?? prev?.sid;
 
     const rest = devices.filter((d) => d.token !== replaces);
     rest.push({
       token,
+      ...(sessionId ? { sid: sessionId } : {}),
       ua: meta?.ua || prev?.ua || '',
       ip: meta?.ip || prev?.ip || '',
       createdAt: prev?.createdAt ?? now,
@@ -239,15 +321,31 @@ export class AuthService {
       await this.redis.set(key, String(userId), REMEMBER_TTL_SECONDS);
     }
     this.local?.set(key, String(userId), REMEMBER_TTL_SECONDS);
+    if (sessionId) {
+      const sidKey = this.refreshSidKey(token);
+      if (this.redis.isAvailable()) {
+        await this.redis.set(sidKey, sessionId, REMEMBER_TTL_SECONDS);
+      }
+      this.local?.set(sidKey, sessionId, REMEMBER_TTL_SECONDS);
+    }
+    // 记录签发时的会话版本：之后改密/重置密码会递增版本，旧续期 token 不能再换票
+    const sv = String(await this.currentSessionVersion(userId));
+    const svKey = this.refreshSvKey(token);
+    if (this.redis.isAvailable()) {
+      await this.redis.set(svKey, sv, REMEMBER_TTL_SECONDS);
+    }
+    this.local?.set(svKey, sv, REMEMBER_TTL_SECONDS);
     if (replaces) await this.clearTokenOwner(replaces);
     return token;
   }
 
   private async clearTokenOwner(token: string): Promise<void> {
-    const key = this.refreshKey(token);
-    this.local?.del(key);
-    if (this.redis.isAvailable()) {
-      await this.redis.del(key);
+    const keys = [this.refreshKey(token), this.refreshSidKey(token), this.refreshSvKey(token)];
+    for (const key of keys) {
+      this.local?.del(key);
+      if (this.redis.isAvailable()) {
+        await this.redis.del(key);
+      }
     }
   }
 
@@ -263,18 +361,20 @@ export class AuthService {
   }
 
   /** 「登录设备」清单（不含 token 原文，只给不可逆的短 id） */
-  async listRefreshDevices(userId: number, currentToken?: string) {
+  async listRefreshDevices(userId: number, currentToken?: string, currentSid?: string) {
     const devices = await this.readDevices(userId);
     return devices
       .slice()
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .map((d) => ({
-        id: deviceIdOf(d.token),
+        id: deviceIdOf(d.sid || d.token),
         device: describeUserAgent(d.ua),
         ip: d.ip || '',
         createdAt: d.createdAt,
         lastSeenAt: d.lastSeenAt,
-        current: !!currentToken && d.token === currentToken,
+        current:
+          (!!currentToken && d.token === currentToken) ||
+          (!!currentSid && d.sid === currentSid),
       }));
   }
 
@@ -282,38 +382,89 @@ export class AuthService {
    * 下线指定设备。不允许下线「当前设备」：那等于把续期凭据删掉却留着 access token，
    * 用户会处于「还能用 8 小时、但一刷新就掉登录」的诡异状态 —— 当前设备走「退出登录」。
    */
-  async revokeDevice(userId: number, id: string, currentToken?: string): Promise<void> {
+  async revokeDevice(
+    userId: number,
+    id: string,
+    currentToken?: string,
+    currentSid?: string,
+  ): Promise<void> {
     const devices = await this.readDevices(userId);
-    const target = devices.find((d) => deviceIdOf(d.token) === id);
+    const target = devices.find((d) => deviceIdOf(d.sid || d.token) === id);
     if (!target) {
       throw new NotFoundException({
         code: ERROR_CODES.AUTH_DEVICE_NOT_FOUND,
         message: '该设备已下线或登录已过期',
       });
     }
-    if (currentToken && target.token === currentToken) {
+    if (
+      (currentToken && target.token === currentToken) ||
+      (currentSid && target.sid === currentSid)
+    ) {
       throw new BadRequestException({
         code: ERROR_CODES.PARAM_INVALID,
         message: '当前设备请使用「退出登录」',
       });
     }
-    await this.revokeRefreshToken(target.token);
+    if (target.sid) await this.deleteSessionKey(userId, target.sid);
+    if (target.token) {
+      await this.revokeRefreshToken(target.token, userId);
+    } else {
+      // 未勾选记住我的会话没有 refresh token，直接从设备清单移除
+      const rest = devices.filter((d) => d.sid !== target.sid);
+      await this.writeDevices(userId, rest);
+    }
+    if (target.sid) {
+      this.eventEmitter.emit('auth.session_revoked', {
+        userId,
+        sids: [target.sid],
+        message: '您的账号已在其他设备被下线',
+      });
+    }
   }
 
-  /** 退出其他设备：保留当前设备的续期 token，返回下线数量 */
-  async revokeOtherDevices(userId: number, currentToken?: string): Promise<number> {
+  /** 退出其他设备：保留当前设备会话与续期 token，返回下线数量 */
+  async revokeOtherDevices(
+    userId: number,
+    currentToken?: string,
+    currentSid?: string,
+  ): Promise<number> {
     const devices = await this.readDevices(userId);
-    const others = devices.filter((d) => !currentToken || d.token !== currentToken);
+    const isCurrent = (d: RefreshDevice) =>
+      (!!currentToken && d.token === currentToken) || (!!currentSid && d.sid === currentSid);
+    const others = devices.filter((d) => !isCurrent(d));
     for (const d of others) {
-      await this.clearTokenOwner(d.token);
+      if (d.sid) await this.deleteSessionKey(userId, d.sid);
+      if (d.token) await this.clearTokenOwner(d.token);
     }
     if (others.length > 0) {
-      await this.writeDevices(
-        userId,
-        devices.filter((d) => currentToken && d.token === currentToken),
-      );
+      await this.writeDevices(userId, devices.filter(isCurrent));
+      const sids = others.map((d) => d.sid).filter((s): s is string => !!s);
+      if (sids.length > 0) {
+        this.eventEmitter.emit('auth.session_revoked', {
+          userId,
+          sids,
+          message: '您的账号已在其他设备被下线',
+        });
+      }
     }
     return others.length;
+  }
+
+  /** 撤销该用户全部在线会话：改密/管理员重置密码/停用账号时使用 */
+  private async revokeAllSessions(userId: number): Promise<void> {
+    await this.bumpSessionVersion(userId);
+    // 清空全部设备的续期 token 与设备清单，避免旧设备清单残留
+    const devices = await this.readDevices(userId);
+    for (const d of devices) {
+      if (d.token) await this.clearTokenOwner(d.token);
+    }
+    if (devices.length > 0) await this.writeDevices(userId, []);
+    // 保留哨兵值以兼容旧 token 与既有测试/调用方：旧 token 在守卫处直接失效
+    const key = this.sessionKey(userId);
+    this.local?.set(key, REVOKED_SESSION, JWT_EXPIRES_IN_SECONDS);
+    if (this.redis.isAvailable()) {
+      await this.redis.set(key, REVOKED_SESSION, JWT_EXPIRES_IN_SECONDS);
+    }
   }
 
   /**
@@ -349,18 +500,36 @@ export class AuthService {
       });
     }
 
+    // 续期沿用登录时的设备会话 sid；版本号校验保证改密/重置后旧续期 token 不能复活
+    const storedSid = await this.readRaw(this.refreshSidKey(refreshToken));
+    const sid = storedSid || randomUUID();
+    const storedSvRaw = await this.readRaw(this.refreshSvKey(refreshToken));
+    const tokenSv = storedSvRaw == null ? 0 : Number(storedSvRaw);
+    const currentSv = await this.currentSessionVersion(user.id);
+    if (Number.isFinite(tokenSv) && tokenSv < currentSv) {
+      await this.revokeRefreshToken(refreshToken, user.id);
+      throw new UnauthorizedException({
+        code: ERROR_CODES.AUTH_TOKEN_INVALID,
+        message: '登录状态已失效，请重新登录',
+      });
+    }
+
     const jti = randomUUID();
     const accessToken = await this.jwt.signAsync({
       sub: user.id,
       username: user.username,
       jti,
+      sid,
+      sv: currentSv,
       mustChangePassword: user.mustChangePassword === true,
     });
     if (this.redis.isAvailable()) {
+      await this.redis.set(this.sessionKey(user.id, sid), accessToken, JWT_EXPIRES_IN_SECONDS);
       await this.redis.set(this.sessionKey(user.id), accessToken, JWT_EXPIRES_IN_SECONDS);
     }
+    this.local?.set(this.sessionKey(user.id, sid), accessToken, JWT_EXPIRES_IN_SECONDS);
     this.local?.set(this.sessionKey(user.id), accessToken, JWT_EXPIRES_IN_SECONDS);
-    const nextRefreshToken = await this.issueRefreshToken(user.id, meta, refreshToken);
+    const nextRefreshToken = await this.issueRefreshToken(user.id, meta, refreshToken, sid);
     return { user: this.toPublicUser(user), accessToken, refreshToken: nextRefreshToken };
   }
 
@@ -405,47 +574,47 @@ export class AuthService {
     // 成功清零计数
     await this.rateLimit.reset(username);
     const jti = randomUUID();
+    // 多设备同时在线：每次登录生成独立 sid，不再覆盖/踢掉其他设备的会话
+    const sid = randomUUID();
+    const sv = await this.currentSessionVersion(user.id);
     const payload: JwtPayload = {
       sub: user.id,
       username: user.username,
       jti,
+      sid,
+      sv,
       mustChangePassword: user.mustChangePassword === true,
     };
     const accessToken = await this.jwt.signAsync(payload);
 
-    // 单设备登录（Q16）：检查 Redis 中是否已有会话，如有则踢旧会话。
-    // S23 A3：Redis 故障时用进程内镜像继续判断，避免「新设备登录不踢旧设备」。
-    const existingToken =
-      (this.redis.isAvailable() ? await this.redis.get(this.sessionKey(user.id)) : null) ??
-      this.local?.get(this.sessionKey(user.id)) ??
-      null;
-    // 撤销哨兵（改密后）不是真实会话，用户本人重新登录不应收到「被迫下线」提示
-    if (existingToken && existingToken !== REVOKED_SESSION && existingToken !== accessToken) {
-      // 旧会话存在且 token 不同 → 发出 kicked_out 事件
-      this.eventEmitter.emit('auth.session_replaced', {
-        userId: user.id,
-        message: '您的账号在其他设备登录，已被迫下线',
-      });
-    }
+    // 本设备独立会话 key；同时写一份旧的 user:session:{id} 兼容旧 token / 既有调用方
     if (this.redis.isAvailable()) {
-      // 存储/覆盖当前 session
+      await this.redis.set(
+        this.sessionKey(user.id, sid),
+        accessToken,
+        JWT_EXPIRES_IN_SECONDS,
+      );
       await this.redis.set(
         this.sessionKey(user.id),
         accessToken,
         JWT_EXPIRES_IN_SECONDS,
       );
     }
-    // 进程内镜像：Redis 故障时 JwtAuthGuard 仍能校验单设备会话
+    // 进程内镜像：Redis 故障时 JwtAuthGuard 仍能校验会话
+    this.local?.set(this.sessionKey(user.id, sid), accessToken, JWT_EXPIRES_IN_SECONDS);
     this.local?.set(this.sessionKey(user.id), accessToken, JWT_EXPIRES_IN_SECONDS);
 
     // 登录即失效旧权限缓存：保证 seed.ts / 角色调整后下一次登录立即生效，
     // 避免 admin 看到「按钮无反应」需要再登一次的体验。
     await this.permCache.invalidateUser(user.id);
 
-    // 「记住我」才签发续期 token：未勾选的用户仍然 8 小时后重新登录
-    const refreshToken = remember
-      ? await this.issueRefreshToken(user.id, { ip, ua })
-      : undefined;
+    // 「记住我」签发续期 token；未勾选也记录设备会话，便于在设备清单中查看与下线
+    let refreshToken: string | undefined;
+    if (remember) {
+      refreshToken = await this.issueRefreshToken(user.id, { ip, ua }, undefined, sid);
+    } else {
+      await this.recordSessionDevice(user.id, sid, { ip, ua });
+    }
 
     return { user: this.toPublicUser(user), accessToken, refreshToken };
   }
@@ -471,7 +640,17 @@ export class AuthService {
           await this.redis.set(this.blacklistKey(payload.jti), '1', ttl);
         }
       }
-      this.eventEmitter.emit('auth.logout', { userId: payload.sub });
+      // 只退出当前设备：删除本设备的会话 key 与设备清单记录，其他设备不受影响
+      if (payload.sid) {
+        await this.deleteSessionKey(payload.sub, payload.sid);
+        const devices = await this.readDevices(payload.sub);
+        const rest = devices.filter((d) => d.sid !== payload.sid);
+        if (rest.length !== devices.length) await this.writeDevices(payload.sub, rest);
+      }
+      this.eventEmitter.emit('auth.logout', {
+        userId: payload.sub,
+        ...(payload.sid ? { sid: payload.sid } : {}),
+      });
       return payload.sub;
     } catch {
       // token 无效就不用加黑名单了
@@ -512,13 +691,8 @@ export class AuthService {
       data: { passwordHash, mustChangePassword: false },
     });
 
-    if (this.redis.isAvailable()) {
-      // 置为撤销哨兵而非删除：JwtAuthGuard 对无会话记录采取 fail-open，
-      // 只有写入一个与任何 JWT 都不相等的值，旧 token 才会立即被拒。
-      await this.redis.set(this.sessionKey(userId), REVOKED_SESSION, JWT_EXPIRES_IN_SECONDS);
-    }
-    // 进程内镜像同步撤销（S23 A3）：Redis 故障时改密也要立即踢掉旧 token
-    this.local?.set(this.sessionKey(userId), REVOKED_SESSION, JWT_EXPIRES_IN_SECONDS);
+    // 改密后撤销该用户全部设备会话：版本号递增 + 哨兵值双保险
+    await this.revokeAllSessions(userId);
     return true;
   }
 

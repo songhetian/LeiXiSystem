@@ -447,11 +447,15 @@ export class SystemUserService {
    */
   private async revokeUserSessions(userId: number, message: string) {
     const key = `${SESSION_KEY_PREFIX}${userId}`;
+    const versionKey = `auth:session-version:${userId}`;
+    const version = String(Date.now());
     if (this.redis.isAvailable()) {
       await this.redis.set(key, REVOKED_SESSION, SESSION_TTL_SECONDS);
+      await this.redis.set(versionKey, version, SESSION_TTL_SECONDS);
     }
     // 进程内镜像：Redis 故障时同样立即踢掉旧 token（与 AuthService.changePassword 一致）
     this.local?.set(key, REVOKED_SESSION, SESSION_TTL_SECONDS);
+    this.local?.set(versionKey, version, SESSION_TTL_SECONDS);
     this.eventEmitter?.emit('auth.session_replaced', { userId, message });
   }
 

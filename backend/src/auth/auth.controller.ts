@@ -148,7 +148,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async devices(@Req() req: FastifyRequest & RequestContext) {
     const current = readCookie(req.headers?.cookie, 'refresh_token');
-    const list = await this.authService.listRefreshDevices(req.user.id, current);
+    const currentSid = (req.user as { sid?: string }).sid;
+    const list = await this.authService.listRefreshDevices(req.user.id, current, currentSid);
     return { code: 0, message: 'ok', data: { list } };
   }
 
@@ -160,7 +161,8 @@ export class AuthController {
     @Req() req: FastifyRequest & RequestContext,
   ) {
     const current = readCookie(req.headers?.cookie, 'refresh_token');
-    await this.authService.revokeDevice(req.user.id, id, current);
+    const currentSid = (req.user as { sid?: string }).sid;
+    await this.authService.revokeDevice(req.user.id, id, current, currentSid);
     return { code: 0, message: '已下线该设备' };
   }
 
@@ -169,7 +171,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   async revokeOtherDevices(@Req() req: FastifyRequest & RequestContext) {
     const current = readCookie(req.headers?.cookie, 'refresh_token');
-    const count = await this.authService.revokeOtherDevices(req.user.id, current);
+    const currentSid = (req.user as { sid?: string }).sid;
+    const count = await this.authService.revokeOtherDevices(req.user.id, current, currentSid);
     return { code: 0, message: `已下线 ${count} 台其他设备`, data: { count } };
   }
 

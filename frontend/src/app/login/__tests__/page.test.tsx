@@ -145,7 +145,7 @@ describe('LoginPage', () => {
     await user.type(screen.getByLabelText(/密码/i), '123456');
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
-    expect(authApi.login).toHaveBeenCalledWith({ username: 'admin', password: '123456', remember: false });
+    expect(authApi.login).toHaveBeenCalledWith({ username: 'admin', password: '123456', remember: true });
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/');
     });
@@ -200,8 +200,8 @@ describe('LoginPage', () => {
     expect(screen.getByRole('button', { name: /登录中/i })).toBeDisabled();
   });
 
-  // ---- 记住我（服务端 30 天续期 token；本地只存用户名，绝不存密码） ----
-  it('勾选「记住我」后登录成功：带上 remember=true，并只在 local 存用户名', async () => {
+  // ---- 保持登录（服务端 30 天续期 token；本地只存用户名，绝不存密码） ----
+  it('默认勾选保持登录 30 天：登录成功带上 remember=true，并只在 local 存用户名', async () => {
     localStorage.clear();
     (authApi.login as jest.Mock).mockResolvedValue({
       code: 0,
@@ -211,9 +211,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
+    expect(screen.getByLabelText(/保持登录 30 天/)).toBeChecked();
     await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
-    await user.click(screen.getByLabelText(/记住我/i));
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
     await waitFor(() => expect(localStorage.getItem('lx-remember-username')).toBe('admin'));
@@ -226,7 +226,7 @@ describe('LoginPage', () => {
     expect(JSON.stringify(localStorage)).not.toContain('123456');
   });
 
-  it('未勾选「记住我」时：remember=false，且不写入用户名', async () => {
+  it('手动取消勾选保持登录：remember=false，且不写入用户名', async () => {
     localStorage.clear();
     (authApi.login as jest.Mock).mockResolvedValue({
       code: 0,
@@ -238,6 +238,7 @@ describe('LoginPage', () => {
 
     await user.type(screen.getByLabelText(/姓名或工号/i), 'admin');
     await user.type(screen.getByLabelText(/密码/i), '123456');
+    await user.click(screen.getByLabelText(/保持登录 30 天/));
     await user.click(screen.getByRole('button', { name: /登录/i }));
 
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/'));
@@ -255,7 +256,7 @@ describe('LoginPage', () => {
     await waitFor(() => {
       expect(screen.getByLabelText(/姓名或工号/i)).toHaveValue('zhangsan');
     });
-    expect(screen.getByLabelText(/记住我/i)).toBeChecked();
+    expect(screen.getByLabelText(/保持登录 30 天/)).toBeChecked();
     localStorage.clear();
   });
 

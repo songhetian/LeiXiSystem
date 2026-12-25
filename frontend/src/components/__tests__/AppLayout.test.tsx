@@ -465,6 +465,39 @@ describe('AppLayout', () => {
     expect(activeTab).toHaveAttribute('id', labelledby as string);
   });
 
+  it('移动端显示底部快捷导航，桌面端不显示', () => {
+    const original = window.innerWidth;
+    try {
+      const { unmount } = render(
+        <AppLayout>
+          <div>Content</div>
+        </AppLayout>,
+      );
+      // 桌面宽度（默认 1024）不渲染底部导航
+      expect(
+        screen.queryByRole('navigation', { name: '移动端快捷导航' }),
+      ).not.toBeInTheDocument();
+      unmount();
+
+      Object.defineProperty(window, 'innerWidth', { value: 375, configurable: true });
+      render(
+        <AppLayout>
+          <div>Content</div>
+        </AppLayout>,
+      );
+      expect(
+        screen.getByRole('navigation', { name: '移动端快捷导航' }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /打卡/ })).toHaveAttribute(
+        'href',
+        '/attendance/mine?tab=punch',
+      );
+      expect(document.querySelector('.app-main')).toHaveClass('app-main--mobile');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: original, configurable: true });
+    }
+  });
+
   it('移动端抽屉遮罩对辅助技术隐藏，且可用 Escape 关闭（SC 2.1.1）', async () => {
     const original = window.innerWidth;
     // jsdom 默认 1024px（走桌面分支），这里压到手机宽度触发抽屉

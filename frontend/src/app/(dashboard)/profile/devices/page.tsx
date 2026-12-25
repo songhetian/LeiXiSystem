@@ -13,8 +13,8 @@ import { formatDateTime } from '@/lib/format';
 const CACHE_KEY = 'auth:devices';
 
 /**
- * 登录设备管理：列出「记住我」签发过续期凭据的浏览器，
- * 让用户能自己发现「不是我登的」并踢掉，而不是只能改密码全量失效。
+ * 登录设备管理：列出该账号当前在线的设备会话（电脑、手机可同时在线），
+ * 让用户能自己发现「不是我登的」并单独下线，而不影响当前设备。
  */
 export default function LoginDevicesPage() {
   const [busy, setBusy] = useState(false);
@@ -22,7 +22,7 @@ export default function LoginDevicesPage() {
     CACHE_KEY,
     async () => {
       const res = await authApi.listDevices();
-      // 空清单是正常结果（未勾选「记住我」时本来就没有设备记录），不能返回 null
+      // 空清单是正常结果（仅旧版未记录会话的设备），不能返回 null
       return res.code === 0 ? res.data?.list ?? [] : [];
     },
     // 设备清单是低频变化的敏感数据，切回页签没必要每次重拉
@@ -106,7 +106,7 @@ export default function LoginDevicesPage() {
   return (
     <PageContainer
       title="登录设备"
-      subTitle="勾选「记住我」登录过的浏览器会保留 30 天免登录凭据，可在这里下线不认识的设备"
+      subTitle="电脑、手机可同时在线；这里显示当前登录设备，可下线不认识的设备或退出其他设备"
       action={
         <Button
           status="danger"

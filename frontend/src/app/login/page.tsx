@@ -21,7 +21,9 @@ export default function LoginPage() {
   const { info: systemInfo } = useSystemInfo();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [remember, setRemember] = useState(false);
+  // 默认保持登录 30 天：避免员工每天到公司还要先输账号密码耽误打卡；
+  // 公用电脑可手动取消勾选，退出登录时也会立即撤销续期凭据。
+  const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   // 每次失败自增，用于重放抖动动画（同一错误连续出现时也能再抖一次）
@@ -160,7 +162,7 @@ export default function LoginPage() {
 
             <div className="lx-login-options">
               <Checkbox checked={remember} onChange={setRemember}>
-                记住我（30 天内免登录）
+                保持登录 30 天（记住我）
               </Checkbox>
             </div>
 

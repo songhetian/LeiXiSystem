@@ -8,9 +8,18 @@ function blacklistKey(jti: string): string {
   return `auth:blacklist:${jti}`;
 }
 
-/** 单设备登录会话 key，与 AuthService.login() 写入的 key 保持一致。 */
-function sessionKey(userId: number): string {
-  return `user:session:${userId}`;
+/**
+ * 会话 key，与 AuthService 写入保持一致：
+ * - 新 token 带 sid：user:session:{userId}:{sid}（每台设备独立，互不踢下线）；
+ * - 旧 token 无 sid：user:session:{userId}（兼容存量单会话 token）。
+ */
+function sessionKey(userId: number, sid?: string): string {
+  return sid ? `user:session:${userId}:${sid}` : `user:session:${userId}`;
+}
+
+/** 会话版本号 key：改密/重置/停用后递增，旧 token 的 sv 小于它即失效 */
+function sessionVersionKey(userId: number): string {
+  return `auth:session-version:${userId}`;
 }
 
 /**
@@ -57,7 +66,14 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    let payload: { sub: number; username: string; jti?: string; mustChangePassword?: boolean };
+    let payload: {
+      sub: number;
+      username: string;
+      jti?: string;
+      sid?: string;
+      sv?: number;
+      mustChangePassword?: boolean;
+    };
     try {
       payload = await this.jwt.verifyAsync(token);
     } catch {
@@ -75,18 +91,25 @@ export class JwtAuthGuard implements CanActivate {
     const wantBlacklist = !!payload.jti;
     const wantSession = !!payload.sub;
 
-    // 黑名单与会话两个标记合并成一次 MGET：鉴权守卫在每次已登录请求上都要查，
-    // 串行两次 GET 会平白多出一倍 RTT。
+    // 黑名单、本设备会话、会话版本合并成一次 MGET：鉴权守卫在每次已登录请求上都要查，
+    // 串行多次 GET 会平白多出 RTT。
     let redisBlacklist: string | null = null;
     let redisSession: string | null = null;
+    let redisVersion: string | null = null;
     if (redisOn && (wantBlacklist || wantSession)) {
       const keys: string[] = [];
       if (wantBlacklist) keys.push(blacklistKey(payload.jti!));
-      if (wantSession) keys.push(sessionKey(payload.sub));
+      if (wantSession) {
+        keys.push(sessionKey(payload.sub, payload.sid));
+        keys.push(sessionVersionKey(payload.sub));
+      }
       const values = await this.redis.mget(keys);
       let idx = 0;
       if (wantBlacklist) redisBlacklist = values[idx++] ?? null;
-      if (wantSession) redisSession = values[idx] ?? null;
+      if (wantSession) {
+        redisSession = values[idx++] ?? null;
+        redisVersion = values[idx] ?? null;
+      }
     }
 
     // 已退出登录的 token 进黑名单
@@ -99,16 +122,36 @@ export class JwtAuthGuard implements CanActivate {
         });
       }
     }
-    // 单设备登录（Q16）：Redis 中登记的会话 token 与请求 token 不一致，
-    // 说明账号已在其他设备登录、或改密后重新登录，当前 token 立即失效。
+    // 会话版本校验：改密/管理员重置/停用后版本递增，旧 token（sv 小于当前版本）全部失效
+    if (wantSession) {
+      const storedVersion =
+        redisVersion ?? this.local?.get(sessionVersionKey(payload.sub)) ?? null;
+      if (storedVersion != null) {
+        const currentVersion = Number(storedVersion);
+        if (
+          Number.isFinite(currentVersion) &&
+          (payload.sv ?? 0) < currentVersion
+        ) {
+          throw new UnauthorizedException({
+            code: ERROR_CODES.AUTH_TOKEN_INVALID,
+            message: '登录状态已失效，请重新登录',
+          });
+        }
+      }
+    }
+    // 会话校验：
+    // - 新 token 带 sid：只比对本设备会话 key，其他设备登录/续期不影响本设备；
+    // - 旧 token 无 sid：沿用原 user:session:{id} 比对，兼容存量 token。
     // 会话 key 不存在时放行（Redis 重启/清空后不误踢全部在线用户）。
     if (wantSession) {
       const activeToken =
-        redisSession ?? this.local?.get(sessionKey(payload.sub)) ?? null;
+        redisSession ?? this.local?.get(sessionKey(payload.sub, payload.sid)) ?? null;
       if (activeToken && activeToken !== token) {
         throw new UnauthorizedException({
           code: ERROR_CODES.AUTH_TOKEN_INVALID,
-          message: '您的账号在其他设备登录，已被迫下线',
+          message: payload.sid
+            ? '当前设备登录已失效，请重新登录'
+            : '您的账号在其他设备登录，已被迫下线',
         });
       }
     }
@@ -121,7 +164,9 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    req.user = { id: payload.sub, username: payload.username };
+    req.user = payload.sid
+      ? { id: payload.sub, username: payload.username, sid: payload.sid }
+      : { id: payload.sub, username: payload.username };
     req.token = token;
     return true;
   }

@@ -27,11 +27,11 @@ export type GeoResult =
 
 /** 失败原因 → 给员工看的文案：都要说清「接下来会发生什么」 */
 export const GEO_FAILURE_MESSAGES: Record<GeoFailureReason, string> = {
-  unsupported: '当前浏览器不支持定位，本次打卡将按公司网络校验',
+  unsupported: '当前设备不支持定位（台式机通常没有 GPS），本次打卡将按公司网络校验',
   insecure: '当前页面不是 HTTPS，浏览器已禁用定位，本次打卡将按公司网络校验',
   denied: '你已拒绝定位权限，本次打卡将按公司网络校验',
-  unavailable: '无法获取定位（信号弱或系统定位已关闭），本次打卡将按公司网络校验',
-  timeout: '定位超时，本次打卡将按公司网络校验',
+  unavailable: '无法获取定位（台式机可能未开启系统定位或信号弱），本次打卡将按公司网络校验',
+  timeout: '定位超时（台式机可能未开启系统定位），本次打卡将按公司网络校验',
 };
 
 /** 默认等待时间：超过这个时间再等下去，员工只会觉得按钮坏了 */
